@@ -45,7 +45,7 @@ from .hall_protocol import (
     SET_CENTER,
     HallFrame,
     HallFrameParser,
-    normalize_axis,
+    axis_to_unit,
 )
 from .registry import register_velocity_source
 
@@ -285,7 +285,8 @@ class SerialJoystickVelocitySource:
             if transport is None:
                 return 0
             try:
-                data = transport.read(256)
+                waiting = getattr(transport, "in_waiting", 0)
+                data = transport.read(waiting or 1)
             except Exception as exc:  # noqa: BLE001 - device unplugged etc.
                 self._fail(exc)
                 return 0
@@ -345,8 +346,8 @@ class SerialJoystickVelocitySource:
         return False
 
     def _apply_frame(self, frame: HallFrame, timestamp: float | None) -> None:
-        dx = normalize_axis(frame.xx)
-        dy = normalize_axis(frame.yy)
+        dx = axis_to_unit(frame.xx)
+        dy = axis_to_unit(frame.yy)
         deadzone = self.options.deadzone
         if deadzone > 0.0:
             dx = 0.0 if abs(dx) < deadzone else dx

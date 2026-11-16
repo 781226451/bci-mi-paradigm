@@ -21,6 +21,11 @@ The joystick sends frames when the stick changes and/or periodically
 (10-50 ms, factory configurable), so the parser is rate independent and
 resynchronises on the ``0xFF`` header after a corrupted frame.
 
+Normalisation follows ``serial_joystick.protocol.axis_to_unit``: the centre is
+exactly 0 and each side is scaled by its own span (``center-low`` /
+``high-center``); values outside the range are clamped.  The historical
+3-code centre plateau is intentionally not applied.
+
 PC -> joystick commands (hex)::
 
     AA 55 AF 00      set the current position as centre (calibration)
@@ -46,8 +51,9 @@ FRAME_LEN_ADDRESSED = 10
 RAW_MIN = 0x0030
 RAW_MAX = 0x03D0
 RAW_CENTER = 0x0200
-# 463: (0x01FF - 0x0030) and (0x03D0 - 0x0201); the centre is a 3-count plateau
-RAW_HALF_RANGE = (RAW_CENTER - 1) - RAW_MIN
+#: Factory centre-to-min span (464 = 0x0200 - 0x0030).  Kept for compatibility;
+#: normalisation now uses the explicit (center-low)/(high-center) spans.
+RAW_HALF_RANGE = RAW_CENTER - RAW_MIN
 
 # Button byte: bit 5 = trigger pressed -------------------------------------
 BUTTON_MASK = 0x20
@@ -79,18 +85,43 @@ def build_set_address(address: int) -> bytes:
     return bytes((0xA5, 0x55, 0x03, int(address), 0xFF))
 
 
-def normalize_axis(raw: int) -> float:
-    """Map a raw 12-bit axis value to ``-1.0 .. 1.0`` (centre plateau = 0).
+def axis_to_unit(
+    value: float,
+    center: float = RAW_CENTER,
+    low: float = RAW_MIN,
+    high: float = RAW_MAX,
+) -> float:
+    """Map a raw axis value to ``[-1, 1]``, with the centre exactly 0.
 
-    Values outside ``RAW_MIN..RAW_MAX`` are clamped, exactly like the original
-    MATLAB/Python implementation.
+    This is the same piecewise linear mapping as
+    ``serial_joystick.protocol.axis_to_unit``: each side is normalised by its
+    own span (``center-low`` and ``high-center``), so an asymmetric mechanical
+    range still reaches -1 and +1.  Values outside the range are clamped.
     """
-    value = max(RAW_MIN, min(int(raw), RAW_MAX))
-    if value == RAW_CENTER:
-        return 0.0
-    if value < RAW_CENTER:
-        return (value - RAW_MIN) / RAW_HALF_RANGE - 1.0
-    return (value - (RAW_CENTER + 1)) / RAW_HALF_RANGE
+    if not low < center < high:
+        raise ValueError(
+            "calibration must satisfy low < center < high, got "
+            f"low={low}, center={center}, high={high}"
+        )
+    if value >= center:
+        unit = (value - center) / (high - center)
+    else:
+        unit = (value - center) / (center - low)
+    if unit > 1.0:
+        return 1.0
+    if unit < -1.0:
+        return -1.0
+    return float(unit)
+
+
+def normalize_axis(
+    raw: float,
+    center: float = RAW_CENTER,
+    low: float = RAW_MIN,
+    high: float = RAW_MAX,
+) -> float:
+    """Backward-compatible wrapper around :func:`axis_to_unit`."""
+    return axis_to_unit(float(raw), center, low, high)
 
 
 @dataclass(frozen=True, slots=True)

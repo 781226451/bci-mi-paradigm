@@ -14,6 +14,7 @@ from web_grid_paradigm.velocity_inputs import (
     HallFrameParser,
     SerialJoystickVelocityOptions,
     SerialJoystickVelocitySource,
+    axis_to_unit,
     build_velocity_source,
     normalize_axis,
 )
@@ -51,15 +52,21 @@ class FakeTransport:
 
     def __init__(self, data: bytes = b"") -> None:
         self.data = bytearray(data)
+        self.read_sizes: list[int] = []
         self.writes: list[bytes] = []
         self.closed = False
 
     def read(self, size: int = 1) -> bytes:
+        self.read_sizes.append(size)
         if not self.data:
             return b""
         chunk = bytes(self.data[:size])
         del self.data[:size]
         return chunk
+
+    @property
+    def in_waiting(self) -> int:
+        return len(self.data)
 
     def write(self, payload: bytes) -> int:
         self.writes.append(bytes(payload))
@@ -135,14 +142,34 @@ def test_split_feeds_and_garbage_prefixes() -> None:
     assert parser.discarded > 0
 
 
-def test_normalize_axis_matches_protocol_ranges() -> None:
+def test_normalize_axis_matches_protocol_axis_to_unit() -> None:
+    # protocol.py: only 0x0200 is exactly zero; 0x01FF/0x0201 are small
+    # non-zero deflections, and each side uses its own span.
     assert normalize_axis(RAW_MIN) == pytest.approx(-1.0)
-    assert normalize_axis(0x01FF) == pytest.approx(0.0)
+    assert normalize_axis(0x01FF) == pytest.approx(-1.0 / 464.0)
     assert normalize_axis(RAW_CENTER) == pytest.approx(0.0)
-    assert normalize_axis(0x0201) == pytest.approx(0.0)
+    assert normalize_axis(0x0201) == pytest.approx(1.0 / 464.0)
     assert normalize_axis(RAW_MAX) == pytest.approx(1.0)
     assert normalize_axis(0) == pytest.approx(-1.0)  # clamped
     assert normalize_axis(0xFFFF) == pytest.approx(1.0)  # clamped
+
+
+def test_axis_to_unit_accepts_asymmetric_calibration() -> None:
+    low, center, high = 0x40, 0x1F0, 0x3C8
+    assert axis_to_unit(low, center, low, high) == pytest.approx(-1.0)
+    assert axis_to_unit(center, center, low, high) == pytest.approx(0.0)
+    assert axis_to_unit(high, center, low, high) == pytest.approx(1.0)
+    assert axis_to_unit(0x1EF, center, low, high) == pytest.approx(-1.0 / 432.0)
+    assert axis_to_unit(0x1F1, center, low, high) == pytest.approx(1.0 / 472.0)
+    assert axis_to_unit(0, center, low, high) == pytest.approx(-1.0)
+    assert axis_to_unit(0xFFFF, center, low, high) == pytest.approx(1.0)
+
+
+def test_axis_to_unit_rejects_invalid_calibration() -> None:
+    with pytest.raises(ValueError):
+        axis_to_unit(0x0200, center=0x0200, low=0x0200, high=0x0300)
+    with pytest.raises(ValueError):
+        axis_to_unit(0x0200, center=0x0200, low=0x0100, high=0x0200)
 
 
 # ----------------------------------------------------------------------
@@ -229,6 +256,15 @@ def test_status_reports_counters_and_parser_errors() -> None:
     assert status.device["protocol"] == "hall_rs232"
     assert status.device["baud"] == "9600"
     assert status.latency_ms is not None and status.latency_ms >= 0.0
+
+
+def test_pump_reads_only_the_bytes_that_are_available() -> None:
+    frame = make_frame(xx=RAW_MAX)
+    source, transport = make_source(data=frame)
+    assert source.pump() == len(frame)
+    # pyserial's read(256) would block until 256 bytes or the timeout; the
+    # source must ask only for the bytes that are already buffered.
+    assert transport.read_sizes == [len(frame)]
 
 
 def test_close_is_idempotent() -> None:
