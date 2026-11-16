@@ -31,7 +31,7 @@ const summary = computed(() => {
   }
   if (mode.value === "joystick") {
     const port = String(form.values.joystick_port ?? "").trim() || "未设置";
-    return `串口 ${port} @ ${form.values.joystick_baud ?? 9600} · ${form.values.joystick_stream_mode ?? "periodic"}`;
+    return `串口 ${port} @ ${form.values.joystick_baud ?? 9600} · 无帧超时 ${form.values.joystick_stale_after ?? 0.4} s`;
   }
   if (mode.value === "lsl") {
     const stream = String(form.values.lsl_velocity_stream ?? "").trim() || "未设置";

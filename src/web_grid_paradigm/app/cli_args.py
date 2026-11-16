@@ -173,12 +173,6 @@ def build_parser() -> argparse.ArgumentParser:
         help="joystick bus address 1-64; 0 = universal 9-byte frame (default: 0)",
     )
     inp.add_argument(
-        "--joystick-mode",
-        dest="joystick_stream_mode",
-        choices=("periodic", "on_change"),
-        help="how the joystick sends frames (default: periodic)",
-    )
-    inp.add_argument(
         "--joystick-speed",
         type=float,
         help="joystick full-deflection speed in px/s (default: 560)",
@@ -524,7 +518,6 @@ def load_config_resolved(args: argparse.Namespace) -> ResolvedConfig:
         "joystick_port": "joystick_port",
         "joystick_baud": "joystick_baud",
         "joystick_address": "joystick_address",
-        "joystick_stream_mode": "joystick_stream_mode",
         "joystick_speed": "joystick_speed",
         "joystick_deadzone": "joystick_deadzone",
         "joystick_invert_x": "joystick_invert_x",

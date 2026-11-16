@@ -150,12 +150,11 @@ FF YYH YYL XXH XXL ZZH ZZL Button CH
 | `--joystick-port` | 空 | 串口，如 `COM4`；`input=joystick` 时必填 |
 | `--joystick-baud` | 9600 | 波特率 |
 | `--joystick-address` | 0 | 0 = 通用 9 字节帧；1–64 = 总线寻址 10 字节帧 |
-| `--joystick-mode` | `periodic` | `periodic`（周期上报）或 `on_change`（变化上报） |
 | `--joystick-speed` | 560 | 满偏速度（px/s），按窗口尺寸换算成归一化速度 |
 | `--joystick-deadzone` | 0 | 中心死区（归一化，0–0.95） |
 | `--joystick-invert-x` / `--joystick-invert-y` | 关 | 轴反向 |
 | `--joystick-center` | 关 | 打开串口时发送“以当前位置为中心”的校准命令 |
-| `--joystick-stale-after` | 0.4 | `periodic` 模式超过该时长无帧就停住光标（不保持最后速度） |
+| `--joystick-stale-after` | 0.4 | 定时发送超过该时长无帧就停住光标（不保持最后速度） |
 
 串口读取在后台线程完成，渲染循环只排空队列，不会阻塞。`status()` 会给出帧数、无效帧、丢帧、延迟和 stale 状态。
 
@@ -550,7 +549,6 @@ uv run webgrid --require-clean-git
 | `--joystick-port` | 空 | 摇杆串口（`input=joystick` 时必填） |
 | `--joystick-baud` | 9600 | 摇杆波特率 |
 | `--joystick-address` | 0 | 0 = 通用帧；1–64 = 总线地址 |
-| `--joystick-mode` | `periodic` | `periodic` / `on_change` |
 | `--joystick-speed` | 560 | 满偏速度（px/s） |
 | `--joystick-deadzone` | 0 | 归一化死区，0–0.95 |
 | `--joystick-invert-x/y` / `--no-joystick-invert-x/y` | 关 | 轴反向 |
@@ -655,7 +653,7 @@ src/web_grid_paradigm/
 - **全屏与缩放**：默认全屏；本地调试用 `--windowed`。正式采集建议把 Windows 显示缩放设为 100%，避免像素坐标与刷新率偏差。
 - **时序**：目标出现时间取 `win.flip()` 的返回时间；请确认显示器刷新率和垂直同步。PsychoPy 的浮点渲染精度足够行为实验，但毫秒级 EEG 对齐仍建议硬件/光电校验。
 - **网格密度**：格子最小 8 px；40×40 需要足够大的窗口/分辨率，否则会报“grid is too dense”。
-- **输入设备**：`input=joystick` 在启动时会打开串口，端口/波特率错误会直接中止；`periodic` 模式超过 `--joystick-stale-after` 没有帧时会停住光标。`input=lsl` 在启动时按名称+类型解析流，匹配不到会报错，可先用 `--lsl-velocity-timeout` 调整总等待时间。
+- **输入设备**：`input=joystick` 在启动时会打开串口，端口/波特率错误会直接中止；摇杆按定时发送处理，超过 `--joystick-stale-after` 没有帧时会停住光标。`input=lsl` 在启动时按名称+类型解析流，匹配不到会报错，可先用 `--lsl-velocity-timeout` 调整总等待时间。
 - **数据安全**：每次事件即时 flush；程序崩溃/按 Esc 时仍保留已写入的数据，但不会补写未完成的试次。
 - **范围**：本仓库不采集 EEG、不做解码、不实现 P300 行列闪烁；它是 web-grid 行为范式与 BCI 输入/标记的接口层。
 

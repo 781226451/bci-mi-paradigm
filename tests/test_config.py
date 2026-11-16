@@ -158,7 +158,6 @@ def test_toml_sections_are_rejected(tmp_path: Path, body: str) -> None:
         {"input": "joystick"},  # port missing
         {"joystick_baud": 0},
         {"joystick_address": 65},
-        {"joystick_stream_mode": "burst"},
         {"joystick_speed": 0.0},
         {"joystick_deadzone": 1.0},
         {"joystick_stale_after": 0.0},
@@ -182,7 +181,6 @@ def test_joystick_and_lsl_settings_validate() -> None:
         joystick_port="/dev/ttyUSB0",
         joystick_baud=19200,
         joystick_address=3,
-        joystick_stream_mode="on_change",
         joystick_speed=400.0,
         joystick_deadzone=0.1,
         joystick_invert_x=True,

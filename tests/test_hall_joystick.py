@@ -335,8 +335,6 @@ def test_open_requires_a_device_context() -> None:
 
 def test_invalid_options_are_rejected() -> None:
     with pytest.raises(ValueError):
-        SerialJoystickVelocityOptions(stream_mode="burst")
-    with pytest.raises(ValueError):
         SerialJoystickVelocityOptions(address=0)
     with pytest.raises(ValueError):
         SerialJoystickVelocityOptions(speed_px_per_s=0.0)

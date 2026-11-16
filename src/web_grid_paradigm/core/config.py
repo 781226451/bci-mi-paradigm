@@ -21,7 +21,6 @@ from .settings import CONFIG_FILE_FIELDS, DEVICE_FIELDS, THEMES
 
 _SAFE_LABEL = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 _INPUT_MODES = ("mouse", "demo", "joystick", "lsl")
-_JOYSTICK_STREAM_MODES = ("periodic", "on_change")
 _SELECTION_MODES = ("click", "dwell")
 _LANGUAGES = ("zh", "en")
 
@@ -70,7 +69,6 @@ class ExperimentConfig:
     joystick_port: str = ""  # e.g. COM4 (Windows) or /dev/ttyUSB0
     joystick_baud: int = 9600
     joystick_address: int = 0  # 0 = universal 9-byte frame; 1..64 = bus mode
-    joystick_stream_mode: str = "periodic"  # periodic | on_change
     joystick_speed: float = 560.0  # pixels/s at full deflection
     joystick_deadzone: float = 0.0  # normalised dead zone, 0 = off
     joystick_invert_x: bool = False
@@ -187,10 +185,6 @@ class ExperimentConfig:
             raise ValueError("joystick_baud must be between 300 and 2000000")
         if not 0 <= self.joystick_address <= 64:
             raise ValueError("joystick_address must be between 0 and 64")
-        if self.joystick_stream_mode not in _JOYSTICK_STREAM_MODES:
-            raise ValueError(
-                f"joystick_stream_mode must be one of {_JOYSTICK_STREAM_MODES}"
-            )
         if self.joystick_speed <= 0:
             raise ValueError("joystick_speed must be > 0")
         if not 0.0 <= self.joystick_deadzone < 1.0:

@@ -17,9 +17,10 @@ Addressed frame (bus mode, when an address is configured)::
     FF Add YYH YYL XXH XXL ZZH ZZL Button CH
     CH = (Add + XXH + XXL + YYH + YYL + ZZH + ZZL + Button) & 0xFF
 
-The joystick sends frames when the stick changes and/or periodically
-(10-50 ms, factory configurable), so the parser is rate independent and
-resynchronises on the ``0xFF`` header after a corrupted frame.
+The joystick may send frames when the stick changes or periodically
+(10-50 ms, configured at order time).  This project expects the periodic
+configuration; the parser itself is rate independent and resynchronises on the
+``0xFF`` header after a corrupted frame.
 
 Normalisation follows ``serial_joystick.protocol.axis_to_unit``: the centre is
 exactly 0 and each side is scaled by its own span (``center-low`` /

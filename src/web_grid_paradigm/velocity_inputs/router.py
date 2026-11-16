@@ -72,7 +72,6 @@ class InputReader:
                 address=(
                     None if config.joystick_address == 0 else config.joystick_address
                 ),
-                stream_mode=config.joystick_stream_mode,
                 stale_after=config.joystick_stale_after,
                 speed_px_per_s=config.joystick_speed,
                 invert_x=config.joystick_invert_x,

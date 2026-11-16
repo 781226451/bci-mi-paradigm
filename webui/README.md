@@ -8,7 +8,7 @@
 - **Phase 0（已完成）**：Vite + Vue + Naive UI 脚手架、静态路由、类型化 API 封装。
 - **Phase 1（已完成）**：只读监控——网格 canvas（目标/光标/dwell 进度/误点闪红）、
   进度条、KPI、反应时图、Block 结果、最近 trial、日志；数据全部来自 `/events` 的 SSE 增量。
-- **Phase 2（已完成）**：`SchemaForm` 按 `/api/config` 的 `schema/groups` 渲染全部 34 个字段
+- **Phase 2（已完成）**：`SchemaForm` 按 `/api/config` 的 `schema/groups` 渲染全部字段
   （text / int / float / bool / choice），启动/中止按钮，运行中锁定参数，服务端 400 错误显示在表单顶部。
 - **Phase 3（已完成）**：奖励设备区（连接…弹窗填串口/波特率、断开、测试一次、按交付方式显示状态）
   与 LSL 状态流卡（启停、推送计数）。

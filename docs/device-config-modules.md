@@ -114,7 +114,6 @@ demo_speed = 2.2
 joystick_port = "COM4"
 joystick_baud = 9600
 joystick_address = 0
-joystick_stream_mode = "periodic"
 joystick_speed = 560.0
 joystick_deadzone = 0.0
 joystick_invert_x = false

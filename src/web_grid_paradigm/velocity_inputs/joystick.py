@@ -7,10 +7,10 @@ strategy owns the serial transport and the 9/10-byte protocol state machine
 :class:`~web_grid_paradigm.velocity_inputs.base.VelocitySource` contract as the mouse and
 the LSL strategies:
 
-* the device reports the stick deflection; the source interprets it as a
-  velocity command (``speed_px_per_s``) and emits one velocity sample per
-  rendered frame from the latest device state, so motion stays smooth no
-  matter whether the joystick uses *send-on-change* or *periodic* mode;
+* the device sends frames periodically (configured at order time); the source
+  interprets the stick deflection as a velocity command
+  (``speed_px_per_s``) and emits one velocity sample per rendered frame from
+  the latest device state;
 * the trigger bit (Button bit 5) is reported as click 1, so the paradigm can
   use click selection or dwell selection;
 * the Z axis is decoded but unused by the 2-D paradigm.
@@ -51,8 +51,6 @@ from .registry import register_velocity_source
 
 #: Protocol identifiers of the serial joystick strategy.
 PROTOCOLS = ("hall_rs232",)
-#: How the device pushes frames (see the protocol document).
-STREAM_MODES = ("periodic", "on_change")
 
 
 @dataclass(frozen=True, slots=True)
@@ -63,8 +61,7 @@ class SerialJoystickVelocityOptions:
     baud: int = 9600  # universal protocol: 9600 8N1
     protocol: str = "hall_rs232"
     address: int | None = None  # None = universal 9-byte frame; 1..64 = bus mode
-    stream_mode: str = "periodic"  # periodic | on_change
-    stale_after: float = 0.4  # seconds without frames in periodic mode
+    stale_after: float = 0.4  # seconds without frames before stopping the cursor
     speed_px_per_s: float = 560.0  # full deflection, matches 20 px @ 28 Hz
     invert_x: bool = False
     invert_y: bool = False
@@ -78,11 +75,6 @@ class SerialJoystickVelocityOptions:
             raise ValueError(
                 f"unknown serial joystick protocol {self.protocol!r}; "
                 f"choose one of {PROTOCOLS}"
-            )
-        if self.stream_mode not in STREAM_MODES:
-            raise ValueError(
-                f"unknown stream mode {self.stream_mode!r}; "
-                f"choose one of {STREAM_MODES}"
             )
         if self.address is not None and not 1 <= int(self.address) <= 64:
             raise ValueError("joystick address must be between 1 and 64")
@@ -336,8 +328,8 @@ class SerialJoystickVelocitySource:
 
     # ------------------------------------------------------------------
     def _stale(self, now: float) -> bool:
-        """True when a periodic device stopped sending frames (watchdog)."""
-        if self.options.stream_mode != "periodic" or not self._connected:
+        """True when the periodic device stopped sending frames (watchdog)."""
+        if not self._connected:
             return False
         if self._last_rx is not None:
             return (now - self._last_rx) > self.options.stale_after
@@ -396,7 +388,7 @@ class SerialJoystickVelocitySource:
         if self._last_read_now is not None and self._last_rx is not None:
             latency_ms = max(0.0, (self._last_read_now - self._last_rx) * 1000.0)
         stale = False
-        if self.options.stream_mode == "periodic" and self._connected:
+        if self._connected:
             if self._last_read_now is not None and self._last_rx is not None:
                 stale = (self._last_read_now - self._last_rx) > self.options.stale_after
             elif self._opened_at is not None:
@@ -416,7 +408,6 @@ class SerialJoystickVelocitySource:
                     if self.options.address is not None
                     else str(FRAME_LEN_UNIVERSAL)
                 ),
-                "stream": self.options.stream_mode,
             },
             last_rx=self._last_rx,
             latency_ms=latency_ms,

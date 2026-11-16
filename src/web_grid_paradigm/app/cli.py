@@ -98,11 +98,10 @@ def _run(
         logger.debug("psychopy {} / config {}", psychopy.__version__, config.to_dict())
         if config.input == "joystick":
             logger.info(
-                "joystick input on {} at {} baud (address={}, {})",
+                "joystick input on {} at {} baud (address={}, periodic)",
                 config.joystick_port,
                 config.joystick_baud,
                 config.joystick_address or "universal",
-                config.joystick_stream_mode,
             )
         elif config.input == "lsl":
             logger.info(

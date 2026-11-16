@@ -386,8 +386,6 @@ def test_joystick_and_lsl_options_are_mapped() -> None:
                 "19200",
                 "--joystick-address",
                 "3",
-                "--joystick-mode",
-                "on_change",
                 "--joystick-speed",
                 "400",
                 "--joystick-deadzone",
@@ -404,7 +402,6 @@ def test_joystick_and_lsl_options_are_mapped() -> None:
     assert joystick.joystick_port == "COM4"
     assert joystick.joystick_baud == 19200
     assert joystick.joystick_address == 3
-    assert joystick.joystick_stream_mode == "on_change"
     assert joystick.joystick_speed == 400
     assert joystick.joystick_deadzone == 0.1
     assert joystick.joystick_invert_x and joystick.joystick_invert_y

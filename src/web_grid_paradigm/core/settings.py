@@ -71,7 +71,6 @@ DEVICE_FIELDS = frozenset(
         "joystick_port",
         "joystick_baud",
         "joystick_address",
-        "joystick_stream_mode",
         "joystick_speed",
         "joystick_deadzone",
         "joystick_invert_x",
