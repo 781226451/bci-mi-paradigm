@@ -9,7 +9,6 @@ from web_grid_paradigm.velocity_inputs import (
     RAW_CENTER,
     RAW_MAX,
     RAW_MIN,
-    SET_CENTER,
     DeviceContext,
     HallFrameParser,
     SerialJoystickVelocityOptions,
@@ -212,11 +211,6 @@ def test_state_is_held_between_device_frames() -> None:
     second = source.read(now=1.1).samples
     assert len(first) == len(second) == 1
     assert first[0].vx == pytest.approx(second[0].vx)
-
-
-def test_center_calibration_command_is_sent_when_requested() -> None:
-    _source, transport = make_source(center_on_open=True)
-    assert transport.writes == [SET_CENTER]
 
 
 def test_status_reports_counters_and_parser_errors() -> None:

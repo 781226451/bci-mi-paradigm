@@ -183,21 +183,6 @@ def build_parser() -> argparse.ArgumentParser:
         type=float,
         help="joystick full-deflection speed in px/s (default: 560)",
     )
-    center = inp.add_mutually_exclusive_group()
-    center.add_argument(
-        "--joystick-center",
-        dest="joystick_center",
-        action="store_true",
-        default=None,
-        help="send the set-centre calibration command when the port opens",
-    )
-    center.add_argument(
-        "--no-joystick-center",
-        dest="joystick_center",
-        action="store_false",
-        default=None,
-        help="do not send the set-centre command when the port opens",
-    )
     inp.add_argument(
         "--joystick-stale-after",
         type=float,
@@ -491,7 +476,6 @@ def load_config_resolved(args: argparse.Namespace) -> ResolvedConfig:
         "joystick_address": "joystick_address",
         "joystick_stream_mode": "joystick_stream_mode",
         "joystick_speed": "joystick_speed",
-        "joystick_center": "joystick_center_on_open",
         "joystick_stale_after": "joystick_stale_after",
         "lsl_velocity_stream": "lsl_velocity_stream",
         "lsl_velocity_type": "lsl_velocity_type",

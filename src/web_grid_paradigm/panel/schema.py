@@ -67,8 +67,6 @@ _FORM: list[dict[str, Any]] = [
      "dialog": "joystick"},
     {"name": "joystick_speed", "label": "满偏速度 (px/s)", "type": "float",
      "min": 1, "max": 5000, "step": 10, "group": "输入", "dialog": "joystick"},
-    {"name": "joystick_center_on_open", "label": "打开时校准中心", "type": "bool",
-     "group": "输入", "dialog": "joystick"},
     {"name": "joystick_stale_after", "label": "无帧超时 (s)", "type": "float",
      "min": 0.05, "max": 10, "step": 0.05, "group": "输入",
      "dialog": "joystick", "hint": "periodic 模式超过该时长无帧则停住光标"},

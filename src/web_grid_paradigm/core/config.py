@@ -72,7 +72,6 @@ class ExperimentConfig:
     joystick_address: int = 0  # 0 = universal 9-byte frame; 1..64 = bus mode
     joystick_stream_mode: str = "periodic"  # periodic | on_change
     joystick_speed: float = 560.0  # pixels/s at full deflection
-    joystick_center_on_open: bool = False  # send the set-centre command
     joystick_stale_after: float = 0.4  # periodic stream watchdog, seconds
 
     # LSL velocity decoder (input = "lsl")

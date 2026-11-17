@@ -42,7 +42,6 @@ from .hall_protocol import (
     BUTTON_MASK,
     FRAME_LEN_ADDRESSED,
     FRAME_LEN_UNIVERSAL,
-    SET_CENTER,
     HallFrame,
     HallFrameParser,
     axis_to_unit,
@@ -66,7 +65,6 @@ class SerialJoystickVelocityOptions:
     stream_mode: str = "periodic"  # periodic | on_change
     stale_after: float = 0.4  # seconds without frames in periodic mode
     speed_px_per_s: float = 560.0  # full deflection, matches 20 px @ 28 Hz
-    center_on_open: bool = False  # send the "set centre" calibration command
     read_timeout: float = 0.05
     max_queue: int = 256
 
@@ -218,8 +216,6 @@ class SerialJoystickVelocitySource:
         self._opened = True
         self._connected = True
 
-        if self.options.center_on_open:
-            self._send(SET_CENTER)
         if self._auto_thread:
             self._thread = threading.Thread(
                 target=self._reader_loop, name="webgrid-joystick", daemon=True
@@ -355,16 +351,6 @@ class SerialJoystickVelocitySource:
         if pressed and not self._prev_button:
             self._pending_clicks.append(1)
         self._prev_button = pressed
-
-    def _send(self, payload: bytes) -> None:
-        with self._io_lock:
-            transport = self._transport
-            if transport is None:
-                return
-            try:
-                transport.write(payload)
-            except Exception as exc:  # noqa: BLE001 - calibration is best effort
-                self._error = f"{type(exc).__name__}: {exc}"
 
     def _fail(self, exc: BaseException) -> None:
         self._connected = False

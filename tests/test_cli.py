@@ -47,7 +47,7 @@ def test_boolean_cli_flags_can_override_toml_in_both_directions(
     )
     device_path = tmp_path / "device.toml"
     device_path.write_text(
-        "lsl = true\nlsl_state = true\njoystick_center_on_open = true\n",
+        "lsl = true\nlsl_state = true\n",
         encoding="utf-8",
     )
 
@@ -62,7 +62,6 @@ def test_boolean_cli_flags_can_override_toml_in_both_directions(
             "--show-cursor",
             "--no-lsl",
             "--no-lsl-state",
-            "--no-joystick-center",
             "--no-dashboard",
         ]
     )
@@ -71,7 +70,6 @@ def test_boolean_cli_flags_can_override_toml_in_both_directions(
     assert config.hide_cursor is False
     assert config.lsl is False
     assert config.lsl_state is False
-    assert config.joystick_center_on_open is False
     assert config.dashboard is False
 
 
@@ -385,7 +383,6 @@ def test_joystick_and_lsl_options_are_mapped() -> None:
                 "on_change",
                 "--joystick-speed",
                 "400",
-                "--joystick-center",
                 "--joystick-stale-after",
                 "0.6",
             ]
@@ -397,7 +394,6 @@ def test_joystick_and_lsl_options_are_mapped() -> None:
     assert joystick.joystick_address == 3
     assert joystick.joystick_stream_mode == "on_change"
     assert joystick.joystick_speed == 400
-    assert joystick.joystick_center_on_open is True
     assert joystick.joystick_stale_after == 0.6
 
     lsl = load_config(

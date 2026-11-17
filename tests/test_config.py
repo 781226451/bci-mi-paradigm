@@ -183,7 +183,6 @@ def test_joystick_and_lsl_settings_validate() -> None:
         joystick_address=3,
         joystick_stream_mode="on_change",
         joystick_speed=400.0,
-        joystick_center_on_open=True,
         joystick_stale_after=0.6,
     ).validate()
     ExperimentConfig(input="lsl").validate()
