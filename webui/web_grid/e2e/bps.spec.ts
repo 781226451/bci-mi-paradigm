@@ -34,7 +34,7 @@ const payload = {
   blocks: [],
   runs: [],
   logs: [],
-  lsl: { enabled: false, live: false, stream: "WebGridState", rate: 10, sent: 0, consumers: 0, error: null },
+  lsl: { enabled: false, live: false, stream: "BcimiState", rate: 10, sent: 0, consumers: 0, error: null },
   reward_device: {
     connected: false,
     port: "COM3",

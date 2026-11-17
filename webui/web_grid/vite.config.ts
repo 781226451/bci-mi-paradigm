@@ -13,7 +13,7 @@ export default defineConfig({
     },
   },
   build: {
-    outDir: "../src/web_grid_paradigm/panel/static",
+    outDir: "../../src/bci_mi_paradigm/paradigms/web_grid/webui/static",
     emptyOutDir: true,
     target: "chrome100",
     assetsDir: "assets",

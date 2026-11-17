@@ -5,6 +5,7 @@ import { reactive } from "vue";
 import type {
   BlockResult,
   LslStatus,
+  ParadigmInfo,
   RewardDeviceStatus,
   RunResult,
   Snapshot,
@@ -18,6 +19,7 @@ interface StationStore {
   connected: boolean;
   status: string;
   control: boolean;
+  paradigm: ParadigmInfo | null;
   state: StationState;
   trials: Trial[];
   blocks: BlockResult[];
@@ -34,6 +36,7 @@ export const station = reactive<StationStore>({
   connected: false,
   status: "idle",
   control: true,
+  paradigm: null,
   state: {},
   trials: [],
   blocks: [],
@@ -53,6 +56,7 @@ function apply(message: Snapshot): void {
   station.receivedAt = performance.now();
   station.status = message.status;
   station.control = message.control;
+  station.paradigm = message.paradigm ?? station.paradigm ?? null;
   station.state = message.state ?? {};
 
   if (message.reset) {

@@ -6,8 +6,10 @@ test.describe("control panel shell", () => {
   test("renders the parameter form from the server schema", async ({ page }) => {
     await page.goto("/");
 
-    await expect(page).toHaveTitle(/BCI Web-Grid/);
-    await expect(page.getByRole("heading", { name: "BCI Web-Grid 控制台" })).toBeVisible();
+    await expect(page).toHaveTitle(/BCI MI/);
+    await expect(page.getByRole("heading", { name: "BCI MI 控制台" })).toBeVisible();
+    await expect(page.locator(".bar .paradigm")).toContainText("BCI Web-Grid");
+    await expect(page.locator(".bar .paradigm")).toContainText("web_grid");
     await expect(page.locator(".bar .n-tag", { hasText: "已连接" })).toBeVisible();
 
     // 29 inline fields; device-specific fields live in the "输入设备" dialog.
@@ -84,10 +86,10 @@ test.describe("control panel shell", () => {
       "速度流名称和类型都必须填写",
     );
 
-    await inputs.nth(0).fill("WebGridVelocity");
+    await inputs.nth(0).fill("BcimiVelocity");
     await page.getByRole("button", { name: "确定" }).click();
     await expect(page.locator(".device[data-device=input] .status")).toContainText(
-      "WebGridVelocity",
+      "BcimiVelocity",
     );
   });
 

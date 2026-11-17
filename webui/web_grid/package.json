@@ -1,9 +1,9 @@
 {
-  "name": "webgrid-webui",
+  "name": "bcimi-webui",
   "private": true,
   "version": "0.1.0",
   "type": "module",
-  "description": "Vue 3 control panel for the BCI web-grid paradigm",
+  "description": "Vue 3 control panel for the BCI MI paradigm framework",
   "scripts": {
     "dev": "vite",
     "typecheck": "vue-tsc --noEmit",

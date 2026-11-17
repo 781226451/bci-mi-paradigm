@@ -1,4 +1,10 @@
-// Wire types for the SSE payload published by web_grid_paradigm.panel.state.
+// Wire types for the SSE payload published by bci_mi_paradigm.panel.state.
+
+export interface ParadigmInfo {
+  name: string;
+  title: string;
+  description?: string;
+}
 
 export interface GridInfo {
   rows: number;
@@ -128,6 +134,7 @@ export interface Snapshot {
   server_time: number;
   status: string;
   control: boolean;
+  paradigm?: ParadigmInfo | null;
   state: StationState;
   trial_offset: number;
   trials: Trial[];

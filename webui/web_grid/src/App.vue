@@ -62,6 +62,13 @@ const where = computed(() =>
     : "",
 );
 
+// The panel serves one paradigm; show which one is running the session.
+const paradigmLabel = computed(() => {
+  const paradigm = station.paradigm;
+  if (!paradigm) return "…";
+  return `${paradigm.title}（${paradigm.name}）`;
+});
+
 const info = computed(() => {
   const config = cfg.value;
   const reward =
@@ -95,7 +102,17 @@ onBeforeUnmount(disconnect);
   <n-config-provider :locale="zhCN" :date-locale="dateZhCN">
     <div class="page">
       <header class="bar">
-        <h1>BCI Web-Grid 控制台</h1>
+        <h1>BCI MI 控制台</h1>
+        <n-tag
+          class="paradigm"
+          size="small"
+          round
+          :bordered="false"
+          type="info"
+          :title="station.paradigm?.description ?? ''"
+        >
+          范式：{{ paradigmLabel }}
+        </n-tag>
         <n-tag :type="tagType" round size="small">{{ phase }}</n-tag>
         <span class="where">{{ where }}</span>
         <span class="spacer" />
@@ -172,6 +189,10 @@ onBeforeUnmount(disconnect);
 .bar h1 {
   font-size: 17px;
   margin: 0;
+}
+
+.bar .paradigm {
+  font-weight: 600;
 }
 
 .where {

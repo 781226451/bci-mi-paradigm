@@ -5,7 +5,7 @@ import { computed, ref, watch } from "vue";
 import { setLsl } from "@/stores/lsl";
 import { station } from "@/stores/station";
 
-const stream = ref("WebGridState");
+const stream = ref("BcimiState");
 const rate = ref(10);
 const initialized = ref(false);
 const edited = ref(false);
@@ -48,7 +48,7 @@ async function toggle(): Promise<void> {
   busy.value = true;
   message.value = "";
   const error = await setLsl(!running.value, {
-    stream: stream.value.trim() || "WebGridState",
+    stream: stream.value.trim() || "BcimiState",
     rate: rate.value,
   });
   busy.value = false;
@@ -63,7 +63,7 @@ async function toggle(): Promise<void> {
         v-model:value="stream"
         data-lsl="stream"
         size="small"
-        placeholder="WebGridState"
+        placeholder="BcimiState"
         :disabled="running"
         @update:value="markEdited"
       />
