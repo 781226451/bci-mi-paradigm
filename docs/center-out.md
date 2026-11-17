@@ -24,7 +24,7 @@ uv run centerout --selection click --dwell-time 0.3
 uv run centerout --screenshot docs/center-out.png
 ```
 
-`bcimi --paradigm center_out` 与 `uv run centerout` 等价；`uv run centerout --help` 查看全部参数。
+`bcimi --paradigm center_out` 与 `uv run centerout` 等价（`--paradigm centerout` / `center-out` 也接受）；`uv run centerout --help` 查看全部参数。
 
 ## 几何参数
 

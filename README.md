@@ -11,7 +11,8 @@
 - 共享层（`app/`、`core/`、`panel/`、`presentation/`、`recording/`、`reward/`、`velocity_inputs/`）不依赖任何具体范式；
 - 每个范式是 `src/bci_mi_paradigm/paradigms/` 下的一个子包，自带配置类、控制台表单字段、CLI 参数、运行器和**自己的前端**（`webui/` 包）；
 - `src/bci_mi_paradigm/paradigms/__init__.py` 是注册表；每个范式有自己的命令和前端：
-  web-grid 用 `uv run webgrid`，center-out 用 `uv run centerout`；框架入口 `bcimi --paradigm <name>` 可运行任意范式。
+  web-grid 用 `uv run webgrid`，center-out 用 `uv run centerout`；框架入口 `bcimi --paradigm <name>` 可运行任意范式
+  （`--paradigm webgrid` / `centerout` 等命令别名也接受）。
 
 新增范式需要在 `paradigms/` 下加一个包并导出 `PARADIGM`（实现 `core.paradigm.Paradigm` 契约），
 在 `pyproject.toml` 的 `[project.scripts]` 里注册一行范式命令（如 `webgrid = "...paradigms.web_grid.cli:main"`），

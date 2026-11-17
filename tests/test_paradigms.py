@@ -61,6 +61,24 @@ def test_unknown_paradigm_is_rejected() -> None:
         get_paradigm("p300")
 
 
+def test_console_commands_are_accepted_as_paradigm_aliases() -> None:
+    assert get_paradigm("centerout").name == "center_out"
+    assert get_paradigm("webgrid").name == "web_grid"
+    from bci_mi_paradigm.paradigms import canonical_paradigm_name
+
+    assert canonical_paradigm_name("centerout") == "center_out"
+    assert canonical_paradigm_name("webgrid") == "web_grid"
+    assert canonical_paradigm_name("Center-Out") == "center_out"
+
+
+def test_cli_paradigm_option_accepts_the_command_alias() -> None:
+    from bci_mi_paradigm.app.cli_args import build_parser
+
+    parser = build_parser(get_paradigm("center_out"))
+    args = parser.parse_args(["--paradigm", "centerout"])
+    assert args.paradigm == "center_out"
+
+
 def test_config_class_is_a_base_config_subclass() -> None:
     paradigm = get_paradigm()
     assert issubclass(paradigm.config_class, BaseConfig)

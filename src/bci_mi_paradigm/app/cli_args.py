@@ -28,7 +28,12 @@ from ..core.settings import (
     SOURCE_DEVICE,
     THEMES,
 )
-from ..paradigms import DEFAULT_PARADIGM, get_paradigm, normalise, paradigm_names
+from ..paradigms import (
+    DEFAULT_PARADIGM,
+    canonical_paradigm_name,
+    get_paradigm,
+    paradigm_names,
+)
 
 DESCRIPTION = """\
 BCI MI: a PsychoPy framework for BCI experimental paradigms.
@@ -122,7 +127,7 @@ def build_parser(
     parser.add_argument(
         "--paradigm",
         choices=paradigm_names(),
-        type=normalise,
+        type=canonical_paradigm_name,
         default=resolved.name,
         help=f"experiment paradigm to run (default: {DEFAULT_PARADIGM})",
     )
