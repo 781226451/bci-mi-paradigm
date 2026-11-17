@@ -159,7 +159,7 @@ def test_cli_flags_and_overrides() -> None:
     assert (config.target_count, config.trials) == (6, 5)
     assert config.selection == "click"
     assert config.ring_radius == 0.5
-    assert config.auto_recenter is False
+    assert config.auto_recenter is True
     assert resolved.sources["target_count"] == "cli"
 
     auto = build_parser(paradigm).parse_args(["--auto-recenter"])

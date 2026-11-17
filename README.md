@@ -82,7 +82,7 @@ uv run webgrid --input lsl --lsl-velocity-stream BcimiVelocity
 uv run centerout
 uv run centerout --config configs/center_out.example.toml
 uv run centerout --target-count 8 --trials 40 --selection click --dwell-time 0.3
-uv run centerout --auto-recenter   # 命中后光标自动跳回中心
+uv run centerout --no-auto-recenter  # 关闭“命中后光标自动回中”（默认开启）
 ```
 
 ![Center-Out](docs/center-out.png)

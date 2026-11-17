@@ -9,7 +9,7 @@
 1. **呈现目标（cue）**：目标以“待激活”颜色显示，记录 `target_onset` 事件与 LSL 标记。
 2. **回到中心**：光标进入中心起始区（`start_radius`）后目标激活，记录 `target_armed` 事件；反应时从这里开始计。
 3. **到达目标**：`selection = dwell` 时在目标内停留 `dwell_time` 秒；`selection = click` 时在目标内按左键。
-4. **结果**：命中（hit）或超时（timeout）；开启 `--auto-recenter` 时命中后光标立即回到中心；`iti` 秒空白后进入下一个试次。
+4. **结果**：命中（hit）或超时（timeout）；`auto-recenter` 默认开启，命中后光标立即回到中心（`--no-auto-recenter` 可关闭）；`iti` 秒空白后进入下一个试次。
 5. 达到 `trials` 或 `max_seconds` 后结束本 block；多个 block 之间有 `block_rest` 秒休息。
 
 目标序列使用洗牌袋：一轮内每个目标恰好出现一次，且不会与上一个试次重复。
@@ -49,7 +49,7 @@ uv run centerout --screenshot docs/center-out.png
 | `--dwell-time` | 0.4 | 停留选择时长（秒） |
 | `--trial-timeout` | 20 | 目标激活后的超时；0 关闭 |
 | `--iti` | 0.5 | trial 间空白休息（秒） |
-| `--auto-recenter` | 关 | 命中后把光标自动跳回中心（下一个试次直接激活目标） |
+| `--auto-recenter` / `--no-auto-recenter` | 开 | 命中后把光标自动跳回中心（下一个试次直接激活目标）；`--no-auto-recenter` 可关闭 |
 
 ## 数据
 

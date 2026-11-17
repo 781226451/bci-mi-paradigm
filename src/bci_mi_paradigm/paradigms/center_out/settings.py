@@ -90,7 +90,7 @@ FORM_FIELDS: tuple[dict[str, object], ...] = (
     {"name": "angle_offset_deg", "label": "目标环旋转 (°)", "type": "float",
      "min": 0, "max": 360, "step": 5, "group": "任务"},
     {"name": "auto_recenter", "label": "命中后自动回中", "type": "bool",
-     "group": "任务", "hint": "选中目标后光标自动跳回中心"},
+     "group": "任务", "hint": "默认开启；选中目标后光标自动跳回中心"},
     {"name": "max_seconds", "label": "单 Block 时间上限 (s)", "type": "float",
      "min": 0, "max": 36000, "step": 30, "group": "任务", "hint": "0 = 关闭"},
     {"name": "countdown_seconds", "label": "倒计时 (s)", "type": "float",

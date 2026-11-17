@@ -8,13 +8,18 @@ from unittest.mock import Mock
 from bci_mi_paradigm.paradigms.center_out.config import CenterOutConfig
 from bci_mi_paradigm.paradigms.center_out.geometry import Field
 from bci_mi_paradigm.paradigms.center_out.runner import CenterOutApp
-from bci_mi_paradigm.velocity_inputs import DemoVelocityOptions, DemoVelocitySource
+from bci_mi_paradigm.velocity_inputs import (
+    DemoVelocityOptions,
+    DemoVelocitySource,
+    DeviceContext,
+    MouseVelocitySource,
+)
 from bci_mi_paradigm.velocity_inputs.router import InputReader
 
 
-def test_auto_recenter_defaults_to_off() -> None:
-    assert CenterOutConfig().auto_recenter is False
-    CenterOutConfig(auto_recenter=True).validate()
+def test_auto_recenter_defaults_to_on() -> None:
+    assert CenterOutConfig().auto_recenter is True
+    CenterOutConfig(auto_recenter=False).validate()
 
 
 def test_input_reader_recenter_moves_the_cursor_to_the_centre() -> None:
@@ -87,3 +92,47 @@ def test_failed_recenter_is_reported_but_harmless() -> None:
     app.reporter = Mock()
     app._maybe_recenter(SimpleNamespace(correct=True, offset=1.0))  # noqa: SLF001
     app.reporter.recenter.assert_not_called()
+
+
+class FakeMouseDevice:
+    """Minimal psychopy.event.Mouse stand-in: absolute position + no buttons."""
+
+    def __init__(self) -> None:
+        self.pos = (180.0, -90.0)
+        self.pressed = [False, False, False]
+
+    def getPos(self) -> tuple[float, float]:
+        return self.pos
+
+    def setPos(self, position: tuple[float, float]) -> None:
+        self.pos = (float(position[0]), float(position[1]))
+
+    def getPressed(self) -> list[bool]:
+        return self.pressed
+
+
+def test_mouse_recenter_moves_pointer_and_cursor() -> None:
+    config = CenterOutConfig(input="mouse")
+    field = Field.create(
+        1280,
+        800,
+        config.target_count,
+        ring_radius=config.ring_radius,
+        target_radius=config.target_radius,
+        start_radius=config.start_radius,
+    )
+    device = FakeMouseDevice()
+    source = MouseVelocitySource(
+        device=device, context=DeviceContext(layout=field, window=None)
+    )
+    reader = InputReader(None, field, config, source=source)
+    try:
+        reader.cursor_px = (180.0, -90.0)
+        assert reader.recenter() is True
+        assert device.pos == (0.0, 0.0)
+        assert reader.cursor_px == (0.0, 0.0)
+        # The absolute source immediately reports the warped pointer.
+        reader.read(1.0, None)
+        assert reader.cursor_px == (0.0, 0.0)
+    finally:
+        reader.close()
