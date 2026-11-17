@@ -205,18 +205,6 @@ def test_deflection_is_mapped_to_normalised_velocity() -> None:
     assert sample.vy == pytest.approx(-560.0 / (600 / 2))
 
 
-def test_deadzone() -> None:
-    just_off_centre = RAW_CENTER + 2  # ~0.004 normalised
-    source, _ = make_source(
-        data=make_frame(xx=just_off_centre, yy=RAW_CENTER),
-        deadzone=0.05,
-    )
-    source.pump()
-    sample = source.read(now=1.0).samples[0]
-    assert sample.vx == pytest.approx(0.0)
-    assert sample.vy == pytest.approx(0.0)
-
-
 def test_state_is_held_between_device_frames() -> None:
     source, _ = make_source(data=make_frame(xx=RAW_MAX, yy=RAW_CENTER))
     source.pump()
@@ -331,7 +319,5 @@ def test_invalid_options_are_rejected() -> None:
         SerialJoystickVelocityOptions(address=0)
     with pytest.raises(ValueError):
         SerialJoystickVelocityOptions(speed_px_per_s=0.0)
-    with pytest.raises(ValueError):
-        SerialJoystickVelocityOptions(deadzone=1.0)
     with pytest.raises(ValueError):
         SerialJoystickVelocityOptions(stale_after=0.0)

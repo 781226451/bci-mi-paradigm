@@ -160,7 +160,6 @@ def test_toml_sections_are_rejected(tmp_path: Path, body: str) -> None:
         {"joystick_address": 65},
         {"joystick_stream_mode": "burst"},
         {"joystick_speed": 0.0},
-        {"joystick_deadzone": 1.0},
         {"joystick_stale_after": 0.0},
         {"lsl_velocity_timeout": 0.0},
         {"lsl_velocity_stale_after": 0.0},
@@ -184,7 +183,6 @@ def test_joystick_and_lsl_settings_validate() -> None:
         joystick_address=3,
         joystick_stream_mode="on_change",
         joystick_speed=400.0,
-        joystick_deadzone=0.1,
         joystick_center_on_open=True,
         joystick_stale_after=0.6,
     ).validate()

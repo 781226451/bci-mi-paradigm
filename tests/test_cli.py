@@ -385,8 +385,6 @@ def test_joystick_and_lsl_options_are_mapped() -> None:
                 "on_change",
                 "--joystick-speed",
                 "400",
-                "--joystick-deadzone",
-                "0.1",
                 "--joystick-center",
                 "--joystick-stale-after",
                 "0.6",
@@ -399,7 +397,6 @@ def test_joystick_and_lsl_options_are_mapped() -> None:
     assert joystick.joystick_address == 3
     assert joystick.joystick_stream_mode == "on_change"
     assert joystick.joystick_speed == 400
-    assert joystick.joystick_deadzone == 0.1
     assert joystick.joystick_center_on_open is True
     assert joystick.joystick_stale_after == 0.6
 
