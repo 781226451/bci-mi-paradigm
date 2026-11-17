@@ -24,6 +24,7 @@ def test_defaults_are_valid() -> None:
     config.validate()
     assert config.rows == 12 and config.cols == 12
     assert config.fullscreen is True
+    assert config.joystick_speed_factor == 1.0
     assert config.data_dir.parts[-2] == "sub-01"
     assert config.data_dir.name.startswith("ses-")
 
@@ -159,6 +160,7 @@ def test_toml_sections_are_rejected(tmp_path: Path, body: str) -> None:
         {"joystick_baud": 0},
         {"joystick_address": 65},
         {"joystick_speed": 0.0},
+        {"joystick_speed_factor": 0.0},
         {"joystick_deadzone": 1.0},
         {"joystick_stale_after": 0.0},
         {"lsl_velocity_timeout": 0.0},
@@ -182,6 +184,7 @@ def test_joystick_and_lsl_settings_validate() -> None:
         joystick_baud=19200,
         joystick_address=3,
         joystick_speed=400.0,
+        joystick_speed_factor=0.75,
         joystick_deadzone=0.1,
         joystick_invert_x=True,
         joystick_invert_y=True,

@@ -70,6 +70,7 @@ class ExperimentConfig:
     joystick_baud: int = 9600
     joystick_address: int = 0  # 0 = universal 9-byte frame; 1..64 = bus mode
     joystick_speed: float = 560.0  # pixels/s at full deflection
+    joystick_speed_factor: float = 1.0  # multiplier; 1.0 = joystick_speed
     joystick_deadzone: float = 0.0  # normalised dead zone, 0 = off
     joystick_invert_x: bool = False
     joystick_invert_y: bool = False
@@ -187,6 +188,8 @@ class ExperimentConfig:
             raise ValueError("joystick_address must be between 0 and 64")
         if self.joystick_speed <= 0:
             raise ValueError("joystick_speed must be > 0")
+        if self.joystick_speed_factor <= 0:
+            raise ValueError("joystick_speed_factor must be > 0")
         if not 0.0 <= self.joystick_deadzone < 1.0:
             raise ValueError("joystick_deadzone must be in [0, 1)")
         if self.joystick_stale_after <= 0:

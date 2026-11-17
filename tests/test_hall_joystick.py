@@ -205,6 +205,19 @@ def test_deflection_is_mapped_to_normalised_velocity() -> None:
     assert sample.vy == pytest.approx(-560.0 / (600 / 2))
 
 
+@pytest.mark.parametrize("factor", [0.5, 1.0, 2.0])
+def test_speed_factor_scales_the_full_deflection_speed(factor: float) -> None:
+    source, _ = make_source(
+        data=make_frame(xx=RAW_MAX, yy=RAW_MAX),
+        speed_factor=factor,
+    )
+    source.pump()
+    sample = source.read(now=1.0).samples[0]
+    speed = 560.0 * factor
+    assert sample.vx == pytest.approx(speed / (800 / 2))
+    assert sample.vy == pytest.approx(speed / (600 / 2))
+
+
 def test_invert_flags_and_deadzone() -> None:
     source, _ = make_source(
         data=make_frame(xx=RAW_MAX, yy=RAW_MAX),
@@ -255,6 +268,8 @@ def test_status_reports_counters_and_parser_errors() -> None:
     assert status.invalid >= 1
     assert status.device["protocol"] == "hall_rs232"
     assert status.device["baud"] == "9600"
+    assert status.device["speed_factor"] == "1"
+    assert status.device["effective_speed_px_per_s"] == "560"
     assert status.latency_ms is not None and status.latency_ms >= 0.0
 
 
@@ -338,6 +353,8 @@ def test_invalid_options_are_rejected() -> None:
         SerialJoystickVelocityOptions(address=0)
     with pytest.raises(ValueError):
         SerialJoystickVelocityOptions(speed_px_per_s=0.0)
+    with pytest.raises(ValueError):
+        SerialJoystickVelocityOptions(speed_factor=0.0)
     with pytest.raises(ValueError):
         SerialJoystickVelocityOptions(deadzone=1.0)
     with pytest.raises(ValueError):

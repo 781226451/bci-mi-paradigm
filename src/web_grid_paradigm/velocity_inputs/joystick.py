@@ -9,8 +9,8 @@ the LSL strategies:
 
 * the device sends frames periodically (configured at order time); the source
   interprets the stick deflection as a velocity command
-  (``speed_px_per_s``) and emits one velocity sample per rendered frame from
-  the latest device state;
+  (``speed_px_per_s * speed_factor``) and emits one velocity sample per
+  rendered frame from the latest device state;
 * the trigger bit (Button bit 5) is reported as click 1, so the paradigm can
   use click selection or dwell selection;
 * the Z axis is decoded but unused by the 2-D paradigm.
@@ -63,6 +63,7 @@ class SerialJoystickVelocityOptions:
     address: int | None = None  # None = universal 9-byte frame; 1..64 = bus mode
     stale_after: float = 0.4  # seconds without frames before stopping the cursor
     speed_px_per_s: float = 560.0  # full deflection, matches 20 px @ 28 Hz
+    speed_factor: float = 1.0  # multiplier; 1.0 = the original speed
     invert_x: bool = False
     invert_y: bool = False
     deadzone: float = 0.0  # normalised dead zone around the centre
@@ -82,6 +83,8 @@ class SerialJoystickVelocityOptions:
             raise ValueError("baud rate must be positive")
         if self.speed_px_per_s <= 0:
             raise ValueError("speed_px_per_s must be positive")
+        if self.speed_factor <= 0:
+            raise ValueError("speed_factor must be positive")
         if self.stale_after <= 0:
             raise ValueError("stale_after must be positive")
         if not 0.0 <= self.deadzone < 1.0:
@@ -90,6 +93,11 @@ class SerialJoystickVelocityOptions:
             raise ValueError("read_timeout must be positive")
         if self.max_queue <= 0:
             raise ValueError("max_queue must be positive")
+
+    @property
+    def effective_speed_px_per_s(self) -> float:
+        """Full-deflection speed after applying :attr:`speed_factor`."""
+        return self.speed_px_per_s * self.speed_factor
 
 
 @register_velocity_source("joystick")
@@ -350,8 +358,9 @@ class SerialJoystickVelocitySource:
             dy = -dy
         layout = self.layout
         # normalised units per second: 1.0 == half the window dimension / s
-        self._vx = dx * self.options.speed_px_per_s * 2.0 / layout.window_w
-        self._vy = dy * self.options.speed_px_per_s * 2.0 / layout.window_h
+        speed = self.options.effective_speed_px_per_s
+        self._vx = dx * speed * 2.0 / layout.window_w
+        self._vy = dy * speed * 2.0 / layout.window_h
         self._has_state = True
         if timestamp is not None:
             self._last_rx = timestamp
@@ -407,6 +416,10 @@ class SerialJoystickVelocitySource:
                     str(FRAME_LEN_ADDRESSED)
                     if self.options.address is not None
                     else str(FRAME_LEN_UNIVERSAL)
+                ),
+                "speed_factor": f"{self.options.speed_factor:g}",
+                "effective_speed_px_per_s": (
+                    f"{self.options.effective_speed_px_per_s:g}"
                 ),
             },
             last_rx=self._last_rx,

@@ -178,6 +178,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="joystick full-deflection speed in px/s (default: 560)",
     )
     inp.add_argument(
+        "--joystick-speed-factor",
+        type=float,
+        help="multiplier on the joystick full-deflection speed (default: 1.0)",
+    )
+    inp.add_argument(
         "--joystick-deadzone",
         type=float,
         help="normalised joystick dead zone, 0-0.95 (default: 0)",
@@ -519,6 +524,7 @@ def load_config_resolved(args: argparse.Namespace) -> ResolvedConfig:
         "joystick_baud": "joystick_baud",
         "joystick_address": "joystick_address",
         "joystick_speed": "joystick_speed",
+        "joystick_speed_factor": "joystick_speed_factor",
         "joystick_deadzone": "joystick_deadzone",
         "joystick_invert_x": "joystick_invert_x",
         "joystick_invert_y": "joystick_invert_y",

@@ -388,6 +388,8 @@ def test_joystick_and_lsl_options_are_mapped() -> None:
                 "3",
                 "--joystick-speed",
                 "400",
+                "--joystick-speed-factor",
+                "0.75",
                 "--joystick-deadzone",
                 "0.1",
                 "--joystick-invert-x",
@@ -403,6 +405,7 @@ def test_joystick_and_lsl_options_are_mapped() -> None:
     assert joystick.joystick_baud == 19200
     assert joystick.joystick_address == 3
     assert joystick.joystick_speed == 400
+    assert joystick.joystick_speed_factor == 0.75
     assert joystick.joystick_deadzone == 0.1
     assert joystick.joystick_invert_x and joystick.joystick_invert_y
     assert joystick.joystick_center_on_open is True

@@ -74,6 +74,7 @@ class InputReader:
                 ),
                 stale_after=config.joystick_stale_after,
                 speed_px_per_s=config.joystick_speed,
+                speed_factor=config.joystick_speed_factor,
                 invert_x=config.joystick_invert_x,
                 invert_y=config.joystick_invert_y,
                 deadzone=config.joystick_deadzone,
