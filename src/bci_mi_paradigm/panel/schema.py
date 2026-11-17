@@ -2,52 +2,34 @@
 
 The page renders itself from :func:`form_schema`; submitted values are
 converted and validated by :func:`coerce_params` before a run may start.
+
+The form is a composition: the framework contributes the fields every paradigm
+shares (session identity, reward, input devices, display, markers) and the
+paradigm contributes the entries for its own design settings, in its own
+groups.  The paradigm's groups are inserted right after the session block, so
+the page reads: session → experiment design → task → reward → input → display →
+markers.
 """
 
 from __future__ import annotations
 
+from collections.abc import Mapping, Sequence
 from typing import Any
 
-from ..core.config import ExperimentConfig
+from ..core.config import BaseConfig
+from ..core.paradigm import Paradigm
 from ..core.settings import THEMES
+from ..paradigms import get_paradigm
 
 # ----------------------------------------------------------------------
-# Parameter form (single source of truth for the page and for validation)
+# Framework-owned part of the parameter form
 # ----------------------------------------------------------------------
-_FORM: list[dict[str, Any]] = [
+_FORM: tuple[dict[str, Any], ...] = (
     # session
     {"name": "subject", "label": "被试", "type": "text", "group": "会话"},
     {"name": "session", "label": "会话标签", "type": "text", "group": "会话",
      "hint": "留空 = 当前时间戳"},
     {"name": "output_dir", "label": "数据目录", "type": "text", "group": "会话"},
-    # design
-    {"name": "blocks", "label": "Block 数", "type": "int", "min": 1, "max": 100,
-     "group": "实验设计"},
-    {"name": "targets", "label": "每个 Block 的 Trial 数", "type": "int",
-     "min": 1, "max": 10000, "group": "实验设计"},
-    {"name": "rows", "label": "Grid 行数", "type": "int", "min": 2, "max": 40,
-     "group": "实验设计"},
-    {"name": "cols", "label": "Grid 列数", "type": "int", "min": 2, "max": 40,
-     "group": "实验设计"},
-    {"name": "iti", "label": "Trial 间休息 (s)", "type": "float", "min": 0,
-     "max": 60, "step": 0.5, "group": "实验设计", "hint": "0 = 无"},
-    {"name": "block_rest", "label": "Block 间休息 (s)", "type": "float",
-     "min": 0, "max": 600, "step": 5, "group": "实验设计"},
-    # task
-    {"name": "selection", "label": "选择方式", "type": "choice",
-     "options": ["click", "dwell"], "group": "任务"},
-    {"name": "dwell_time", "label": "停留时长 (s)", "type": "float", "min": 0.1,
-     "max": 10, "step": 0.1, "group": "任务", "hint": "仅 dwell 模式"},
-    {"name": "trial_timeout", "label": "单 Trial 超时 (s)", "type": "float",
-     "min": 0, "max": 600, "step": 1, "group": "任务", "hint": "0 = 关闭"},
-    {"name": "max_seconds", "label": "单 Block 时间上限 (s)", "type": "float",
-     "min": 0, "max": 36000, "step": 30, "group": "任务", "hint": "0 = 关闭"},
-    {"name": "countdown_seconds", "label": "倒计时 (s)", "type": "float",
-     "min": 0, "max": 10, "step": 0.5, "group": "任务"},
-    {"name": "seed", "label": "随机种子", "type": "int", "min": 0,
-     "max": 2147483647, "group": "任务"},
-    {"name": "require_clean_git", "label": "要求工作区干净", "type": "bool",
-     "group": "任务", "hint": "严格可复现；有未提交修改时拒绝启动"},
     # input
     {"name": "input", "label": "输入方式", "type": "choice",
      "options": ["mouse", "demo", "joystick", "lsl"], "group": "输入"},
@@ -107,27 +89,51 @@ _FORM: list[dict[str, Any]] = [
      "max": 255, "group": "奖励策略", "hint": "0 = 不发奖励"},
     {"name": "reward_duration_ms", "label": "奖励脉冲 (ms)", "type": "int",
      "min": 0, "max": 5000, "group": "奖励策略"},
-]
-_FORM_BY_NAME = {field["name"]: field for field in _FORM}
-# Reward sits right after the task section: it is an experiment-level setting,
-# and the two parts (device / schedule) are read together.
-_FORM_GROUPS = ["会话", "实验设计", "任务", "奖励设备", "奖励策略",
-                "输入", "显示", "标记"]
+)
+
+# Group order after the paradigm's own groups.
+BASE_GROUPS: tuple[str, ...] = ("奖励设备", "奖励策略", "输入", "显示", "标记")
+
+_SESSION_GROUP = "会话"
 
 
-def form_schema() -> list[dict[str, Any]]:
+def _paradigm(paradigm: Paradigm | None = None) -> Paradigm:
+    return paradigm or get_paradigm()
+
+
+def form_schema(paradigm: Paradigm | None = None) -> list[dict[str, Any]]:
     """Field descriptions, in display order, with their group."""
-    return [dict(field) for field in _FORM]
+    resolved = _paradigm(paradigm)
+    session = [dict(field) for field in _FORM if field["group"] == _SESSION_GROUP]
+    rest = [dict(field) for field in _FORM if field["group"] != _SESSION_GROUP]
+    return session + [dict(field) for field in resolved.form_fields] + rest
 
 
-def coerce_params(payload: dict[str, Any], base: ExperimentConfig) -> ExperimentConfig:
+def form_groups(paradigm: Paradigm | None = None) -> list[str]:
+    """Group names in display order."""
+    resolved = _paradigm(paradigm)
+    return [_SESSION_GROUP, *resolved.form_groups, *BASE_GROUPS]
+
+
+def fields_by_name(paradigm: Paradigm | None = None) -> dict[str, dict[str, Any]]:
+    """Form entries keyed by config field name."""
+    return {field["name"]: field for field in form_schema(paradigm)}
+
+
+def coerce_params(
+    payload: Mapping[str, Any],
+    base: BaseConfig,
+    paradigm: Paradigm | None = None,
+) -> BaseConfig:
     """Build a validated config from form values layered over ``base``."""
-    unknown = sorted(set(payload) - set(_FORM_BY_NAME))
+    resolved = _paradigm(paradigm)
+    fields = fields_by_name(resolved)
+    unknown = sorted(set(payload) - set(fields))
     if unknown:
         raise ValueError(f"未知参数: {', '.join(unknown)}")
     values: dict[str, Any] = {}
     for name, raw in payload.items():
-        field = _FORM_BY_NAME[name]
+        field = fields[name]
         kind = field["type"]
         try:
             if kind == "bool":
@@ -138,13 +144,14 @@ def coerce_params(payload: dict[str, Any], base: ExperimentConfig) -> Experiment
                 values[name] = float(raw)
             elif kind == "choice":
                 text = str(raw)
-                if text not in field["options"]:
-                    raise ValueError(f"{field['label']} 必须是 {field['options']}")
+                options: Sequence[str] = field["options"]
+                if text not in options:
+                    raise ValueError(f"{field['label']} 必须是 {list(options)}")
                 values[name] = text
             else:
                 values[name] = str(raw).strip()
         except (TypeError, ValueError) as exc:
             raise ValueError(f"{field['label']}: {exc}") from exc
-    config = ExperimentConfig(**{**base.to_dict(), **values})
+    config = type(base)(**{**base.to_dict(), **values})
     config.validate()
     return config

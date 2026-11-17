@@ -14,7 +14,8 @@ from typing import TYPE_CHECKING, Any
 
 from loguru import logger
 
-from ..core.config import ExperimentConfig
+from ..core.config import BaseConfig
+from ..core.paradigm import Paradigm
 
 if TYPE_CHECKING:
     from .state import Station
@@ -39,16 +40,27 @@ class _Server(ThreadingHTTPServer):
 STATIC_PREFIX = "/assets/"
 
 
-def _static_file(relative: str) -> bytes | None:
-    """Read a file from the built Vue app (``panel/static``).
+def _static_file(station: Station, relative: str) -> bytes | None:
+    """Read a file from the running paradigm's built web UI.
 
-    Returns ``None`` for unknown paths and for anything trying to escape the
-    bundle directory.
+    Every paradigm ships its own front end in ``<paradigm>.webui/static``; the
+    panel resolves the package through the paradigm instead of hard-coding one
+    bundle, so serving a different paradigm serves a different page.
     """
     parts = [part for part in relative.split("/") if part not in ("", ".", "..")]
     if not parts:
         parts = ["index.html"]
-    root = resources.files("web_grid_paradigm.panel").joinpath("static")
+    package = getattr(station.paradigm, "webui_package", "")
+    if not package:
+        logger.warning(
+            "paradigm {!r} declares no web UI package", station.paradigm.name
+        )
+        return None
+    try:
+        root = resources.files(package).joinpath("static")
+    except (ImportError, TypeError):
+        logger.warning("web UI package {!r} is not importable", package)
+        return None
     candidate = root
     for part in parts:
         candidate = candidate.joinpath(part)
@@ -71,7 +83,7 @@ def _content_type(name: str) -> str:
 
 def _make_handler(station: Station) -> type[BaseHTTPRequestHandler]:
     class Handler(BaseHTTPRequestHandler):
-        server_version = "webgrid-station"
+        server_version = "bcimi-station"
 
         def do_GET(self) -> None:
             path = self.path.split("?", 1)[0]
@@ -79,12 +91,12 @@ def _make_handler(station: Station) -> type[BaseHTTPRequestHandler]:
                 if path in ("/", "/index.html"):
                     self._send(
                         HTTPStatus.OK,
-                        _static_file("index.html") or b"missing bundle",
+                        _static_file(station, "index.html") or b"missing bundle",
                         "text/html; charset=utf-8",
                     )
                 elif path.startswith(STATIC_PREFIX):
                     relative = path[len(STATIC_PREFIX) :]
-                    body = _static_file(f"assets/{relative}")
+                    body = _static_file(station, f"assets/{relative}")
                     if body is None:
                         self._json(HTTPStatus.NOT_FOUND, {"error": "not found"})
                     else:
@@ -187,9 +199,10 @@ def start_station(
     host: str,
     port: int,
     *,
-    base_config: ExperimentConfig | None = None,
+    base_config: BaseConfig | None = None,
     base_sources: Mapping[str, str] | None = None,
     base_config_files: Mapping[str, str] | None = None,
+    paradigm: Paradigm | None = None,
     control: bool = True,
     open_browser: bool = False,
 ) -> Station | None:
@@ -203,6 +216,7 @@ def start_station(
             base_config=base_config,
             base_sources=base_sources,
             base_config_files=base_config_files,
+            paradigm=paradigm,
             control=control,
             open_browser=open_browser,
         )

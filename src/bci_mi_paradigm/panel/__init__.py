@@ -1,8 +1,10 @@
 """Web control panel: enter parameters, start a session, watch it live.
 
-One process, one URL.  The HTTP server runs in a daemon thread; the main
-thread waits for a start request, runs the PsychoPy session, and then waits
-again, so the page can start another session without restarting anything.
+One process, one URL, one paradigm.  The HTTP server runs in a daemon thread;
+the main thread waits for a start request, runs the PsychoPy session, and then
+waits again, so the page can start another session without restarting anything.
+The page itself is the active paradigm's own front end: the panel serves the
+files from ``<paradigm>.webui/static`` and never bundles a UI of its own.
 
 Endpoints:
 
@@ -31,7 +33,7 @@ never disturbs stimulus timing.
 from __future__ import annotations
 
 from .lsl_state import LslStatePublisher
-from .schema import coerce_params, form_schema
+from .schema import coerce_params, fields_by_name, form_groups, form_schema
 from .server import start_station
 from .state import SessionView, Station
 
@@ -40,6 +42,8 @@ __all__ = [
     "SessionView",
     "Station",
     "coerce_params",
+    "fields_by_name",
+    "form_groups",
     "form_schema",
     "start_station",
 ]

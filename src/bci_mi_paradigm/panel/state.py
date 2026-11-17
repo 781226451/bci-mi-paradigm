@@ -19,13 +19,14 @@ from typing import Any
 
 from loguru import logger
 
-from ..core.config import ExperimentConfig
+from ..core.config import BaseConfig
+from ..core.paradigm import Paradigm
 from ..core.settings import (
     DEFAULT_SOURCE,
-    FIELD_SCOPES,
     SCOPE_BOOTSTRAP,
     SOURCE_WEBUI,
 )
+from ..paradigms import get_paradigm
 from ..reward.sink import (
     DryRunRewardSink,
     SerialRewardSink,
@@ -33,7 +34,7 @@ from ..reward.sink import (
     serial_ports,
 )
 from .lsl_state import LslStatePublisher
-from .schema import _FORM_BY_NAME, _FORM_GROUPS, coerce_params, form_schema
+from .schema import coerce_params, fields_by_name, form_groups, form_schema
 from .server import _make_handler, _Server
 
 # Fields the "test reward" button may override.  Port and baud rate belong to
@@ -97,21 +98,31 @@ class Station:
         host: str = "127.0.0.1",
         port: int = 8765,
         *,
-        base_config: ExperimentConfig | None = None,
+        base_config: BaseConfig | None = None,
         base_sources: Mapping[str, str] | None = None,
         base_config_files: Mapping[str, str] | None = None,
+        paradigm: Paradigm | None = None,
         control: bool = True,
         open_browser: bool = False,
     ) -> None:
-        self.base_config = base_config or ExperimentConfig()
+        self.paradigm = paradigm or get_paradigm()
+        self._fields = fields_by_name(self.paradigm)
+        self._groups = form_groups(self.paradigm)
+        self.base_config = base_config or self.paradigm.config_class()
+        if not isinstance(self.base_config, self.paradigm.config_class):
+            raise TypeError(
+                f"{type(self.base_config).__name__} is not the config class of "
+                f"paradigm {self.paradigm.name!r} "
+                f"({self.paradigm.config_class.__name__})"
+            )
         self.base_sources = {
             name: (base_sources or {}).get(name, DEFAULT_SOURCE)
-            for name in FIELD_SCOPES
+            for name in self.paradigm.field_scopes
         }
         self.base_config_files = {
             name: str(path)
             for name, path in (base_config_files or {}).items()
-            if name in FIELD_SCOPES
+            if name in self.paradigm.field_scopes
         }
         self.control = control
         self._cond = threading.Condition()
@@ -124,7 +135,7 @@ class Station:
         self._logs: deque[tuple[int, str]] = deque(maxlen=400)
         self._log_seq = 0
         self._pending: list[
-            tuple[ExperimentConfig, str, dict[str, str], dict[str, str]]
+            tuple[BaseConfig, str, dict[str, str], dict[str, str]]
         ] = []
         self._stop = threading.Event()
         self._current: dict[str, Any] | None = None
@@ -136,8 +147,8 @@ class Station:
         self._last_config_files: dict[str, str] | None = None
         self._lsl_publisher: LslStatePublisher | None = None
         self._lsl_armed = False
-        self._lsl_name = (base_config or ExperimentConfig()).lsl_state_stream
-        self._lsl_rate = (base_config or ExperimentConfig()).lsl_state_rate
+        self._lsl_name = self.base_config.lsl_state_stream
+        self._lsl_rate = self.base_config.lsl_state_rate
         self._lsl_sent = 0
         self._lsl_error: str | None = None
         self._lsl_counts = {"hits": 0, "timeouts": 0, "misclicks": 0}
@@ -154,7 +165,7 @@ class Station:
         self._wildcard = is_wildcard(host)
         self._loopback = host.strip().lower() in _LOOPBACK_HOSTS
         self._thread = threading.Thread(
-            target=self._server.serve_forever, name="webgrid-station", daemon=True
+            target=self._server.serve_forever, name="bcimi-station", daemon=True
         )
         self._thread.start()
         if open_browser:
@@ -207,7 +218,7 @@ class Station:
     # --- control (called from HTTP threads) -------------------------------
     def request_start(
         self,
-        config: ExperimentConfig,
+        config: BaseConfig,
         source: str = "web",
         *,
         sources: Mapping[str, str] | None = None,
@@ -248,10 +259,15 @@ class Station:
                 else self.base_config_files
             )
             busy = self._status != "idle"
-        visible = tuple(_FORM_BY_NAME)
+        visible = tuple(self._fields)
         return {
-            "schema": form_schema(),
-            "groups": _FORM_GROUPS,
+            "schema": form_schema(self.paradigm),
+            "groups": list(self._groups),
+            "paradigm": {
+                "name": self.paradigm.name,
+                "title": self.paradigm.title,
+                "description": self.paradigm.description,
+            },
             "values": values,
             "sources": {
                 name: sources.get(name, DEFAULT_SOURCE) for name in visible
@@ -265,9 +281,12 @@ class Station:
             "base_source_files": {
                 name: self.base_config_files.get(name) for name in visible
             },
-            "scopes": {name: FIELD_SCOPES[name] for name in visible},
+            "scopes": {
+                name: self.paradigm.field_scopes[name] for name in visible
+            },
             "editable": {
-                name: FIELD_SCOPES[name] != SCOPE_BOOTSTRAP for name in visible
+                name: self.paradigm.field_scopes[name] != SCOPE_BOOTSTRAP
+                for name in visible
             },
             "busy": busy,
             "control": self.control,
@@ -278,7 +297,7 @@ class Station:
     def _base_values(self) -> dict[str, Any]:
         data = self.base_config.to_dict()
         data["output_dir"] = str(self.base_config.output_dir)
-        return {name: data[name] for name in _FORM_BY_NAME}
+        return {name: data[name] for name in self._fields}
 
     # --- reward hardware --------------------------------------------------
     # --- reward device (connect / disconnect from the page) ---------------
@@ -306,7 +325,7 @@ class Station:
         """Open the serial reward device (used by every session afterwards).
 
         ``port`` and ``baud`` are the only device settings: the wire command is
-        built into the protocol (see :data:`web_grid_paradigm.reward.sink.WIRE_COMMAND`).
+        built into the protocol (see :data:`bci_mi_paradigm.reward.sink.WIRE_COMMAND`).
         """
         port = (port or self._reward_port or "").strip()
         try:
@@ -353,7 +372,7 @@ class Station:
         visible.
         """
         keys = {k: v for k, v in payload.items() if k in _REWARD_TEST_KEYS}
-        config = coerce_params(keys, self.base_config)
+        config = coerce_params(keys, self.base_config, self.paradigm)
         with self._cond:
             device = self._reward_device
         if config.reward == "off":
@@ -481,17 +500,19 @@ class Station:
         with self._cond:
             session = dict(self._session)
             config = session.get("config") or {}
+            progress = session.get("progress") or {}
             target = session.get("target") or None
             return {
-                "schema": "webgrid.state/1",
+                "schema": "bcimi.state/1",
                 "utc": datetime.now(UTC).isoformat(timespec="milliseconds"),
                 "status": self._status,  # idle | running | stopping
                 "phase": session.get("phase"),
+                "paradigm": session.get("paradigm") or self.paradigm.name,
                 "subject": session.get("subject"),
                 "session_id": session.get("session_id"),
                 "error": session.get("error"),
-                "blocks": config.get("blocks"),
-                "trials_per_block": config.get("targets"),
+                "blocks": progress.get("blocks"),
+                "trials_per_block": progress.get("trials_per_block"),
                 "block": session.get("block"),
                 "trial": session.get("trials_done"),
                 "target": (
@@ -552,6 +573,9 @@ class Station:
             if not self._owns(run_id):
                 return
             self._trials.append(row)
+            # The live counters use the trial-row convention documented on
+            # ``Paradigm.trial_fields`` (outcome/misclicks); rows from a
+            # paradigm without those keys simply do not update them.
             if row.get("outcome") == "hit":
                 self._lsl_counts["hits"] += 1
             else:
@@ -574,7 +598,7 @@ class Station:
         self._cond.notify_all()
 
     # --- run loop (main thread) ------------------------------------------
-    def serve(self, run: Callable[[ExperimentConfig, SessionView], Any]) -> None:
+    def serve(self, run: Callable[[BaseConfig, SessionView], Any]) -> None:
         """Run sessions one after another until the station is closed."""
         while True:
             request = self._next_request()
@@ -600,7 +624,7 @@ class Station:
 
     def _next_request(
         self,
-    ) -> tuple[ExperimentConfig, str, dict[str, str], dict[str, str]] | None:
+    ) -> tuple[BaseConfig, str, dict[str, str], dict[str, str]] | None:
         with self._cond:
             while not self._pending and not self._closed:
                 self._cond.wait(0.5)
@@ -610,7 +634,7 @@ class Station:
 
     def _begin_run(
         self,
-        config: ExperimentConfig,
+        config: BaseConfig,
         source: str,
         sources: Mapping[str, str] | None = None,
         config_files: Mapping[str, str] | None = None,
@@ -631,6 +655,8 @@ class Station:
                 "phase": "starting",
                 "block": 1,
                 "trials_done": 0,
+                "paradigm": self.paradigm.name,
+                "progress": dict(self.paradigm.progress(config)),
                 "config": config.to_dict(),
             }
             self._current = {
@@ -644,25 +670,21 @@ class Station:
             self._status = "running"
             self._stop.clear()
             self._last_params = {
-                name: getattr(config, name) for name in _FORM_BY_NAME
+                name: getattr(config, name) for name in self._fields
             }
             self._last_params["output_dir"] = str(config.output_dir)
             self._last_sources = {
-                name: sources.get(name, DEFAULT_SOURCE) for name in _FORM_BY_NAME
+                name: sources.get(name, DEFAULT_SOURCE) for name in self._fields
             }
             self._last_config_files = {
-                name: files[name] for name in _FORM_BY_NAME if name in files
+                name: files[name] for name in self._fields if name in files
             }
             self._bump()
         logger.info(
-            "run #{} started from the web panel ({}): {} block(s) x {} trials, "
-            "{}x{} grid",
+            "run #{} started from the web panel ({}): {}",
             run_id,
             source,
-            config.blocks,
-            config.targets,
-            config.rows,
-            config.cols,
+            self.paradigm.describe(config),
         )
         self._open_lsl_state()
         return run_id
@@ -684,10 +706,8 @@ class Station:
                 "status": status,
                 "subject": config.subject,
                 "session_id": self._session.get("session_id", ""),
-                "blocks": config.blocks,
-                "trials_per_block": config.targets,
-                "rows": config.rows,
-                "cols": config.cols,
+                "paradigm": self.paradigm.name,
+                **dict(self.paradigm.progress(config)),
                 "data_dir": self._session.get("data_dir", ""),
                 "started": self._current["started"],
                 "finished": time.time(),
@@ -729,6 +749,11 @@ class Station:
             "server_time": time.time(),
             "status": self._status,
             "control": self.control,
+            "paradigm": {
+                "name": self.paradigm.name,
+                "title": self.paradigm.title,
+                "description": self.paradigm.description,
+            },
             "state": dict(self._session),
             "trial_offset": trials_sent,
             "trials": self._trials[trials_sent:],
@@ -775,15 +800,15 @@ class Station:
         blocked = sorted(
             name
             for name in payload
-            if FIELD_SCOPES.get(name) == SCOPE_BOOTSTRAP
+            if self.paradigm.field_scopes.get(name) == SCOPE_BOOTSTRAP
         )
         if blocked:
             raise ValueError(f"启动参数不能在面板中修改: {', '.join(blocked)}")
-        config = coerce_params(payload, self.base_config)
+        config = coerce_params(payload, self.base_config, self.paradigm)
         sources = {
             name: SOURCE_WEBUI
             for name in payload
-            if name in _FORM_BY_NAME
+            if name in self._fields
             and getattr(config, name) != getattr(self.base_config, name)
         }
         config_files = {

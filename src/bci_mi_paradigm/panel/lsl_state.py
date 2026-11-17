@@ -31,7 +31,7 @@ class LslStatePublisher:
         self.error: str | None = None
         self._stop = threading.Event()
         self._thread = threading.Thread(
-            target=self._loop, name="webgrid-lsl-state", daemon=True
+            target=self._loop, name="bcimi-lsl-state", daemon=True
         )
 
     def start(self) -> None:
