@@ -2,8 +2,8 @@ from __future__ import annotations
 
 import pytest
 
-from web_grid_paradigm.core.geometry import Layout
-from web_grid_paradigm.velocity_inputs import (
+from bci_mi_paradigm.paradigms.web_grid.geometry import Layout
+from bci_mi_paradigm.velocity_inputs import (
     BUTTON_MASK,
     HEADER,
     RAW_CENTER,

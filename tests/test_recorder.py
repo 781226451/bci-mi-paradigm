@@ -4,14 +4,16 @@ import csv
 import json
 from pathlib import Path
 
-from web_grid_paradigm.core.config import ExperimentConfig
-from web_grid_paradigm.core.geometry import Cell
-from web_grid_paradigm.core.session import TrialResult
-from web_grid_paradigm.recording.recorder import SessionRecorder
+from bci_mi_paradigm.paradigms.web_grid.config import WebGridConfig
+from bci_mi_paradigm.paradigms.web_grid.geometry import Cell
+from bci_mi_paradigm.paradigms.web_grid.reporting import trial_row
+from bci_mi_paradigm.paradigms.web_grid.session import TrialResult
+from bci_mi_paradigm.paradigms.web_grid.settings import TRIAL_FIELDS
+from bci_mi_paradigm.recording.recorder import SessionRecorder
 
 
-def make_config(tmp_path: Path) -> ExperimentConfig:
-    return ExperimentConfig(
+def make_config(tmp_path: Path) -> WebGridConfig:
+    return WebGridConfig(
         subject="sub-01",
         session="test",
         output_dir=tmp_path / "data",
@@ -26,6 +28,8 @@ def test_recorder_writes_config_events_trials_and_summary(tmp_path: Path) -> Non
     config = make_config(tmp_path)
     with SessionRecorder(
         config,
+        trial_fields=TRIAL_FIELDS,
+        paradigm="web_grid",
         psychopy_version="test-version",
         sources={"subject": "cli", "rows": "config"},
         config_files={"rows": "configs/default.toml"},
@@ -35,25 +39,24 @@ def test_recorder_writes_config_events_trials_and_summary(tmp_path: Path) -> Non
         recorder.event(
             "target_onset", 1.0, cell=Cell(1, 2), target_index=1, x=0.1, y=-0.2
         )
-        recorder.trial(
-            TrialResult(
-                index=1,
-                cell=Cell(1, 2),
-                required_button=1,
-                onset=1.0,
-                offset=2.5,
-                outcome="hit",
-                reason="click",
-                correct=True,
-                rt=1.5,
-                misclicks=0,
-                button=1,
-                path_px=100.0,
-                straight_px=90.0,
-                path_efficiency=0.9,
-                dwell=False,
-            )
+        trial = TrialResult(
+            index=1,
+            cell=Cell(1, 2),
+            required_button=1,
+            onset=1.0,
+            offset=2.5,
+            outcome="hit",
+            reason="click",
+            correct=True,
+            rt=1.5,
+            misclicks=0,
+            button=1,
+            path_px=100.0,
+            straight_px=90.0,
+            path_efficiency=0.9,
+            dwell=False,
         )
+        recorder.trial(trial_row(trial))
         recorder.write_summary({"hits": 1, "bps": 2.0})
         summary_path = recorder.summary_path
         assert summary_path.exists()

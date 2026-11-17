@@ -14,10 +14,10 @@ import sys
 import pytest
 from PIL import Image, ImageColor
 
-from web_grid_paradigm.app.runner import WebGridApp
-from web_grid_paradigm.core.config import ExperimentConfig
-from web_grid_paradigm.presentation.themes import get_theme
-from web_grid_paradigm.recording.markers import NullMarkerSink
+from bci_mi_paradigm.paradigms.web_grid.config import WebGridConfig
+from bci_mi_paradigm.paradigms.web_grid.runner import WebGridApp
+from bci_mi_paradigm.presentation.themes import get_theme
+from bci_mi_paradigm.recording.markers import NullMarkerSink
 
 if sys.platform.startswith("linux") and not os.environ.get("DISPLAY"):
     pytest.skip("theme visual tests require a display", allow_module_level=True)
@@ -68,7 +68,7 @@ def _assert_colour(
 @pytest.mark.parametrize("theme_name", ["dark", "classic"])
 def test_theme_renders_its_declared_colours(tmp_path, theme_name: str) -> None:
     theme = get_theme(theme_name)
-    config = ExperimentConfig(
+    config = WebGridConfig(
         theme=theme_name,
         input="demo",
         fullscreen=False,

@@ -6,8 +6,8 @@ from pathlib import Path
 
 import pytest
 
-from web_grid_paradigm.core.config import ExperimentConfig
-from web_grid_paradigm.core.settings import (
+from bci_mi_paradigm.paradigms.web_grid.config import WebGridConfig
+from bci_mi_paradigm.paradigms.web_grid.settings import (
     BOOTSTRAP_FIELDS,
     CONFIG_FILE_FIELDS,
     DEVICE_FIELDS,
@@ -20,7 +20,7 @@ from web_grid_paradigm.core.settings import (
 
 
 def test_defaults_are_valid() -> None:
-    config = ExperimentConfig()
+    config = WebGridConfig()
     config.validate()
     assert config.rows == 12 and config.cols == 12
     assert config.fullscreen is True
@@ -30,7 +30,7 @@ def test_defaults_are_valid() -> None:
 
 
 def test_every_config_field_has_exactly_one_scope() -> None:
-    fields = {field.name for field in dataclasses.fields(ExperimentConfig)}
+    fields = {field.name for field in dataclasses.fields(WebGridConfig)}
     assert set(FIELD_SCOPES) == fields
     assert not (BOOTSTRAP_FIELDS & EXPERIMENT_FIELDS)
     assert not (BOOTSTRAP_FIELDS & DEVICE_FIELDS)
@@ -41,11 +41,11 @@ def test_every_config_field_has_exactly_one_scope() -> None:
 
 
 def test_theme_defaults_and_validation() -> None:
-    assert ExperimentConfig().theme == "dark"
-    assert ExperimentConfig().font == ""
-    ExperimentConfig(theme="classic").validate()
+    assert WebGridConfig().theme == "dark"
+    assert WebGridConfig().font == ""
+    WebGridConfig(theme="classic").validate()
     with pytest.raises(ValueError, match="theme"):
-        ExperimentConfig(theme="neon").validate()
+        WebGridConfig(theme="neon").validate()
 
 
 def test_default_toml_covers_experiment_and_startup() -> None:
@@ -55,7 +55,7 @@ def test_default_toml_covers_experiment_and_startup() -> None:
     )
     assert set(data) == set(CONFIG_FILE_FIELDS)
 
-    defaults = ExperimentConfig()
+    defaults = WebGridConfig()
     for name in CONFIG_FILE_FIELDS:
         expected = getattr(defaults, name)
         if name == "output_dir":
@@ -79,14 +79,14 @@ def test_device_example_modules_partition_device_fields() -> None:
 
 
 def test_to_toml_all_writes_every_field() -> None:
-    data = tomllib.loads(ExperimentConfig().to_toml(role="all"))
-    fields = {field.name for field in dataclasses.fields(ExperimentConfig)}
+    data = tomllib.loads(WebGridConfig().to_toml(role="all"))
+    fields = {field.name for field in dataclasses.fields(WebGridConfig)}
     assert set(data) == fields
 
 
 def test_to_toml_rejects_unknown_role() -> None:
     with pytest.raises(ValueError, match="unknown TOML role"):
-        ExperimentConfig().to_toml(role="everything")
+        WebGridConfig().to_toml(role="everything")
 
 
 def test_toml_round_trip(tmp_path: Path) -> None:
@@ -106,7 +106,7 @@ def test_toml_round_trip(tmp_path: Path) -> None:
         """,
         encoding="utf-8",
     )
-    config = ExperimentConfig.from_toml(path)
+    config = WebGridConfig.from_toml(path)
     assert config.subject == "sub-07"
     assert (config.rows, config.cols) == (12, 12)
     assert config.selection == "dwell"
@@ -117,7 +117,7 @@ def test_toml_round_trip(tmp_path: Path) -> None:
 def test_top_level_toml_table_is_accepted(tmp_path: Path) -> None:
     path = tmp_path / "config.toml"
     path.write_text('subject = "sub-02"\nrows = 4\n', encoding="utf-8")
-    config = ExperimentConfig.from_toml(path)
+    config = WebGridConfig.from_toml(path)
     assert config.subject == "sub-02"
     assert config.rows == 4
 
@@ -126,7 +126,7 @@ def test_unknown_toml_key_rejected(tmp_path: Path) -> None:
     path = tmp_path / "config.toml"
     path.write_text("subject = 'x'\nrow = 4\n", encoding="utf-8")
     with pytest.raises(ValueError, match="unknown configuration key"):
-        ExperimentConfig.from_toml(path)
+        WebGridConfig.from_toml(path)
 
 
 @pytest.mark.parametrize(
@@ -141,7 +141,7 @@ def test_toml_sections_are_rejected(tmp_path: Path, body: str) -> None:
     path = tmp_path / "config.toml"
     path.write_text(body, encoding="utf-8")
     with pytest.raises(ValueError, match="tables are not supported"):
-        ExperimentConfig.from_toml(path)
+        WebGridConfig.from_toml(path)
 
 
 @pytest.mark.parametrize(
@@ -170,14 +170,14 @@ def test_toml_sections_are_rejected(tmp_path: Path, body: str) -> None:
     ],
 )
 def test_invalid_settings_rejected(overrides: dict) -> None:
-    config = dataclasses.replace(ExperimentConfig(), **overrides)
+    config = dataclasses.replace(WebGridConfig(), **overrides)
     with pytest.raises(ValueError):
         config.validate()
 
 
 def test_joystick_and_lsl_settings_validate() -> None:
-    ExperimentConfig(input="joystick", joystick_port="COM4").validate()
-    ExperimentConfig(
+    WebGridConfig(input="joystick", joystick_port="COM4").validate()
+    WebGridConfig(
         input="joystick",
         joystick_port="/dev/ttyUSB0",
         joystick_baud=19200,
@@ -186,8 +186,8 @@ def test_joystick_and_lsl_settings_validate() -> None:
         joystick_speed_factor=0.75,
         joystick_stale_after=0.6,
     ).validate()
-    ExperimentConfig(input="lsl").validate()
-    ExperimentConfig(
+    WebGridConfig(input="lsl").validate()
+    WebGridConfig(
         input="lsl",
         lsl_velocity_stream="DecoderVelocity",
         lsl_velocity_type="Velocity",
@@ -197,14 +197,14 @@ def test_joystick_and_lsl_settings_validate() -> None:
 
 
 def test_session_id_uses_explicit_value() -> None:
-    config = ExperimentConfig(subject="sub-01", session="run-03")
+    config = WebGridConfig(subject="sub-01", session="run-03")
     assert config.session_id == "run-03"
     assert config.data_dir == Path("data") / "sub-01" / "ses-run-03"
 
 
 def test_shipped_example_config_is_valid() -> None:
     path = Path(__file__).resolve().parents[1] / "configs" / "default.toml"
-    config = ExperimentConfig.from_toml(path)
+    config = WebGridConfig.from_toml(path)
     config.validate()
     assert config.rows == 12 and config.cols == 12
     assert config.input == "mouse"

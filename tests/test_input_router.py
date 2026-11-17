@@ -4,16 +4,16 @@ from __future__ import annotations
 
 import pytest
 
-from web_grid_paradigm.core.config import ExperimentConfig
-from web_grid_paradigm.core.geometry import Cell, Layout
-from web_grid_paradigm.core.session import Target
-from web_grid_paradigm.velocity_inputs import (
+from bci_mi_paradigm.paradigms.web_grid.config import WebGridConfig
+from bci_mi_paradigm.paradigms.web_grid.geometry import Cell, Layout
+from bci_mi_paradigm.paradigms.web_grid.session import Target
+from bci_mi_paradigm.velocity_inputs import (
     VelocityCapabilities,
     VelocityFrame,
     VelocitySample,
     VelocitySourceStatus,
 )
-from web_grid_paradigm.velocity_inputs.router import InputReader
+from bci_mi_paradigm.velocity_inputs.router import InputReader
 
 LAYOUT = Layout.create(800, 600, 4, 4)
 
@@ -56,9 +56,9 @@ class FakeSource:
         return self.pressed
 
 
-def make_reader(source: FakeSource, config: ExperimentConfig | None = None) -> InputReader:
+def make_reader(source: FakeSource, config: WebGridConfig | None = None) -> InputReader:
     return InputReader(
-        None, LAYOUT, config or ExperimentConfig(), source=source
+        None, LAYOUT, config or WebGridConfig(), source=source
     )
 
 
@@ -157,7 +157,7 @@ def test_facade_start_and_reset_hooks() -> None:
 
 
 def test_demo_strategy_through_the_facade() -> None:
-    config = ExperimentConfig(input="demo", demo_speed=5.0)
+    config = WebGridConfig(input="demo", demo_speed=5.0)
     reader = InputReader(None, LAYOUT, config)
     try:
         cell = Cell(2, 2)

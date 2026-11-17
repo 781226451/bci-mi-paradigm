@@ -3,18 +3,19 @@
 from __future__ import annotations
 
 import json
+import time
 import urllib.request
 from pathlib import Path
 
 import pytest
 
-from web_grid_paradigm.app.cli_args import (
+from bci_mi_paradigm.app.cli_args import (
     build_parser,
     load_config,
 )
-from web_grid_paradigm.core.config import ExperimentConfig
-from web_grid_paradigm.panel import Station
-from web_grid_paradigm.reward.sink import serial_ports
+from bci_mi_paradigm.panel import Station
+from bci_mi_paradigm.paradigms.web_grid.config import WebGridConfig
+from bci_mi_paradigm.reward.sink import serial_ports
 
 
 def write(path: Path, text: str) -> Path:
@@ -29,7 +30,7 @@ def test_device_config_file_overrides_defaults(tmp_path: Path) -> None:
         'reward = "test"\nreward_port = "COM7"\nreward_baud = 115200\n'
         "reward_amount = 3\n",
     )
-    base = ExperimentConfig()
+    base = WebGridConfig()
     config = load_config(
         build_parser().parse_args(["--device-config", str(path)])
     )
@@ -110,7 +111,7 @@ def test_serial_ports_survives_driver_errors(monkeypatch: pytest.MonkeyPatch) ->
 @pytest.fixture
 def station(tmp_path: Path):
     board = Station(
-        "127.0.0.1", 0, base_config=ExperimentConfig(), open_browser=False
+        "127.0.0.1", 0, base_config=WebGridConfig(), open_browser=False
     )
     yield board
     board.close()
@@ -169,6 +170,13 @@ class FakePort:
         self.written.append(data)
         return len(data)
 
+    def wait_for(self, expected: bytes, timeout: float = 2.0) -> list[bytes]:
+        """Wait for the sink's writer thread (writes are queued, not sync)."""
+        deadline = time.monotonic() + timeout
+        while self.written != [expected] and time.monotonic() < deadline:
+            time.sleep(0.01)
+        return self.written
+
     def flush(self) -> None:
         return None
 
@@ -182,14 +190,14 @@ def test_reward_connect_reports_a_closed_port(
     board = Station(
         "127.0.0.1",
         0,
-        base_config=ExperimentConfig(reward="serial", reward_port="COM42"),
+        base_config=WebGridConfig(reward="serial", reward_port="COM42"),
         open_browser=False,
     )
     try:
         def boom(*_a: object, **_k: object) -> None:
             raise OSError("port busy")
 
-        monkeypatch.setattr("web_grid_paradigm.reward.sink._open_serial", boom)
+        monkeypatch.setattr("bci_mi_paradigm.reward.sink._open_serial", boom)
         status, payload = _post(
             board, "/api/reward/connect", {"port": "COM42", "baud": 9600}
         )
@@ -204,7 +212,7 @@ def test_reward_connect_disconnect_and_self_test(
     station: Station, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     port = FakePort()
-    monkeypatch.setattr("web_grid_paradigm.reward.sink._open_serial", lambda *a, **k: port)
+    monkeypatch.setattr("bci_mi_paradigm.reward.sink._open_serial", lambda *a, **k: port)
 
     status, payload = _post(
         station, "/api/reward/connect", {"port": "COM_TEST", "baud": 115200}
@@ -223,7 +231,7 @@ def test_reward_connect_disconnect_and_self_test(
     assert status == 200
     assert payload["port"] == "COM_TEST"
     assert payload["command"] == "R 2 40"
-    assert port.written == [b"R 2 40\n"]
+    assert port.wait_for(b"R 2 40\n") == [b"R 2 40\n"]
 
     status, payload = _post(station, "/api/reward/disconnect", {})
     assert status == 200

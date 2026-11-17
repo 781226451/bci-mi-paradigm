@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import pytest
 
-from web_grid_paradigm.panel import Station
-from web_grid_paradigm.panel.state import is_wildcard, lan_ipv4_addresses
+from bci_mi_paradigm.panel import Station
+from bci_mi_paradigm.panel.state import is_wildcard, lan_ipv4_addresses
 
 
 @pytest.mark.parametrize("host", ["0.0.0.0", "", "::", "[::]", " 0.0.0.0 "])

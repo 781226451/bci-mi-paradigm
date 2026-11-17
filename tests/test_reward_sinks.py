@@ -8,8 +8,8 @@ from pathlib import Path
 
 import pytest
 
-from web_grid_paradigm.core.config import ExperimentConfig
-from web_grid_paradigm.reward.sink import (
+from bci_mi_paradigm.paradigms.web_grid.config import WebGridConfig
+from bci_mi_paradigm.reward.sink import (
     DryRunRewardSink,
     NullRewardSink,
     SerialRewardSink,
@@ -24,16 +24,16 @@ def test_format_command_default_protocol() -> None:
 
 def test_build_reward_sink_selects_strategy(tmp_path: Path) -> None:
     assert isinstance(
-        build_reward_sink(ExperimentConfig(reward="off"), tmp_path), NullRewardSink
+        build_reward_sink(WebGridConfig(reward="off"), tmp_path), NullRewardSink
     )
-    sink = build_reward_sink(ExperimentConfig(reward="test"), tmp_path)
+    sink = build_reward_sink(WebGridConfig(reward="test"), tmp_path)
     assert isinstance(sink, DryRunRewardSink)
     with pytest.raises(ValueError, match="unknown reward mode"):
-        build_reward_sink(ExperimentConfig(reward="bogus"), tmp_path)
+        build_reward_sink(WebGridConfig(reward="bogus"), tmp_path)
 
 
 def test_dry_run_sink_records_exact_bytes(tmp_path: Path) -> None:
-    sink = build_reward_sink(ExperimentConfig(reward="test"), tmp_path)
+    sink = build_reward_sink(WebGridConfig(reward="test"), tmp_path)
     sink.deliver(1, 50, "hit")
     sink.deliver(3, 20, "hit")
     sink.close()
@@ -67,7 +67,7 @@ class FakeSerial:
 def fake_serial(monkeypatch: pytest.MonkeyPatch) -> FakeSerial:
     fake = FakeSerial()
     monkeypatch.setattr(
-        "web_grid_paradigm.reward.sink._open_serial", lambda *a, **k: fake, raising=True
+        "bci_mi_paradigm.reward.sink._open_serial", lambda *a, **k: fake, raising=True
     )
     return fake
 
@@ -90,8 +90,8 @@ def test_serial_failure_falls_back_to_dry_run(
     def boom(*_a: object, **_k: object) -> None:
         raise OSError("port busy")
 
-    monkeypatch.setattr("web_grid_paradigm.reward.sink._open_serial", boom)
-    sink = build_reward_sink(ExperimentConfig(reward="serial"), tmp_path)
+    monkeypatch.setattr("bci_mi_paradigm.reward.sink._open_serial", boom)
+    sink = build_reward_sink(WebGridConfig(reward="serial"), tmp_path)
     assert isinstance(sink, DryRunRewardSink)
     sink.deliver(1, 50)
     assert (tmp_path / "reward_out.txt").exists()

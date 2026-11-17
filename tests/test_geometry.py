@@ -4,7 +4,7 @@ import random
 
 import pytest
 
-from web_grid_paradigm.core.geometry import Cell, Layout, TargetBag
+from bci_mi_paradigm.paradigms.web_grid.geometry import Cell, Layout, TargetBag
 
 
 def test_layout_cells_are_square_and_inside_window() -> None:

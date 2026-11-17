@@ -8,20 +8,20 @@ import urllib.request
 
 import pytest
 
-from web_grid_paradigm.app.cli_args import build_parser, load_config
-from web_grid_paradigm.core.config import ExperimentConfig
-from web_grid_paradigm.core.monitor import NullMonitor
-from web_grid_paradigm.core.settings import FIELD_SCOPES, SCOPE_BOOTSTRAP
-from web_grid_paradigm.panel import (
+from bci_mi_paradigm.app.cli_args import build_parser, load_config
+from bci_mi_paradigm.core.monitor import NullMonitor
+from bci_mi_paradigm.panel import (
     SessionView,
     coerce_params,
     form_schema,
     start_station,
 )
+from bci_mi_paradigm.paradigms.web_grid.config import WebGridConfig
+from bci_mi_paradigm.paradigms.web_grid.settings import FIELD_SCOPES, SCOPE_BOOTSTRAP
 
 
 def make_station(**kwargs) -> Station:  # noqa: F821 - imported lazily below
-    from web_grid_paradigm.panel import Station
+    from bci_mi_paradigm.panel import Station
 
     station = Station("127.0.0.1", 0, **kwargs)
     station.attach_logs()
@@ -59,7 +59,7 @@ def _post(station, path: str, payload: dict | None = None) -> tuple[int, dict]:
 # ---------------------------------------------------------------- parameters
 def test_form_schema_matches_config_fields() -> None:
     names = {field["name"] for field in form_schema()}
-    config_fields = set(ExperimentConfig().to_dict())
+    config_fields = set(WebGridConfig().to_dict())
     assert names <= config_fields, names - config_fields
     for field in form_schema():
         assert field["name"] in FIELD_SCOPES
@@ -72,7 +72,7 @@ def test_form_schema_matches_config_fields() -> None:
 
 
 def test_coerce_params_validates_and_passes_through() -> None:
-    base = ExperimentConfig(demo_speed=3.5, subject="base")
+    base = WebGridConfig(demo_speed=3.5, subject="base")
     config = coerce_params(
         {"blocks": "3", "targets": 20, "rows": 8, "cols": 10, "fullscreen": False},
         base,
@@ -102,9 +102,16 @@ def test_config_endpoint_returns_schema_and_values(station) -> None:
     assert payload["editable"]["blocks"] is True
 
 
+def test_snapshot_reports_the_running_paradigm(station) -> None:
+    payload = station.snapshot()
+    assert payload["paradigm"]["name"] == "web_grid"
+    assert payload["paradigm"]["title"] == "BCI Web-Grid"
+    assert payload["paradigm"]["description"]
+
+
 def test_config_endpoint_reports_startup_source() -> None:
     board = make_station(
-        base_config=ExperimentConfig(rows=8),
+        base_config=WebGridConfig(rows=8),
         base_sources={"rows": "cli"},
         open_browser=False,
     )
@@ -119,7 +126,7 @@ def test_config_endpoint_reports_startup_source() -> None:
 
 def test_config_endpoint_reports_source_files() -> None:
     board = make_station(
-        base_config=ExperimentConfig(joystick_port="COM4"),
+        base_config=WebGridConfig(joystick_port="COM4"),
         base_sources={"joystick_port": "device"},
         base_config_files={"joystick_port": "configs/velocity_input.toml"},
         open_browser=False,
@@ -140,7 +147,7 @@ def test_page_is_served(station) -> None:
     with urllib.request.urlopen(_url(station, "/"), timeout=5) as response:
         body = response.read().decode("utf-8")
     assert response.status == 200
-    assert "BCI Web-Grid" in body
+    assert "BCI MI" in body
     assert "/assets/" in body
 
 
@@ -178,7 +185,7 @@ def test_start_queues_a_validated_run(station) -> None:
 
 def test_webui_source_marks_only_changed_fields() -> None:
     board = make_station(
-        base_config=ExperimentConfig(rows=8),
+        base_config=WebGridConfig(rows=8),
         base_sources={"rows": "cli"},
         open_browser=False,
     )
@@ -196,7 +203,7 @@ def test_webui_source_marks_only_changed_fields() -> None:
 
 def test_webui_device_edit_drops_file_provenance() -> None:
     board = make_station(
-        base_config=ExperimentConfig(joystick_port="COM4"),
+        base_config=WebGridConfig(joystick_port="COM4"),
         base_sources={"joystick_port": "device"},
         base_config_files={"joystick_port": "configs/velocity_input.toml"},
         open_browser=False,
@@ -215,7 +222,7 @@ def test_webui_device_edit_drops_file_provenance() -> None:
 
 def test_webui_unchanged_device_field_keeps_file_provenance() -> None:
     board = make_station(
-        base_config=ExperimentConfig(joystick_port="COM4"),
+        base_config=WebGridConfig(joystick_port="COM4"),
         base_sources={"joystick_port": "device"},
         base_config_files={"joystick_port": "configs/velocity_input.toml"},
         open_browser=False,
@@ -234,7 +241,7 @@ def test_webui_unchanged_device_field_keeps_file_provenance() -> None:
 
 def test_session_view_exposes_config_files(station) -> None:
     station._begin_run(
-        ExperimentConfig(blocks=1, targets=1),
+        WebGridConfig(blocks=1, targets=1),
         "test",
         config_files={"joystick_port": "configs/velocity_input.toml"},
     )
@@ -268,7 +275,7 @@ def test_serve_runs_a_session_and_records_it(station) -> None:
                 "bps": 1.0, "duration_s": 5.0}
 
     station.request_start(
-        ExperimentConfig(subject="s1", blocks=1, targets=1, rows=4, cols=4), "test"
+        WebGridConfig(subject="s1", blocks=1, targets=1, rows=4, cols=4), "test"
     )
 
     thread = threading.Thread(target=station.serve, args=(fake_run,), daemon=True)
@@ -292,7 +299,7 @@ def test_failure_is_recorded_and_the_panel_survives(station) -> None:
     def boom(config, view):
         raise RuntimeError("psychopy exploded")
 
-    station.request_start(ExperimentConfig(blocks=1, targets=1), "test")
+    station.request_start(WebGridConfig(blocks=1, targets=1), "test")
     thread = threading.Thread(target=station.serve, args=(boom,), daemon=True)
     thread.start()
     deadline = time.time() + 10
@@ -318,7 +325,7 @@ def test_stop_request_reaches_the_view(station) -> None:
             time.sleep(0.01)
         return {}
 
-    station.request_start(ExperimentConfig(), "test")
+    station.request_start(WebGridConfig(), "test")
     thread = threading.Thread(target=station.serve, args=(long_run,), daemon=True)
     thread.start()
     for _ in range(100):
@@ -371,7 +378,7 @@ def test_lsl_state_stream_lives_only_during_a_run(station) -> None:
 
     import pylsl
 
-    name = f"WebGridStateTest-{_time.time_ns()}"
+    name = f"BcimiStateTest-{_time.time_ns()}"
     status, payload = _post(station, "/api/lsl", {"enabled": True, "stream": name, "rate": 20})
     assert status == 200
     assert payload["enabled"] is True and payload["live"] is False
@@ -379,7 +386,7 @@ def test_lsl_state_stream_lives_only_during_a_run(station) -> None:
     # Nothing is published between sessions.
     assert pylsl.resolve_byprop("name", name, timeout=2) == []
 
-    station._begin_run(ExperimentConfig(blocks=1, targets=2), "test")
+    station._begin_run(WebGridConfig(blocks=1, targets=2), "test")
     try:
         streams = pylsl.resolve_byprop("name", name, timeout=15)
         assert streams, "state stream was not opened with the run"
@@ -389,7 +396,7 @@ def test_lsl_state_stream_lives_only_during_a_run(station) -> None:
             sample, _ts = inlet.pull_sample(timeout=10)
             assert sample is not None
             doc = json.loads(sample[0])
-            assert doc["schema"] == "webgrid.state/1"
+            assert doc["schema"] == "bcimi.state/1"
             assert doc["status"] == "running"
             assert "blocks" in doc and "hits" in doc and "phase" in doc
         finally:
@@ -418,7 +425,7 @@ def test_lsl_state_rejects_bad_rate(station) -> None:
 
 
 def test_lsl_snapshot_tracks_the_run(station) -> None:
-    station._begin_run(ExperimentConfig(blocks=2, targets=3, rows=5, cols=5), "test")
+    station._begin_run(WebGridConfig(blocks=2, targets=3, rows=5, cols=5), "test")
     station._view_update(
         station._current["id"],
         phase="run",
@@ -447,7 +454,7 @@ def test_lsl_snapshot_tracks_the_run(station) -> None:
 
 
 def test_lsl_state_defaults_come_from_config() -> None:
-    config = ExperimentConfig(lsl_state_stream="MyState", lsl_state_rate=5.0)
+    config = WebGridConfig(lsl_state_stream="MyState", lsl_state_rate=5.0)
     board = make_station(base_config=config, open_browser=False)
     try:
         assert board.lsl_status()["enabled"] is False
@@ -463,7 +470,7 @@ def test_lsl_state_closes_when_the_end_screen_appears(station) -> None:
     away at that moment, not when the run teardown finishes."""
     name = "EndScreenTest"
     station.start_lsl_state(name, 20)
-    station._begin_run(ExperimentConfig(blocks=1, targets=1), "test")
+    station._begin_run(WebGridConfig(blocks=1, targets=1), "test")
     run_id = station._current["id"]
     assert station.lsl_status()["live"] is True
 
@@ -482,7 +489,7 @@ def test_lsl_state_closes_when_the_end_screen_appears(station) -> None:
 
 
 def test_final_sample_is_marked(station) -> None:
-    station._begin_run(ExperimentConfig(blocks=1, targets=1), "test")
+    station._begin_run(WebGridConfig(blocks=1, targets=1), "test")
     station._view_update(station._current["id"], phase="done")
     assert station.lsl_snapshot()["final"] is False
     assert station.lsl_snapshot(final=True)["final"] is True
@@ -508,7 +515,7 @@ def test_sse_delivers_runs_and_trials(station) -> None:
         if messages:
             break
         time.sleep(0.02)
-    station.request_start(ExperimentConfig(blocks=1, targets=1), "test")
+    station.request_start(WebGridConfig(blocks=1, targets=1), "test")
 
     def fake_run(config, view):
         view.add_trial({"trial": 1, "outcome": "hit", "rt": 0.2, "misclicks": 0})

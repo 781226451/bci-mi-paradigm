@@ -4,8 +4,8 @@ from dataclasses import replace
 
 import pytest
 
-from web_grid_paradigm.core.settings import THEMES
-from web_grid_paradigm.presentation.themes import DARK, get_theme
+from bci_mi_paradigm.paradigms.web_grid.settings import THEMES
+from bci_mi_paradigm.presentation.themes import DARK, get_theme
 
 
 def test_theme_registry_matches_settings() -> None:

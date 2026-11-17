@@ -4,11 +4,11 @@ from __future__ import annotations
 
 import pytest
 
-from web_grid_paradigm.app.cli_args import build_parser, load_config
-from web_grid_paradigm.core.config import ExperimentConfig
-from web_grid_paradigm.core.session import Cell, TrialResult
-from web_grid_paradigm.panel import form_schema
-from web_grid_paradigm.reward.policy import (
+from bci_mi_paradigm.app.cli_args import build_parser, load_config
+from bci_mi_paradigm.panel import form_schema
+from bci_mi_paradigm.paradigms.web_grid.config import WebGridConfig
+from bci_mi_paradigm.paradigms.web_grid.session import Cell, TrialResult
+from bci_mi_paradigm.reward.policy import (
     NoRewardPolicy,
     PerHitPolicy,
     RatioPolicy,
@@ -39,19 +39,19 @@ def make_trial(
 
 
 def test_policy_selection() -> None:
-    assert isinstance(build_reward_policy(ExperimentConfig()), PerHitPolicy)
+    assert isinstance(build_reward_policy(WebGridConfig()), PerHitPolicy)
     assert isinstance(
-        build_reward_policy(ExperimentConfig(reward_policy="ratio")), RatioPolicy
+        build_reward_policy(WebGridConfig(reward_policy="ratio")), RatioPolicy
     )
     assert isinstance(
-        build_reward_policy(ExperimentConfig(reward_policy="none")), NoRewardPolicy
+        build_reward_policy(WebGridConfig(reward_policy="none")), NoRewardPolicy
     )
     with pytest.raises(ValueError, match="unknown reward policy"):
-        build_reward_policy(ExperimentConfig(reward_policy="bogus"))
+        build_reward_policy(WebGridConfig(reward_policy="bogus"))
 
 
 def test_per_hit_policy_rewards_every_correct_trial() -> None:
-    config = ExperimentConfig(reward_amount=3, reward_duration_ms=40)
+    config = WebGridConfig(reward_amount=3, reward_duration_ms=40)
     policy = build_reward_policy(config)
     hit = make_trial()
     miss = make_trial(correct=False)
@@ -59,12 +59,12 @@ def test_per_hit_policy_rewards_every_correct_trial() -> None:
     assert decision is not None
     assert (decision.amount, decision.duration_ms, decision.reason) == (3, 40, "hit")
     assert policy.on_trial(miss, block=1, config=config) is None
-    zero = ExperimentConfig(reward_amount=0)
+    zero = WebGridConfig(reward_amount=0)
     assert build_reward_policy(zero).on_trial(hit, block=1, config=zero) is None
 
 
 def test_ratio_policy_pays_every_nth_hit() -> None:
-    config = ExperimentConfig(reward_policy="ratio", reward_ratio=2, reward_amount=1)
+    config = WebGridConfig(reward_policy="ratio", reward_ratio=2, reward_amount=1)
     policy = build_reward_policy(config)
     payouts = [
         policy.on_trial(make_trial(index=i), block=1, config=config) for i in range(1, 6)
@@ -79,16 +79,16 @@ def test_ratio_policy_pays_every_nth_hit() -> None:
 
 
 def test_none_policy_never_rewards() -> None:
-    config = ExperimentConfig(reward_policy="none")
+    config = WebGridConfig(reward_policy="none")
     policy = build_reward_policy(config)
     assert policy.on_trial(make_trial(), block=1, config=config) is None
 
 
 def test_policy_config_validation_and_cli() -> None:
     with pytest.raises(ValueError, match="reward_policy"):
-        ExperimentConfig(reward_policy="magic").validate()
+        WebGridConfig(reward_policy="magic").validate()
     with pytest.raises(ValueError, match="reward_ratio"):
-        ExperimentConfig(reward_ratio=0).validate()
+        WebGridConfig(reward_ratio=0).validate()
     parser = build_parser()
     config = load_config(
         parser.parse_args(["--reward-policy", "ratio", "--reward-ratio", "4"])

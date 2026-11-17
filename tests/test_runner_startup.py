@@ -7,11 +7,11 @@ from unittest.mock import Mock
 
 import pytest
 
-from web_grid_paradigm.app import runner
-from web_grid_paradigm.core.config import ExperimentConfig
-from web_grid_paradigm.core.geometry import Layout
-from web_grid_paradigm.velocity_inputs import DeviceContext, MouseVelocitySource
-from web_grid_paradigm.velocity_inputs.router import InputReader
+from bci_mi_paradigm.paradigms.web_grid import runner
+from bci_mi_paradigm.paradigms.web_grid.config import WebGridConfig
+from bci_mi_paradigm.paradigms.web_grid.geometry import Layout
+from bci_mi_paradigm.velocity_inputs import DeviceContext, MouseVelocitySource
+from bci_mi_paradigm.velocity_inputs.router import InputReader
 
 
 def make_startup(monkeypatch, *, ready_after=1, countdown=0.3):
@@ -41,7 +41,7 @@ def make_startup(monkeypatch, *, ready_after=1, countdown=0.3):
         return clock.now
 
     app = object.__new__(runner.WebGridApp)
-    app.cfg = ExperimentConfig(countdown_seconds=countdown)
+    app.cfg = WebGridConfig(countdown_seconds=countdown)
     layout = Layout.create(1440, 900, 12, 12)
     device = Mouse()
     source = MouseVelocitySource(context=DeviceContext(layout=layout), device=device)

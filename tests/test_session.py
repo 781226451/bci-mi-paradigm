@@ -5,13 +5,13 @@ import random
 
 import pytest
 
-from web_grid_paradigm.core.config import ExperimentConfig
-from web_grid_paradigm.core.geometry import Cell, Layout
-from web_grid_paradigm.core.session import Phase, SessionEngine
+from bci_mi_paradigm.paradigms.web_grid.config import WebGridConfig
+from bci_mi_paradigm.paradigms.web_grid.geometry import Cell, Layout
+from bci_mi_paradigm.paradigms.web_grid.session import Phase, SessionEngine
 
 
-def make_config(**overrides: object) -> ExperimentConfig:
-    base = ExperimentConfig(
+def make_config(**overrides: object) -> WebGridConfig:
+    base = WebGridConfig(
         rows=4,
         cols=4,
         targets=3,
@@ -234,7 +234,7 @@ def test_abort_marks_summary() -> None:
 
 
 def test_new_block_does_not_repeat_previous_last_cell() -> None:
-    config = ExperimentConfig(rows=5, cols=7, targets=2, blocks=2)
+    config = WebGridConfig(rows=5, cols=7, targets=2, blocks=2)
     layout = Layout.create(1280, 800, 5, 7)
     for seed in range(200):
         rng = random.Random(seed)

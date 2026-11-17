@@ -7,13 +7,12 @@ from types import SimpleNamespace
 
 import pytest
 
-from web_grid_paradigm.core.config import ExperimentConfig
-from web_grid_paradigm.core.geometry import Layout
-from web_grid_paradigm.velocity_inputs import DeviceContext, MouseVelocitySource
-from web_grid_paradigm.velocity_inputs.mouse import _window_handle
-from web_grid_paradigm.velocity_inputs.router import InputReader
-from web_grid_paradigm.velocity_inputs.windows_pointer import WindowsPointer
-
+from bci_mi_paradigm.paradigms.web_grid.config import WebGridConfig
+from bci_mi_paradigm.paradigms.web_grid.geometry import Layout
+from bci_mi_paradigm.velocity_inputs import DeviceContext, MouseVelocitySource
+from bci_mi_paradigm.velocity_inputs.mouse import _window_handle
+from bci_mi_paradigm.velocity_inputs.router import InputReader
+from bci_mi_paradigm.velocity_inputs.windows_pointer import WindowsPointer
 
 LAYOUT = Layout.create(1440, 900, 12, 12)
 
@@ -108,7 +107,8 @@ def test_minimized_client_cannot_be_used_for_position_mapping():
 
 def test_windows_source_tracks_native_mouse_when_pyglet_cache_stops(monkeypatch):
     from psychopy import event
-    from web_grid_paradigm.velocity_inputs import mouse as module
+
+    from bci_mi_paradigm.velocity_inputs import mouse as module
 
     class Focus:
         def acquire(self):
@@ -126,7 +126,7 @@ def test_windows_source_tracks_native_mouse_when_pyglet_cache_stops(monkeypatch)
     monkeypatch.setattr(module, "sys", SimpleNamespace(platform="win32"))
     context = DeviceContext(layout=LAYOUT, window=SimpleNamespace(_hw_handle=42))
     source = MouseVelocitySource(context=context)
-    reader = InputReader(context.window, LAYOUT, ExperimentConfig(), source=source)
+    reader = InputReader(context.window, LAYOUT, WebGridConfig(), source=source)
     reader.center_cursor(0.0)
     assert reader.poll_cursor(1.0) == (0.0, 0.0)
     assert source.status().device["driver"] == "win32.GetCursorPos"
@@ -140,7 +140,7 @@ def test_windows_source_tracks_native_mouse_when_pyglet_cache_stops(monkeypatch)
 
 
 def test_centring_acquires_focus_before_warping(monkeypatch):
-    from web_grid_paradigm.velocity_inputs import mouse as module
+    from bci_mi_paradigm.velocity_inputs import mouse as module
 
     calls: list[object] = []
 
@@ -179,7 +179,7 @@ def test_centring_acquires_focus_before_warping(monkeypatch):
 
 
 def test_centring_reports_a_failed_foreground_handoff(monkeypatch):
-    from web_grid_paradigm.velocity_inputs import mouse as module
+    from bci_mi_paradigm.velocity_inputs import mouse as module
 
     class Focus:
         def acquire(self):
@@ -201,7 +201,7 @@ def test_centring_reports_a_failed_foreground_handoff(monkeypatch):
 
 
 def test_native_pointer_is_retried_after_the_window_is_shown(monkeypatch):
-    from web_grid_paradigm.velocity_inputs import mouse as module
+    from bci_mi_paradigm.velocity_inputs import mouse as module
 
     created: list[object] = []
 
@@ -235,7 +235,7 @@ def test_native_pointer_is_retried_after_the_window_is_shown(monkeypatch):
 
 
 def test_native_pointer_skips_a_handle_with_no_usable_client(monkeypatch):
-    from web_grid_paradigm.velocity_inputs import mouse as module
+    from bci_mi_paradigm.velocity_inputs import mouse as module
 
     tried: list[int] = []
 

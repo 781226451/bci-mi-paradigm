@@ -2,9 +2,9 @@
 
 from pathlib import Path
 
-from web_grid_paradigm.recording import lsl
+from bci_mi_paradigm.recording import lsl
 
-PACKAGE_ROOT = Path(__file__).resolve().parents[1] / "src" / "web_grid_paradigm"
+PACKAGE_ROOT = Path(__file__).resolve().parents[1] / "src" / "bci_mi_paradigm"
 
 
 def test_bundled_lsl_config_is_found() -> None:

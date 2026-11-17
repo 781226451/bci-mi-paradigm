@@ -2,7 +2,11 @@ from __future__ import annotations
 
 import pytest
 
-from web_grid_paradigm.core.scoring import SessionStats, bits_per_target, merge_stats
+from bci_mi_paradigm.paradigms.web_grid.scoring import (
+    SessionStats,
+    bits_per_target,
+    merge_stats,
+)
 
 
 def test_merge_stats_sums_blocks_on_in_block_time() -> None:

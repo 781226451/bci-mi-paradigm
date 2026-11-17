@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from web_grid_paradigm.app.log import _branch_from_head, _find_git_dir
+from bci_mi_paradigm.app.log import _branch_from_head, _find_git_dir
 
 
 def test_reads_symbolic_head_without_git(tmp_path: Path) -> None:

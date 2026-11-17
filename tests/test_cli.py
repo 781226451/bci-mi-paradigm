@@ -4,13 +4,14 @@ from pathlib import Path
 
 import pytest
 
-from web_grid_paradigm.app.cli_args import (
+from bci_mi_paradigm.app.cli_args import (
     build_parser,
     load_config,
     load_config_resolved,
 )
-from web_grid_paradigm.core.config import ExperimentConfig
-from web_grid_paradigm.core.i18n import STRINGS, Strings
+from bci_mi_paradigm.core.i18n import STRINGS, Strings
+from bci_mi_paradigm.paradigms.web_grid.config import WebGridConfig
+from bci_mi_paradigm.paradigms.web_grid.i18n import STRINGS as WEB_GRID_STRINGS
 
 
 def test_cli_overrides_config() -> None:
@@ -132,7 +133,7 @@ def test_loader_logs_loaded_config_files(tmp_path: Path) -> None:
 
 
 def test_saved_config_file_is_accepted_by_cli(tmp_path: Path) -> None:
-    config = ExperimentConfig(rows=8, joystick_port="COM4", dashboard_port=9000)
+    config = WebGridConfig(rows=8, joystick_port="COM4", dashboard_port=9000)
     path = config.save_toml(tmp_path / "config.toml", role="config")
     resolved = load_config_resolved(
         build_parser().parse_args(["--config", str(path)])
@@ -158,7 +159,7 @@ def test_theme_can_be_selected_from_cli_and_config(tmp_path: Path) -> None:
 
 
 def test_saved_device_file_is_accepted_by_cli(tmp_path: Path) -> None:
-    config = ExperimentConfig(joystick_port="COM4", reward_port="COM9", rows=8)
+    config = WebGridConfig(joystick_port="COM4", reward_port="COM9", rows=8)
     path = config.save_toml(tmp_path / "device.toml", role="device")
     resolved = load_config_resolved(
         build_parser().parse_args(["--device-config", str(path)])
@@ -172,7 +173,7 @@ def test_saved_device_file_is_accepted_by_cli(tmp_path: Path) -> None:
 def test_run_refuses_a_dirty_worktree(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from web_grid_paradigm.app import cli
+    from bci_mi_paradigm.app import cli
 
     monkeypatch.setattr(
         cli,
@@ -188,7 +189,7 @@ def test_run_refuses_a_dirty_worktree(
     )
 
     with pytest.raises(RuntimeError, match="require_clean_git"):
-        cli._run(ExperimentConfig(require_clean_git=True))
+        cli._run(WebGridConfig(require_clean_git=True))
 
 
 def test_run_passes_config_files_to_recorder(
@@ -199,7 +200,7 @@ def test_run_passes_config_files_to_recorder(
 
     from loguru import logger
 
-    from web_grid_paradigm.app import cli
+    from bci_mi_paradigm.app import cli
 
     captured: dict[str, object] = {}
 
@@ -211,11 +212,11 @@ def test_run_passes_config_files_to_recorder(
     # Do not import the real runner/psychopy: this only exercises the
     # source/file hand-off inside _run.  The session log sink uses an
     # enqueued handler, which the sandbox cannot create, so use a plain sink.
-    fake_runner = types.ModuleType("web_grid_paradigm.app.runner")
-    fake_runner.run_experiment = fake_run  # type: ignore[attr-defined]
+    fake_runner = types.ModuleType("bci_mi_paradigm.paradigms.web_grid.runner")
+    fake_runner.run_grid_session = fake_run  # type: ignore[attr-defined]
     fake_psychopy = types.ModuleType("psychopy")
     fake_psychopy.__version__ = "test"  # type: ignore[attr-defined]
-    monkeypatch.setitem(sys.modules, "web_grid_paradigm.app.runner", fake_runner)
+    monkeypatch.setitem(sys.modules, "bci_mi_paradigm.paradigms.web_grid.runner", fake_runner)
     monkeypatch.setitem(sys.modules, "psychopy", fake_psychopy)
     monkeypatch.setattr(
         cli,
@@ -229,7 +230,7 @@ def test_run_passes_config_files_to_recorder(
         config_sources = {"rows": "config"}
         config_files = {"joystick_port": "configs/velocity_input.toml"}
 
-    config = ExperimentConfig(subject="sub-run", session="run", output_dir=tmp_path)
+    config = WebGridConfig(subject="sub-run", session="run", output_dir=tmp_path)
     cli._run(config, View())
 
     assert captured["sources"] == {"rows": "config"}
@@ -356,8 +357,9 @@ def test_blocks_trials_and_grid_options() -> None:
 
 def test_i18n_tables_have_the_same_keys_and_format() -> None:
     assert set(STRINGS["zh"]) == set(STRINGS["en"])
+    assert set(WEB_GRID_STRINGS["zh"]) == set(WEB_GRID_STRINGS["en"])
     for language in ("zh", "en"):
-        strings = Strings(language)
+        strings = Strings(language, WEB_GRID_STRINGS)
         assert strings["title"] == "BCI Web-Grid"
         assert "12" in strings.format("progress", current=12, total=40)
         assert "1.50" in strings.format("score", bps=1.5)
@@ -426,3 +428,26 @@ def test_iti_option_and_validation() -> None:
 
     with pytest.raises(ValueError, match="iti"):
         load_config(parser.parse_args(["--iti", "-1"]))
+
+
+def test_framework_command_keeps_its_own_name(capsys) -> None:
+    from bci_mi_paradigm.app.cli import main
+
+    with pytest.raises(SystemExit) as info:
+        main(["--help"])
+    assert info.value.code == 0
+    assert capsys.readouterr().out.startswith("usage: bcimi")
+
+
+def test_per_paradigm_command_pins_its_paradigm(capsys) -> None:
+    from bci_mi_paradigm.paradigms.web_grid import cli as webgrid
+
+    with pytest.raises(SystemExit) as info:
+        webgrid.main(["--help"])
+    assert info.value.code == 0
+    assert capsys.readouterr().out.startswith("usage: webgrid")
+
+    with pytest.raises(SystemExit) as info:
+        webgrid.main(["--version"])
+    assert info.value.code == 0
+    assert "webgrid 0.1.0" in capsys.readouterr().out

@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from web_grid_paradigm.app.provenance import (
+from bci_mi_paradigm.app.provenance import (
     format_code_version,
     parse_git_status_v2,
 )

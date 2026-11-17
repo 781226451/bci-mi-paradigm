@@ -2,8 +2,8 @@ from __future__ import annotations
 
 import pytest
 
-from web_grid_paradigm.core.geometry import Layout
-from web_grid_paradigm.velocity_inputs import (
+from bci_mi_paradigm.paradigms.web_grid.geometry import Layout
+from bci_mi_paradigm.velocity_inputs import (
     DeviceContext,
     InitialPositionProvider,
     LslVelocityOptions,
@@ -244,7 +244,7 @@ def test_lsl_strategy_without_a_stream_fails_at_open(monkeypatch) -> None:
     )
     with pytest.raises(VelocitySourceUnavailable, match="no LSL velocity stream"):
         lsl.open()
-    assert predicates == ["name='WebGridVelocity' and type='Velocity'"]
+    assert predicates == ["name='BcimiVelocity' and type='Velocity'"]
 
 
 def test_lsl_options_require_both_name_and_type() -> None:
@@ -255,10 +255,10 @@ def test_lsl_options_require_both_name_and_type() -> None:
 
 
 def test_lsl_match_predicate_requires_and_trims_both() -> None:
-    from web_grid_paradigm.velocity_inputs.lsl import _match_predicate
+    from bci_mi_paradigm.velocity_inputs.lsl import _match_predicate
 
-    assert _match_predicate(" WebGridVelocity ", " Velocity ") == (
-        "name='WebGridVelocity' and type='Velocity'"
+    assert _match_predicate(" BcimiVelocity ", " Velocity ") == (
+        "name='BcimiVelocity' and type='Velocity'"
     )
 
 

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from web_grid_paradigm.velocity_inputs.windows_focus import WindowsFocus
+from bci_mi_paradigm.velocity_inputs.windows_focus import WindowsFocus
 
 
 class NativeFocus:

@@ -8,20 +8,21 @@ from pathlib import Path
 
 import pytest
 
-from web_grid_paradigm.app.cli_args import build_parser, load_config
-from web_grid_paradigm.core.config import ExperimentConfig
-from web_grid_paradigm.core.geometry import Layout
-from web_grid_paradigm.panel import form_schema
-from web_grid_paradigm.recording.recorder import SessionRecorder
-from web_grid_paradigm.recording.reporter import Reporter
-from web_grid_paradigm.reward.sink import DryRunRewardSink
+from bci_mi_paradigm.app.cli_args import build_parser, load_config
+from bci_mi_paradigm.panel import form_schema
+from bci_mi_paradigm.paradigms.web_grid.config import WebGridConfig
+from bci_mi_paradigm.paradigms.web_grid.geometry import Layout
+from bci_mi_paradigm.paradigms.web_grid.reporting import Reporter
+from bci_mi_paradigm.paradigms.web_grid.settings import TRIAL_FIELDS
+from bci_mi_paradigm.recording.recorder import SessionRecorder
+from bci_mi_paradigm.reward.sink import DryRunRewardSink
 
 
 def make_reporter(tmp_path: Path, **config: object) -> Reporter:
-    cfg = ExperimentConfig(
+    cfg = WebGridConfig(
         subject="sub-01", session="reward-test", output_dir=tmp_path / "data", **config
     )
-    recorder = SessionRecorder(cfg)
+    recorder = SessionRecorder(cfg, trial_fields=TRIAL_FIELDS)
     layout = Layout.create(800, 600, cfg.rows, cfg.cols)
     reporter = Reporter(
         cfg, layout, recorder=recorder, reward_sink=DryRunRewardSink(recorder.dir)
@@ -64,7 +65,7 @@ def test_reporter_reward_writes_csv_event_and_counters(tmp_path: Path) -> None:
 def test_reporter_without_recorder_still_delivers(tmp_path: Path) -> None:
     sink = DryRunRewardSink(tmp_path)
     reporter = Reporter(
-        ExperimentConfig(reward="test"),
+        WebGridConfig(reward="test"),
         Layout.create(800, 600, 4, 4),
         recorder=None,
         reward_sink=sink,
@@ -76,10 +77,10 @@ def test_reporter_without_recorder_still_delivers(tmp_path: Path) -> None:
 
 def test_off_sink_records_nothing(tmp_path: Path) -> None:
     """reward=off must not claim rewards in the data."""
-    cfg = ExperimentConfig(
+    cfg = WebGridConfig(
         subject="sub-01", session="off-test", output_dir=tmp_path / "data", reward="off"
     )
-    recorder = SessionRecorder(cfg)
+    recorder = SessionRecorder(cfg, trial_fields=TRIAL_FIELDS)
     reporter = Reporter(cfg, Layout.create(800, 600, 4, 4), recorder=recorder)
     reporter.reward(1.0, amount=5, duration_ms=50)
     with recorder.rewards_path.open(encoding="utf-8-sig", newline="") as handle:
@@ -106,7 +107,7 @@ def test_shared_device_is_not_closed_by_the_session(tmp_path: Path) -> None:
 
     device = Device()
     reporter = Reporter(
-        ExperimentConfig(reward="serial"),
+        WebGridConfig(reward="serial"),
         Layout.create(800, 600, 4, 4),
         recorder=None,
         reward_sink=device,
@@ -120,14 +121,14 @@ def test_shared_device_is_not_closed_by_the_session(tmp_path: Path) -> None:
 
 # ---------------------------------------------------------------- wiring
 def test_reward_config_validation() -> None:
-    ExperimentConfig(reward="test").validate()
+    WebGridConfig(reward="test").validate()
     with pytest.raises(ValueError, match="reward must be"):
-        ExperimentConfig(reward="magic").validate()
+        WebGridConfig(reward="magic").validate()
     with pytest.raises(ValueError, match="reward_amount"):
-        ExperimentConfig(reward="test", reward_amount=999).validate()
+        WebGridConfig(reward="test", reward_amount=999).validate()
 
     with pytest.raises(ValueError, match="reward_port"):
-        ExperimentConfig(reward="serial", reward_port="  ").validate()
+        WebGridConfig(reward="serial", reward_port="  ").validate()
 
 
 def test_cli_and_form_expose_reward_options() -> None:
