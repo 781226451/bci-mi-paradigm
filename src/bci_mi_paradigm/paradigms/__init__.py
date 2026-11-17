@@ -18,6 +18,7 @@ DEFAULT_PARADIGM = "web_grid"
 
 _MODULES: dict[str, str] = {
     "web_grid": "bci_mi_paradigm.paradigms.web_grid",
+    "center_out": "bci_mi_paradigm.paradigms.center_out",
 }
 
 _CAMEL_BOUNDARY = re.compile(r"(?<=[a-z0-9])(?=[A-Z])")

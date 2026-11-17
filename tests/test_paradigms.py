@@ -42,7 +42,7 @@ def make_trial() -> TrialResult:
 
 
 def test_registry_exposes_the_grid_task() -> None:
-    assert paradigm_names() == ("web_grid",)
+    assert paradigm_names() == ("web_grid", "center_out")
     assert DEFAULT_PARADIGM == "web_grid"
     paradigm = get_paradigm()
     assert isinstance(paradigm, Paradigm)

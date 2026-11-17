@@ -17,6 +17,7 @@ dependencies = [
 [project.scripts]
 bcimi = "bci_mi_paradigm.app.cli:main"
 webgrid = "bci_mi_paradigm.paradigms.web_grid.cli:main"
+centerout = "bci_mi_paradigm.paradigms.center_out.cli:main"
 
 [dependency-groups]
 dev = ["pytest>=8.0", "pillow>=10"]

@@ -1,0 +1,35 @@
+# Center-Out configuration (config)
+
+subject = "sub-01"
+session = ""
+output_dir = "data"
+language = "zh"
+font = ""
+theme = "dark"
+blocks = 1
+block_rest = 10.0
+max_seconds = 300.0
+countdown_seconds = 2.0
+seed = 20261107
+require_clean_git = false
+input = "mouse"
+fullscreen = true
+window_width = 1280
+window_height = 800
+screen = 0
+hide_cursor = true
+auto_exit = false
+dashboard = true
+dashboard_host = "127.0.0.1"
+dashboard_port = 8765
+dashboard_open = true
+target_count = 8
+trials = 40
+selection = "dwell"
+dwell_time = 0.4
+trial_timeout = 20.0
+iti = 0.5
+ring_radius = 0.6
+target_radius = 0.09
+start_radius = 0.12
+angle_offset_deg = 0.0
