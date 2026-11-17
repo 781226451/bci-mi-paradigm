@@ -52,7 +52,6 @@ class FakeTransport:
     def __init__(self, data: bytes = b"") -> None:
         self.data = bytearray(data)
         self.read_sizes: list[int] = []
-        self.writes: list[bytes] = []
         self.closed = False
 
     def read(self, size: int = 1) -> bytes:
@@ -66,10 +65,6 @@ class FakeTransport:
     @property
     def in_waiting(self) -> int:
         return len(self.data)
-
-    def write(self, payload: bytes) -> int:
-        self.writes.append(bytes(payload))
-        return len(payload)
 
     def reset_input_buffer(self) -> None:
         return None
