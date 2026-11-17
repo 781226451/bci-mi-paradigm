@@ -74,8 +74,6 @@ DEVICE_FIELDS = frozenset(
         "joystick_stream_mode",
         "joystick_speed",
         "joystick_deadzone",
-        "joystick_invert_x",
-        "joystick_invert_y",
         "joystick_center_on_open",
         "joystick_stale_after",
         "lsl_velocity_stream",

@@ -188,36 +188,6 @@ def build_parser() -> argparse.ArgumentParser:
         type=float,
         help="normalised joystick dead zone, 0-0.95 (default: 0)",
     )
-    invert_x = inp.add_mutually_exclusive_group()
-    invert_x.add_argument(
-        "--joystick-invert-x",
-        dest="joystick_invert_x",
-        action="store_true",
-        default=None,
-        help="invert the joystick X axis",
-    )
-    invert_x.add_argument(
-        "--no-joystick-invert-x",
-        dest="joystick_invert_x",
-        action="store_false",
-        default=None,
-        help="do not invert the joystick X axis",
-    )
-    invert_y = inp.add_mutually_exclusive_group()
-    invert_y.add_argument(
-        "--joystick-invert-y",
-        dest="joystick_invert_y",
-        action="store_true",
-        default=None,
-        help="invert the joystick Y axis",
-    )
-    invert_y.add_argument(
-        "--no-joystick-invert-y",
-        dest="joystick_invert_y",
-        action="store_false",
-        default=None,
-        help="do not invert the joystick Y axis",
-    )
     center = inp.add_mutually_exclusive_group()
     center.add_argument(
         "--joystick-center",
@@ -527,8 +497,6 @@ def load_config_resolved(args: argparse.Namespace) -> ResolvedConfig:
         "joystick_stream_mode": "joystick_stream_mode",
         "joystick_speed": "joystick_speed",
         "joystick_deadzone": "joystick_deadzone",
-        "joystick_invert_x": "joystick_invert_x",
-        "joystick_invert_y": "joystick_invert_y",
         "joystick_center": "joystick_center_on_open",
         "joystick_stale_after": "joystick_stale_after",
         "lsl_velocity_stream": "lsl_velocity_stream",

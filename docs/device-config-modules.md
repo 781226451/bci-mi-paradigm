@@ -79,16 +79,16 @@
 
 | 模块文件 | 对应代码 | 键 | 数量 |
 | --- | --- | --- | --- |
-| `configs/velocity_input.toml` | `velocity_inputs/`（demo / joystick / lsl） | `demo_speed`、`joystick_*`、`lsl_velocity_*` | 15 |
+| `configs/velocity_input.toml` | `velocity_inputs/`（demo / joystick / lsl） | `demo_speed`、`joystick_*`、`lsl_velocity_*` | 13 |
 | `configs/reward.toml` | `reward/` | `reward*` | 7 |
 | `configs/lsl_outputs.toml` | `recording/lsl.py`、`recording/markers.py`、`panel/lsl_state.py` | `lsl`、`lsl_stream`、`lsl_state*` | 5 |
 
-合计 27 个设备键，正好等于 `DEVICE_FIELDS`。
+合计 25 个设备键，正好等于 `DEVICE_FIELDS`。
 
 备选（暂不采用）：按设备拆成 6 个文件：
 
 ```text
-configs/joystick.toml          10 个 joystick_* 键
+configs/joystick.toml           8 个 joystick_* 键
 configs/lsl_velocity.toml       4 个 lsl_velocity_* 键
 configs/demo.toml               1 个 demo_speed
 configs/reward.toml             7 个 reward* 键
@@ -117,8 +117,6 @@ joystick_address = 0
 joystick_stream_mode = "periodic"
 joystick_speed = 560.0
 joystick_deadzone = 0.0
-joystick_invert_x = false
-joystick_invert_y = false
 joystick_center_on_open = false
 joystick_stale_after = 0.4
 
@@ -249,7 +247,7 @@ uv run webgrid --config configs/default.toml --device-config configs/lab.toml
 | `src/web_grid_paradigm/panel/state.py` | `_begin_run` 保存 `config_files`；`/api/start` scope 校验；来源标签 |
 | `webui/src/stores/config.ts` | `SOURCE_LABELS` 更新；可选 `sourceFiles` |
 | `configs/default.toml` | 去掉全部设备键；只保留 experiment + bootstrap |
-| `configs/velocity_input.example.toml` | 新增（15 个设备键） |
+| `configs/velocity_input.example.toml` | 新增（13 个设备键） |
 | `configs/reward.example.toml` | 改为模块文件，键不变 |
 | `configs/lsl_outputs.example.toml` | 新增（5 个 LSL 输出键） |
 | `configs/lab.example.toml` | 删除（由三个模块示例替代） |

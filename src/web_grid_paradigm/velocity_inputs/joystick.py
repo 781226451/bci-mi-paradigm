@@ -66,8 +66,6 @@ class SerialJoystickVelocityOptions:
     stream_mode: str = "periodic"  # periodic | on_change
     stale_after: float = 0.4  # seconds without frames in periodic mode
     speed_px_per_s: float = 560.0  # full deflection, matches 20 px @ 28 Hz
-    invert_x: bool = False
-    invert_y: bool = False
     deadzone: float = 0.0  # normalised dead zone around the centre
     center_on_open: bool = False  # send the "set centre" calibration command
     read_timeout: float = 0.05
@@ -352,10 +350,6 @@ class SerialJoystickVelocitySource:
         if deadzone > 0.0:
             dx = 0.0 if abs(dx) < deadzone else dx
             dy = 0.0 if abs(dy) < deadzone else dy
-        if self.options.invert_x:
-            dx = -dx
-        if self.options.invert_y:
-            dy = -dy
         layout = self.layout
         # normalised units per second: 1.0 == half the window dimension / s
         self._vx = dx * self.options.speed_px_per_s * 2.0 / layout.window_w

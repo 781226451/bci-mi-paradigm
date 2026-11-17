@@ -185,8 +185,6 @@ def test_joystick_and_lsl_settings_validate() -> None:
         joystick_stream_mode="on_change",
         joystick_speed=400.0,
         joystick_deadzone=0.1,
-        joystick_invert_x=True,
-        joystick_invert_y=True,
         joystick_center_on_open=True,
         joystick_stale_after=0.6,
     ).validate()

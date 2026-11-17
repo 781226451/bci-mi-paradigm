@@ -73,8 +73,6 @@ class ExperimentConfig:
     joystick_stream_mode: str = "periodic"  # periodic | on_change
     joystick_speed: float = 560.0  # pixels/s at full deflection
     joystick_deadzone: float = 0.0  # normalised dead zone, 0 = off
-    joystick_invert_x: bool = False
-    joystick_invert_y: bool = False
     joystick_center_on_open: bool = False  # send the set-centre command
     joystick_stale_after: float = 0.4  # periodic stream watchdog, seconds
 

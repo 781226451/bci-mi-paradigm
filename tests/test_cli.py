@@ -47,8 +47,7 @@ def test_boolean_cli_flags_can_override_toml_in_both_directions(
     )
     device_path = tmp_path / "device.toml"
     device_path.write_text(
-        "lsl = true\nlsl_state = true\njoystick_invert_x = true\n"
-        "joystick_invert_y = true\njoystick_center_on_open = true\n",
+        "lsl = true\nlsl_state = true\njoystick_center_on_open = true\n",
         encoding="utf-8",
     )
 
@@ -63,8 +62,6 @@ def test_boolean_cli_flags_can_override_toml_in_both_directions(
             "--show-cursor",
             "--no-lsl",
             "--no-lsl-state",
-            "--no-joystick-invert-x",
-            "--no-joystick-invert-y",
             "--no-joystick-center",
             "--no-dashboard",
         ]
@@ -74,8 +71,6 @@ def test_boolean_cli_flags_can_override_toml_in_both_directions(
     assert config.hide_cursor is False
     assert config.lsl is False
     assert config.lsl_state is False
-    assert config.joystick_invert_x is False
-    assert config.joystick_invert_y is False
     assert config.joystick_center_on_open is False
     assert config.dashboard is False
 
@@ -392,8 +387,6 @@ def test_joystick_and_lsl_options_are_mapped() -> None:
                 "400",
                 "--joystick-deadzone",
                 "0.1",
-                "--joystick-invert-x",
-                "--joystick-invert-y",
                 "--joystick-center",
                 "--joystick-stale-after",
                 "0.6",
@@ -407,7 +400,6 @@ def test_joystick_and_lsl_options_are_mapped() -> None:
     assert joystick.joystick_stream_mode == "on_change"
     assert joystick.joystick_speed == 400
     assert joystick.joystick_deadzone == 0.1
-    assert joystick.joystick_invert_x and joystick.joystick_invert_y
     assert joystick.joystick_center_on_open is True
     assert joystick.joystick_stale_after == 0.6
 
