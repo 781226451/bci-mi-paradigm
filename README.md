@@ -10,8 +10,8 @@
 
 - 共享层（`app/`、`core/`、`panel/`、`presentation/`、`recording/`、`reward/`、`velocity_inputs/`）不依赖任何具体范式；
 - 每个范式是 `src/bci_mi_paradigm/paradigms/` 下的一个子包，自带配置类、控制台表单字段、CLI 参数、运行器和**自己的前端**（`webui/` 包）；
-- `src/bci_mi_paradigm/paradigms/__init__.py` 是注册表；每个范式有自己的命令（web-grid 是 `webgrid`）和自己的前端，
-  框架入口 `bcimi --paradigm <name>` 可以运行任意范式。
+- `src/bci_mi_paradigm/paradigms/__init__.py` 是注册表；每个范式有自己的命令和前端：
+  web-grid 用 `uv run webgrid`，center-out 用 `uv run centerout`；框架入口 `bcimi --paradigm <name>` 可运行任意范式。
 
 新增范式需要在 `paradigms/` 下加一个包并导出 `PARADIGM`（实现 `core.paradigm.Paradigm` 契约），
 在 `pyproject.toml` 的 `[project.scripts]` 里注册一行范式命令（如 `webgrid = "...paradigms.web_grid.cli:main"`），
@@ -72,6 +72,20 @@ uv run webgrid --input lsl --lsl-velocity-stream BcimiVelocity
 数据默认写入 `data/<subject>/ses-<timestamp>/`。
 
 命令行也支持对应的主要参数，例如 `uv run webgrid --run-now --blocks 3 --trials 20 --rows 8 --cols 10`。
+
+### Center-Out 任务
+
+第二个范式是中心—外周到达（center-out）：光标先回到中心，外周目标激活后移动到目标上停留或点击。
+
+```powershell
+uv run centerout
+uv run centerout --config configs/center_out.example.toml
+uv run centerout --target-count 8 --trials 40 --selection click --dwell-time 0.3
+```
+
+![Center-Out](docs/center-out.png)
+
+试次流程、几何参数与数据列见 [docs/center-out.md](docs/center-out.md)。
 
 ## 界面风格
 
@@ -631,8 +645,8 @@ src/bci_mi_paradigm/
 │   ├── i18n.py          # 通用中英文 UI 文案
 │   └── monitor.py       # 监控协议 + 空实现（核心不依赖网页层）
 ├── paradigms/           # 范式插件（每个范式一个子包）
-│   ├── __init__.py      # 注册表：--paradigm web_grid
-│   └── web_grid/        # 第一个范式：web-grid 离散目标选择
+│   ├── __init__.py      # 注册表：--paradigm web_grid / center_out
+│   ├── web_grid/        # 第一个范式：web-grid 离散目标选择
 │       ├── config.py    # WebGridConfig：网格几何、试次数、选择方式
 │       ├── settings.py  # 范式参数作用域 + 控制台表单字段
 │       ├── paradigm.py  # 范式描述符（CLI 参数、面板进度、运行入口）
@@ -645,6 +659,13 @@ src/bci_mi_paradigm/
 │       ├── runner.py    # 会话编排：窗口、block 流程、主循环
 │       ├── i18n.py      # 范式文案（标题、指导语、计分）
 │       └── webui/       # 本范式自己的控制台前端（static/ 为构建产物）
+│   └── center_out/      # 第二个范式：中心—外周到达
+│       ├── config.py    # CenterOutConfig：目标数、环半径、停留/点击
+│       ├── geometry.py  # 目标环、起始区、命中检测与目标洗牌袋
+│       ├── session.py   # 试次状态机：回中 → 目标激活 → 到达
+│       ├── reporting.py # trials.csv 行、事件标记、面板状态
+│       ├── runner.py    # 会话编排
+│       └── webui/       # 本范式自己的控制台前端
 ├── presentation/        # 共享 PsychoPy 窗口与主题
 │   ├── themes.py        # 颜色、光标/目标/布局样式
 │   └── window.py        # PsychoPy 窗口创建
@@ -666,10 +687,10 @@ src/bci_mi_paradigm/
     └── lsl_state.py     # LSL 状态流推送线程
 ```
 
-前端：每个范式有自己的前端工程，页面不共享。`webui/web_grid/` 用 Vue 3 + TypeScript +
-Vite + Naive UI 编写，构建产物写入该范式的 `paradigms/web_grid/webui/static/`；控制台按
-`--paradigm` 选择要服务的 `webui` 包，在根路径 `/` 提供。开发/构建见
-[webui/README.md](<webui/README.md>)。
+前端：每个范式有自己的前端工程，页面不共享。`webui/web_grid/` 与 `webui/center_out/` 都用
+Vue 3 + TypeScript + Vite + Naive UI 编写，构建产物分别写入对应范式的
+`paradigms/<name>/webui/static/`；控制台按 `--paradigm` 选择要服务的 `webui` 包，在根路径
+`/` 提供。开发/构建见 [webui/README.md](<webui/README.md>)。
 
 依赖方向：`core` 不依赖 PsychoPy，也不依赖任何具体范式；`presentation`、`velocity_inputs` 只依赖 `core`；`recording` 依赖 `core`/`reward`；`reward` 只依赖 `core`；`paradigms/*` 可以使用共享层，但不能依赖 `app`/`panel`，范式之间也互不依赖；`app` 是唯一同时依赖所有子系统的组合根；`panel` 依赖 `core`/`reward`/`recording` 与范式注册表，不依赖 `app.runner`。
 
@@ -683,7 +704,7 @@ Vite + Naive UI 编写，构建产物写入该范式的 `paradigms/web_grid/webu
 - **网格密度**：格子最小 8 px；40×40 需要足够大的窗口/分辨率，否则会报“grid is too dense”。
 - **输入设备**：`input=joystick` 在启动时会打开串口，端口/波特率错误会直接中止；摇杆按定时发送处理，超过 `--joystick-stale-after` 没有帧时会停住光标。`input=lsl` 在启动时按名称+类型解析流，匹配不到会报错，可先用 `--lsl-velocity-timeout` 调整总等待时间。
 - **数据安全**：每次事件即时 flush；程序崩溃/按 Esc 时仍保留已写入的数据，但不会补写未完成的试次。
-- **范围**：本仓库不采集 EEG、不做解码、不实现 P300 行列闪烁；它提供 BCI 范式的共享框架与输入/标记接口，当前自带的 web-grid 只是其中一个范式。
+- **范围**：本仓库不采集 EEG、不做解码、不实现 P300 行列闪烁；它提供 BCI 范式的共享框架与输入/标记接口，当前自带 web-grid 与 center-out 两个范式。
 
 ## 参考
 

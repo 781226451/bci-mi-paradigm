@@ -1,0 +1,83 @@
+# Center-Out 任务
+
+![Center-Out 任务](center-out.png)
+
+中心—外周到达范式（center-out reaching）：屏幕中央有一个起始圆，外周目标均匀分布在一个环上。每个试次先让光标回到中心（目标显示为待激活状态），进入中心区后目标激活，被试把光标移动到目标上并停留或点击完成选择。
+
+## 试次流程
+
+1. **呈现目标（cue）**：目标以“待激活”颜色显示，记录 `target_onset` 事件与 LSL 标记。
+2. **回到中心**：光标进入中心起始区（`start_radius`）后目标激活，记录 `target_armed` 事件；反应时从这里开始计。
+3. **到达目标**：`selection = dwell` 时在目标内停留 `dwell_time` 秒；`selection = click` 时在目标内按左键。
+4. **结果**：命中（hit）或超时（timeout）；`iti` 秒空白后进入下一个试次。
+5. 达到 `trials` 或 `max_seconds` 后结束本 block；多个 block 之间有 `block_rest` 秒休息。
+
+目标序列使用洗牌袋：一轮内每个目标恰好出现一次，且不会与上一个试次重复。
+
+## 启动
+
+```powershell
+uv run centerout                              # 控制台（http://127.0.0.1:8765/）
+uv run centerout --config configs/center_out.example.toml
+uv run centerout --target-count 8 --trials 40 --ring-radius 0.6
+uv run centerout --selection click --dwell-time 0.3
+uv run centerout --screenshot docs/center-out.png
+```
+
+`bcimi --paradigm center_out` 与 `uv run centerout` 等价；`uv run centerout --help` 查看全部参数。
+
+## 几何参数
+
+三个半径都相对于**窗口短边的一半**归一化（`1.0` = 短边的一半）：
+
+| 参数 | 默认 | 说明 |
+| --- | --- | --- |
+| `--target-count` | 8 | 环上目标数（2–16） |
+| `--ring-radius` | 0.6 | 目标中心到屏幕中心的距离 |
+| `--target-radius` | 0.09 | 目标圆半径 |
+| `--start-radius` | 0.12 | 中心起始区半径 |
+| `--angle-offset` | 0 | 整个环的旋转角度 |
+
+校验会拒绝：目标环与起始区重叠、相邻目标圆重叠、半径越界等情况。
+
+## 任务参数
+
+| 参数 | 默认 | 说明 |
+| --- | --- | --- |
+| `--trials` | 40 | 每个 block 的试次数 |
+| `--selection` | `dwell` | `dwell` 或 `click` |
+| `--dwell-time` | 0.4 | 停留选择时长（秒） |
+| `--trial-timeout` | 20 | 目标激活后的超时；0 关闭 |
+| `--iti` | 0.5 | trial 间空白休息（秒） |
+
+## 数据
+
+`trials.csv` 在共享列（`subject/session_id/block`）之后增加：
+
+```text
+trial_index, target_index, target_label, angle_deg, target_x_px, target_y_px,
+onset_s, armed_s, offset_s, rt_s, outcome, reason, correct, misclicks,
+button, path_px, straight_px, path_efficiency, dwell
+```
+
+- `onset_s`：目标出现时间；`armed_s`：光标进入中心、目标激活时间；`rt_s` 从 `armed_s` 起算。
+- `path_px`：整个试次的光标路径长度；`straight_px`：中心到目标的直线距离；`path_efficiency` 为两者比值（≤1）。
+- `events.csv` 记录 `target_onset`、`target_armed`、`click`、`hit/timeout`、`iti_start` 等；LSL 标记沿用共享事件码（`TARGET_ONSET`、`HIT`、`MISCLICK`、`TIMEOUT`、`SESSION_*`、`BLOCK_*`）。
+
+## 计分
+
+与 web-grid 相同的信息传输率定义，把“网格格子数”换成“目标数”：
+
+```text
+bits/target = log2(target_count)
+NTPM        = (hits − misclicks) / minutes
+BPS         = log2(target_count) × max(hits − misclicks, 0) / active_seconds
+```
+
+`active_seconds` 只累计目标在屏、引擎运行的时长（不含 ITI、休息、指导语）。
+
+## Web 控制台
+
+每个范式有自己的前端：`webui/center_out/`（源码）→
+`src/bci_mi_paradigm/paradigms/center_out/webui/static/`（构建产物）。
+控制台会显示当前范式「Center-Out（center_out）」，并提供目标环视野、进度、KPI、反应时、历史运行、LSL 状态流和奖励设备控制。
