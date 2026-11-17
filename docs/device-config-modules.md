@@ -36,14 +36,14 @@
 1. 设备配置按**模块**拆成多个 TOML，可独立维护、复制、共享。
 2. 每个配置键在每次运行中**只由一个显式文件设置**；文件之间不存在覆盖关系。
 3. 没有隐式加载：所有文件都由命令行显式给出。
-4. 文件格式统一为平铺 TOML，键名与 `ExperimentConfig` 字段一一对应。
+4. 文件格式统一为平铺 TOML，键名与 `WebGridConfig` 字段一一对应。
 5. 来源可追溯：逻辑来源（`device`）+ 具体文件路径都写入会话目录。
 6. 旧参数/旧文件不会被静默接受：旧 flag 由 argparse 拒绝，旧 `configs/reward.toml` 忽略；迁移方式写在文档里。
 
 ### 2.2 非目标
 
 - 不改变任何实验参数的语义、默认值或校验规则。
-- 不把 `ExperimentConfig` 拆成嵌套对象（`config.device.joystick.port` 之类），那是后续独立重构。
+- 不把 `WebGridConfig` 拆成嵌套对象（`config.device.joystick.port` 之类），那是后续独立重构。
 - 本计划不做 profile/manifest、环境变量、配置版本号；profile 只作为后续便利层（显式清单，只列文件）。
 - 不改变 WebUI 表单字段集合（`panel/schema.py` 的 `_FORM`）。
 
@@ -118,7 +118,7 @@ joystick_speed = 560.0
 joystick_speed_factor = 1.0
 joystick_stale_after = 0.4
 
-lsl_velocity_stream = "WebGridVelocity"
+lsl_velocity_stream = "BcimiVelocity"
 lsl_velocity_type = "Velocity"
 lsl_velocity_timeout = 5.0
 lsl_velocity_stale_after = 1.0
@@ -138,9 +138,9 @@ reward_duration_ms = 50
 ```toml
 # configs/lsl_outputs.toml
 lsl = false
-lsl_stream = "WebGridMarkers"
+lsl_stream = "BcimiMarkers"
 lsl_state = false
-lsl_state_stream = "WebGridState"
+lsl_state_stream = "BcimiState"
 lsl_state_rate = 10.0
 ```
 
@@ -149,7 +149,7 @@ lsl_state_rate = 10.0
 加载流程：
 
 ```text
-ExperimentConfig()                       # 默认值
+WebGridConfig()                           # 默认值
   → --config 文件（scope: experiment+bootstrap）
   → 每个 --device-config 文件（scope: device，键互斥）
   → CLI 覆盖
@@ -164,7 +164,7 @@ ExperimentConfig()                       # 默认值
 3. 任意两个设备文件的键集合必须不相交；重叠时报错并列出键和两个文件。
 4. 所有文件必须是平铺 TOML；出现任何 Mapping 值（`[webgrid]`、`[reward]`、`[device]` 等）都报错，并提示改用平铺键。
 5. 未知键、缺失文件、非法 TOML 沿用现有错误，统一 exit 2。
-6. 只有当前 `input` 模式对应的必填项做必填校验（沿用 `ExperimentConfig.validate` 的现有逻辑）。
+6. 只有当前 `input` 模式对应的必填项做必填校验（沿用 `WebGridConfig.validate` 的现有逻辑）。
 
 错误示例：
 
@@ -237,12 +237,12 @@ uv run webgrid --config configs/default.toml --device-config configs/lab.toml
 
 | 文件 | 改动 |
 | --- | --- |
-| `src/web_grid_paradigm/core/settings.py` | 增加 `CONFIG_FILE_FIELDS`、`DEVICE_MODULES`（或删除）；`SOURCE_LAB`/`SOURCE_REWARD` → `SOURCE_DEVICE` |
-| `src/web_grid_paradigm/core/config.py` | 新增 `read_config_table()`：平铺解析，拒绝 Mapping 值，拒绝未知键；`from_toml` 复用；删除 `_merge_reward_table` 与 `[webgrid]`/`[reward]` 支持 |
-| `src/web_grid_paradigm/app/cli_args.py` | `load_config_resolved` 改为多设备文件；删 `apply_reward_config`、`REWARD_KEYS`、`default_reward_config`、`DEFAULT_REWARD_CONFIG`、`reject_legacy_reward_config`；`--device-config` 可重复；移除 `--lab-config`/`--reward-config`（argparse 不再识别）；scope 校验与互斥检查；`sources` 记录 |
-| `src/web_grid_paradigm/app/cli.py` | 传递 `sources` 不变；设备文件加载日志由加载器输出 |
-| `src/web_grid_paradigm/recording/recorder.py` | `SessionRecorder` 增加 `config_files` 参数，`config.json` 新增字段 |
-| `src/web_grid_paradigm/panel/state.py` | `_begin_run` 保存 `config_files`；`/api/start` scope 校验；来源标签 |
+| `src/bci_mi_paradigm/core/settings.py` | 通用字段的 `CONFIG_FILE_FIELDS` 与 `DEVICE_FIELDS`；`SOURCE_LAB`/`SOURCE_REWARD` → `SOURCE_DEVICE`（范式字段见 `paradigms/web_grid/settings.py`） |
+| `src/bci_mi_paradigm/core/config.py` | 新增 `read_config_table()`：平铺解析，拒绝 Mapping 值，拒绝未知键；`from_toml` 复用；删除 `_merge_reward_table` 与 `[webgrid]`/`[reward]` 支持 |
+| `src/bci_mi_paradigm/app/cli_args.py` | `load_config_resolved` 改为多设备文件；删 `apply_reward_config`、`REWARD_KEYS`、`default_reward_config`、`DEFAULT_REWARD_CONFIG`、`reject_legacy_reward_config`；`--device-config` 可重复；移除 `--lab-config`/`--reward-config`（argparse 不再识别）；scope 校验与互斥检查；`sources` 记录 |
+| `src/bci_mi_paradigm/app/cli.py` | 传递 `sources` 不变；设备文件加载日志由加载器输出 |
+| `src/bci_mi_paradigm/recording/recorder.py` | `SessionRecorder` 增加 `config_files` 参数，`config.json` 新增字段 |
+| `src/bci_mi_paradigm/panel/state.py` | `_begin_run` 保存 `config_files`；`/api/start` scope 校验；来源标签 |
 | `webui/src/stores/config.ts` | `SOURCE_LABELS` 更新；可选 `sourceFiles` |
 | `configs/default.toml` | 去掉全部设备键；只保留 experiment + bootstrap |
 | `configs/velocity_input.example.toml` | 新增（11 个设备键） |
@@ -293,7 +293,7 @@ uv run webgrid --config configs/default.toml --device-config configs/lab.toml
 ### Step 5：清理与全量验证
 
 - 删除 `_lab_table` 中不再需要的分节分支、`SOURCE_LAB`/`SOURCE_REWARD`、旧语法/旧 flag 的临时处理。
-- 全量 `pytest`；如有 webui 改动，重新构建 `panel/static` 并跑 e2e。
+- 全量 `pytest`；如有 webui 改动，重新构建对应范式的 `webui/static` 并跑 e2e。
 
 ## 6. 测试矩阵
 
@@ -372,7 +372,7 @@ uv run webgrid --config configs/default.toml --device-config configs/lab.toml
 - `--lab-config` / `--reward-config` 由 argparse 拒绝；旧 `configs/reward.toml` 被忽略且不报错；`[webgrid]`/`[reward]`/`[device]` 小节直接报错。
 - 示例拆为 `velocity_input.example.toml`、`reward.example.toml`、`lsl_outputs.example.toml`；`default.toml` 只保留实验 + 启动。
 - 面板 `/api/config` 返回 `source_files`；`/api/start` 显式拒绝 bootstrap 字段；来源徽章显示“设备配置”，tooltip 显示具体文件（输入设备弹窗同样）。
-- `ExperimentConfig.to_toml()` / `save_toml()` 支持 `role="config"`（默认，`--config` 可直接读取）和 `role="device"`（`--device-config` 可直接读取）；`role="all"` 是完整快照，不对应单一 CLI 通道。
+- `BaseConfig.to_toml()` / `save_toml()` 支持 `role="config"`（默认，`--config` 可直接读取）和 `role="device"`（`--device-config` 可直接读取）；`role="all"` 是完整快照，不对应单一 CLI 通道。
 - 启动日志会列出每个 `--config` / `--device-config` 文件及其键数。
 - 测试覆盖面板来源清理、`SessionView.config_files` 和 `_run` → recorder 的元数据传递。
 - 全量测试通过（212 个用例 + 12 个 Playwright e2e）。

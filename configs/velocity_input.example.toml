@@ -1,7 +1,7 @@
 # Device module: demo, joystick and LSL velocity input.
 #
 # Copy to configs/velocity_input.toml (gitignored) and edit per machine.
-# It is flat: every key is an ExperimentConfig field.
+# It is flat: every key is a WebGridConfig field.
 #
 #   uv run webgrid --config configs/default.toml \
 #       --device-config configs/velocity_input.toml
@@ -18,7 +18,7 @@ joystick_speed_factor = 1.0  # multiplier; 1.0 = the speed above
 joystick_stale_after = 0.4   # periodic-stream watchdog, seconds
 
 # --- LSL velocity decoder ---------------------------------------------
-lsl_velocity_stream = "WebGridVelocity"
+lsl_velocity_stream = "BcimiVelocity"
 lsl_velocity_type = "Velocity"
 lsl_velocity_timeout = 5.0
 lsl_velocity_stale_after = 1.0

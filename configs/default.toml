@@ -1,6 +1,6 @@
-# BCI Web-Grid — example session configuration (experiment + startup).
+# BCI MI (web-grid paradigm) — example session configuration (experiment + startup).
 #
-# This file is flat: every key is an ExperimentConfig field.
+# This file is flat: every key is a WebGridConfig field.
 # Device settings (serial ports, LSL streams, reward hardware) belong in
 # --device-config files such as configs/velocity_input.toml and
 # configs/reward.toml.

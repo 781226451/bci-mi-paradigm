@@ -1,16 +1,16 @@
 # Device module: LSL marker and state streams (outputs, not input).
 #
 # Copy to configs/lsl_outputs.toml (gitignored) and edit per machine.
-# It is flat: every key is an ExperimentConfig field.
+# It is flat: every key is a WebGridConfig field.
 #
 #   uv run webgrid --config configs/default.toml \
 #       --device-config configs/lsl_outputs.toml
 
 # --- event markers ----------------------------------------------------
 lsl = false
-lsl_stream = "WebGridMarkers"
+lsl_stream = "BcimiMarkers"
 
 # --- LSL state stream -------------------------------------------------
 lsl_state = false
-lsl_state_stream = "WebGridState"
+lsl_state_stream = "BcimiState"
 lsl_state_rate = 10.0

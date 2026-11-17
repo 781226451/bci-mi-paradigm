@@ -1,7 +1,7 @@
 # Device module: reward hardware.
 #
 # Copy to configs/reward.toml (gitignored) and edit per machine.
-# It is flat: every key is an ExperimentConfig field.
+# It is flat: every key is a WebGridConfig field.
 #
 #   uv run webgrid --config configs/default.toml \
 #       --device-config configs/reward.toml

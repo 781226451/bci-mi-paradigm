@@ -1,8 +1,21 @@
-# BCI Web-Grid（PsychoPy）
+# BCI MI 范式框架（PsychoPy）
 
-一个基于 **PsychoPy** 的 BCI **web-grid** 离散目标选择范式。屏幕显示网格，每次高亮一个目标格；被试通过 BCI 解码器（LSL）、鼠标或串口摇杆移动光标，并用点击或停留完成选择。程序记录行为数据、计算信息传输率（BPS），并可向 EEG/BCI 采集系统发送事件标记。
+一个用 **PsychoPy** 编写的 BCI（脑机接口）实验范式框架，按范式插件组织。仓库当前自带第一个范式 **web-grid 离散目标选择**：屏幕显示网格，每次高亮一个目标格；被试通过 BCI 解码器（LSL）、鼠标或串口摇杆移动光标，并用点击或停留完成选择。程序记录行为数据、计算信息传输率（BPS），并可向 EEG/BCI 采集系统发送事件标记。
 
 > 本仓库负责**刺激呈现、输入接入、行为记录和事件标记**，不包含 EEG 解码算法。解码器可以发布 LSL 速度流，把光标速度和点击发送进来。
+
+## 范式与扩展
+
+框架把每个实验范式当作一个插件：
+
+- 共享层（`app/`、`core/`、`panel/`、`presentation/`、`recording/`、`reward/`、`velocity_inputs/`）不依赖任何具体范式；
+- 每个范式是 `src/bci_mi_paradigm/paradigms/` 下的一个子包，自带配置类、控制台表单字段、CLI 参数、运行器和**自己的前端**（`webui/` 包）；
+- `src/bci_mi_paradigm/paradigms/__init__.py` 是注册表；每个范式有自己的命令（web-grid 是 `webgrid`）和自己的前端，
+  框架入口 `bcimi --paradigm <name>` 可以运行任意范式。
+
+新增范式需要在 `paradigms/` 下加一个包并导出 `PARADIGM`（实现 `core.paradigm.Paradigm` 契约），
+在 `pyproject.toml` 的 `[project.scripts]` 里注册一行范式命令（如 `webgrid = "...paradigms.web_grid.cli:main"`），
+再为它建一个前端工程（`webui/<paradigm>/`，构建到该范式的 `webui/static/`）；共享面板 API、记录与奖励层无需改动。
 
 ![界面预览](docs/preview.png)
 
@@ -23,6 +36,8 @@ uv run webgrid --version
 ## 快速开始（Web 控制台）
 
 所有操作都在浏览器里完成：填参数 → 启动 → 实时监控。运行 `webgrid` 会启动本地控制台（默认 `http://127.0.0.1:8765/`，自动打开浏览器），在页面上点“启动实验”才开始，结束后可以直接改参数再跑一次，无需重启。
+
+页头会显示当前运行的范式（例如「BCI Web-Grid（web_grid）」），用来确认这个控制台服务的是哪个范式。
 
 ```powershell
 uv run webgrid                                   # 打开控制台，等你在页面上点启动
@@ -49,7 +64,7 @@ uv run webgrid --no-dashboard --input mouse --lsl
 
 # 串口 Hall 摇杆 / LSL 速度解码器
 uv run webgrid --input joystick --joystick-port COM4
-uv run webgrid --input lsl --lsl-velocity-stream WebGridVelocity
+uv run webgrid --input lsl --lsl-velocity-stream BcimiVelocity
 ```
 
 点“启动实验”（或 `--run-now`）后，范式窗口先显示开始页；在实验窗口内点击或按空格后才进入倒计时并开始试次；需要和 EEG 对齐时勾选“发布 LSL 标记”（或 `--lsl`）。
@@ -161,10 +176,10 @@ FF YYH YYL XXH XXL ZZH ZZL Button CH
 ## LSL 速度解码器
 
 ```powershell
-uv run webgrid --input lsl --lsl-velocity-stream WebGridVelocity
+uv run webgrid --input lsl --lsl-velocity-stream BcimiVelocity
 ```
 
-外部解码器发布一个 LSL 流；必须**同时匹配名称 `WebGridVelocity` 和类型 `Velocity`** 才会连接。只匹配名称或只匹配类型都不会连接，这样不会误连到同名的其他类型流。每个样本是浮点数组：
+外部解码器发布一个 LSL 流；必须**同时匹配名称 `BcimiVelocity` 和类型 `Velocity`** 才会连接。只匹配名称或只匹配类型都不会连接，这样不会误连到同名的其他类型流。每个样本是浮点数组：
 
 ```text
 [timestamp, vx, vy, button?]
@@ -177,7 +192,7 @@ uv run webgrid --input lsl --lsl-velocity-stream WebGridVelocity
 
 | 参数 | 默认 | 说明 |
 | --- | --- | --- |
-| `--lsl-velocity-stream` | `WebGridVelocity` | 流名称 |
+| `--lsl-velocity-stream` | `BcimiVelocity` | 流名称 |
 | `--lsl-velocity-type` | `Velocity` | 必须匹配的流类型 |
 | `--lsl-velocity-timeout` | 5 | 名称+类型匹配的总超时（秒） |
 | `--lsl-velocity-stale-after` | 1.0 | 多久没有样本算 stale |
@@ -188,7 +203,7 @@ uv run webgrid --input lsl --lsl-velocity-stream WebGridVelocity
 from pylsl import StreamInfo, StreamOutlet
 import time
 
-info = StreamInfo("WebGridVelocity", "Velocity", 3, 100, "float32", "demo")
+info = StreamInfo("BcimiVelocity", "Velocity", 3, 100, "float32", "demo")
 outlet = StreamOutlet(info)
 while True:
     outlet.push_sample([0.0, 0.5, 0.0])  # [timestamp, vx, vy]
@@ -202,7 +217,7 @@ while True:
 ### LSL 标记
 
 ```powershell
-uv run webgrid --lsl --lsl-stream WebGridMarkers
+uv run webgrid --lsl --lsl-stream BcimiMarkers
 ```
 
 LSL 流为 `type="Markers"`、单通道 `int32`、`nominal_srate=0`；适合 LabRecorder、OpenViBE、MNE-LSL 等。
@@ -211,7 +226,7 @@ LSL 流为 `type="Markers"`、单通道 `int32`、`nominal_srate=0`；适合 Lab
 
 事件码只描述“发生了什么”，状态流则持续推送“当前是什么状态”，其他 LSL 客户端不必解码事件码：
 
-1. 打开控制台页面，在右上角“LSL 状态流”卡片里确认流名（默认 `WebGridState`）和频率（默认 10 Hz）；
+1. 打开控制台页面，在右上角“LSL 状态流”卡片里确认流名（默认 `BcimiState`）和频率（默认 10 Hz）；
 2. 点“启动”后卡片显示 `已启用 · 实验开始时打开流，结束后关闭`；
 3. 点“停止”则彻底关掉，之后每次运行都不再发布。
 
@@ -236,11 +251,11 @@ uv run webgrid --lsl-state
 uv run webgrid --lsl-state --lsl-state-stream MyRig --lsl-state-rate 20
 ```
 
-流属性：`name` 默认 `WebGridState`、`type="WebGrid"`、单通道 `string`、`nominal_srate=0`（不规则推送）。每个样本是一段 JSON：
+流属性：`name` 默认 `BcimiState`、`type="BciMiState"`、单通道 `string`、`nominal_srate=0`（不规则推送）。每个样本是一段 JSON：
 
 ```json
 {
-  "schema": "webgrid.state/1", "utc": "2026-11-07T17:12:31.245+08:00",
+  "schema": "bcimi.state/1", "utc": "2026-11-07T17:12:31.245+08:00",
   "status": "running",              // idle | running | stopping
   "phase": "run",                   // starting|intro|countdown|run|iti|rest|done
   "subject": "sub-01", "session_id": "20261107-171124",
@@ -258,7 +273,7 @@ uv run webgrid --lsl-state --lsl-state-stream MyRig --lsl-state-rate 20
 
 ```python
 import json, pylsl
-streams = pylsl.resolve_byprop("name", "WebGridState", timeout=10)  # 实验开始后
+streams = pylsl.resolve_byprop("name", "BcimiState", timeout=10)  # 实验开始后
 inlet = pylsl.StreamInlet(streams[0]); inlet.open_stream()
 while True:
     sample, ts = inlet.pull_sample(timeout=5)
@@ -294,14 +309,14 @@ MATLAB（`lsl_loadlib`）、Unity、C#、C++ 等任何 LSL 客户端都能同样
 
 | 轴 | 决定什么 | 选项 | 由谁实现 |
 | --- | --- | --- | --- |
-| **发放策略** `--reward-policy` | **什么时候给、给多少** | `per_hit`（默认，每次命中）/ `ratio`（每 N 次命中，FR-n）/ `none`（从不） | [reward/policy.py](<src/web_grid_paradigm/reward/policy.py>) |
-| **交付策略** `--reward` | **怎么送出去** | `serial`（默认，串口给 Arduino）/ `test`（写文件不发硬件）/ `off`（丢弃） | [reward/sink.py](<src/web_grid_paradigm/reward/sink.py>) |
+| **发放策略** `--reward-policy` | **什么时候给、给多少** | `per_hit`（默认，每次命中）/ `ratio`（每 N 次命中，FR-n）/ `none`（从不） | [reward/policy.py](<src/bci_mi_paradigm/reward/policy.py>) |
+| **交付策略** `--reward` | **怎么送出去** | `serial`（默认，串口给 Arduino）/ `test`（写文件不发硬件）/ `off`（丢弃） | [reward/sink.py](<src/bci_mi_paradigm/reward/sink.py>) |
 
 两个模块**互不依赖**：`policy` 只产出 `Reward(amount, duration_ms, reason)`，`sink` 只负责把它送出去；两者唯一汇合点是 `runner`/`reporter`。因此可以单独替换任一侧，也可以单独 import 使用：
 
 ```python
-from web_grid_paradigm.reward.policy import build_reward_policy
-from web_grid_paradigm.reward.sink import build_reward_sink
+from bci_mi_paradigm.reward.policy import build_reward_policy
+from bci_mi_paradigm.reward.sink import build_reward_sink
 ```
 
 两者任意组合，例如“每 3 次命中给一次、但先不接硬件”：
@@ -361,7 +376,7 @@ uv run webgrid `
 规则：
 
 - 每个设备文件只允许设备键（串口、波特率、LSL 流、奖励硬件等）；写错实验字段会直接报错。
-- 所有文件都是平铺 TOML，键名就是 `ExperimentConfig` 字段名；没有 `[webgrid]`、`[reward]`、`[device]` 小节。
+- 所有文件都是平铺 TOML，键名就是配置类字段名（web-grid 是 `WebGridConfig`）；没有 `[webgrid]`、`[reward]`、`[device]` 小节。
 - 不同设备文件不能设置同一个键；重叠会在启动时直接报错，不存在“后一个覆盖前一个”。
 - 没有隐式加载：`configs/reward.toml` 不再自动加载（旧文件会被忽略且不报错）；旧的 `--lab-config` / `--reward-config` 也不再识别。
 - 启动日志会列出每个 `--config` / `--device-config` 文件及键数，漏传时容易发现。
@@ -421,7 +436,7 @@ uv run webgrid `
 R 1 50
 ```
 
-即每个命中发送 `R` + 奖励量 + 脉冲毫秒数 + 换行，格式写死在 [reward/sink.py](<src/web_grid_paradigm/reward/sink.py>) 的 `WIRE_COMMAND`（需要改协议时改这一行，例如只发一个字节 `"1"`），没有配置项。
+即每个命中发送 `R` + 奖励量 + 脉冲毫秒数 + 换行，格式写死在 [reward/sink.py](<src/bci_mi_paradigm/reward/sink.py>) 的 `WIRE_COMMAND`（需要改协议时改这一行，例如只发一个字节 `"1"`），没有配置项。
 
 Arduino 侧最小示例：
 
@@ -463,6 +478,7 @@ data/
 ```
 
 - CSV 为 UTF-8 with BOM，方便 Excel 直接打开中文；JSON 为 UTF-8。
+- `config.json` 与 `summary.json` 的顶层都带 `paradigm`（如 `web_grid`），换范式后数据仍可区分来源；`trials.csv` 的列由范式提供（web-grid 列为下一条），共享列只有 `subject/session_id/block`。
 - `events.csv` 同时记录 `monotonic_s`（PsychoPy 时钟）与 `utc`；便于和 EEG 记录做时间对齐。
 - `trials.csv` 字段包括：目标格 `target_row/target_col`、要求按键 `required_button`、`onset_s/offset_s/rt_s`、`outcome`、`misclicks`、`path_px/straight_px/path_efficiency` 等。
 - `path_efficiency = 直线距离 / 实际轨迹长度`，没有移动时为空白。
@@ -489,7 +505,7 @@ code version: dev@86e4301 (clean)
   "commit_short": "86e4301",
   "dirty": false,
   "git": true,
-  "repository": "C:/Users/.../web-grid-paradigm",
+  "repository": "C:/Users/.../bci-mi-paradigm",
   "recorded_at": "2026-11-11T10:15:00+00:00"
 }
 ```
@@ -518,15 +534,19 @@ uv run webgrid --require-clean-git
 
 ## 常用参数
 
+`bcimi` 是框架级入口（`--paradigm` 选择范式），`webgrid` 是 web-grid 的专用命令，等价于
+`bcimi --paradigm web_grid`；下面用 `webgrid` 演示，换成别的范式时把命令换成对应的范式命令即可。
+
 | 参数 | 默认 | 说明 |
 | --- | --- | --- |
 | `--config` | 空 | 实验 + 启动配置（平铺 TOML） |
 | `--device-config` | 空 | 设备模块 TOML（可重复；平铺，只允许设备键） |
+| `--paradigm` | `web_grid` | 要运行的范式（`bcimi` 用；`webgrid` 固定为 `web_grid`） |
 | `--subject` | `sub-01` | 被试标签，进入目录名 |
 | `--session` | 时间戳 | 会话标签 |
 | `--output-dir` | `data` | 数据根目录 |
 | `--seed` | `20261107` | 目标序列随机种子 |
-| `--require-clean-git` | 关 | 严格可复现：工作区不干净或 commit 未知时拒绝启动 |
+| `--require-clean-git` / `--no-require-clean-git` | 关 | 严格可复现：工作区不干净或 commit 未知时拒绝启动 |
 | `--rows`, `--cols` | 12, 12 | 网格尺寸（2–40，需足够分辨率） |
 | `--blocks` | 1 | block 数 |
 | `--trials`（别名 `--targets`） | 40 | 每个 block 的 trial（目标）数 |
@@ -550,7 +570,7 @@ uv run webgrid --require-clean-git
 | `--joystick-speed` | 560 | 满偏速度（px/s） |
 | `--joystick-speed-factor` | 1.0 | 满偏速度倍率（1.0 = 原速） |
 | `--joystick-stale-after` | 0.4 | 无帧超时（秒） |
-| `--lsl-velocity-stream` | `WebGridVelocity` | LSL 速度流名称 |
+| `--lsl-velocity-stream` | `BcimiVelocity` | LSL 速度流名称 |
 | `--lsl-velocity-type` | `Velocity` | 必须匹配的流类型 |
 | `--lsl-velocity-timeout` | 5 | LSL 名称+类型匹配的总超时（秒） |
 | `--lsl-velocity-stale-after` | 1.0 | 无样本超时（秒） |
@@ -563,9 +583,9 @@ uv run webgrid --require-clean-git
 | `--font` | 主题字体 | 覆盖当前主题的字体 |
 | `--theme` | `dark` | 视觉主题：`dark` / `classic` |
 | `--lsl` / `--no-lsl` | 关 | 发布/不发布 LSL 事件标记流 |
-| `--lsl-stream` | `WebGridMarkers` | 事件标记流名称 |
+| `--lsl-stream` | `BcimiMarkers` | 事件标记流名称 |
 | `--lsl-state` / `--no-lsl-state` | 关 | 控制台启动时是否自动推送 LSL 状态流 |
-| `--lsl-state-stream` | `WebGridState` | 状态流名称 |
+| `--lsl-state-stream` | `BcimiState` | 状态流名称 |
 | `--lsl-state-rate` | 10 | 状态流推送频率（Hz，0.5–100） |
 | `--reward` | `serial` | 交付策略：`serial` / `test` / `off` |
 | `--reward-policy` | `per_hit` | 发放策略：`per_hit` / `ratio` / `none` |
@@ -591,55 +611,67 @@ uv run pytest
 uv run webgrid --screenshot docs/preview.png   # 视觉检查
 ```
 
-项目结构（按职责分层：核心逻辑不依赖 PsychoPy，渲染层不依赖网页层）：
+项目结构（共享层不依赖任何具体范式；范式实现放在 `paradigms/` 下）：
 
 ```text
-src/web_grid_paradigm/
+src/bci_mi_paradigm/
 ├── __init__.py          # 版本号等包元数据
-├── __main__.py          # python -m web_grid_paradigm
+├── __main__.py          # python -m bci_mi_paradigm
 ├── lsl_api.cfg          # 随包分发的 liblsl 日志配置
 ├── app/                 # 应用编排 / 组合根
-│   ├── cli.py           # 入口：main / _run / _serve / _preview
-│   ├── cli_args.py      # 命令行参数定义、配置合并（TOML+CLI）
+│   ├── cli.py           # 入口：框架 bcimi，范式命令 webgrid（固定 web_grid）
+│   ├── cli_args.py      # 命令行参数定义、配置合并（TOML+CLI）、--paradigm
 │   ├── log.py           # loguru 配置、PsychoPy 日志桥接
-│   └── runner.py        # 会话编排：窗口、block 流程、主循环
-├── core/                # 纯 Python：参数、几何、试次、计分、文案、监控协议
-│   ├── config.py        # 参数与校验、TOML 读写
-│   ├── geometry.py      # 网格布局、像素/归一化坐标、目标洗牌袋
-│   ├── i18n.py          # 中英文 UI 文案
-│   ├── monitor.py       # 监控协议 + 空实现（核心不依赖网页层）
-│   ├── scoring.py       # BPS/NTPM 统计、跨 block 合并
-│   └── session.py       # 试次状态机（纯 Python）
-├── presentation/        # PsychoPy 窗口、刺激、颜色与绘制
-│   ├── palette.py       # 颜色
-│   ├── window.py        # PsychoPy 窗口创建
-│   ├── stimuli.py       # 所有视觉刺激对象（一次性构建）
-│   └── renderer.py      # 逐帧绘制 + 误点/光标提示
-├── velocity_inputs/     # 输入策略 + 门面
+│   └── runner.py        # 会话门面：把配置交给选中的范式运行
+├── core/                # 与范式无关的纯 Python 契约
+│   ├── config.py        # BaseConfig：通用参数、校验、TOML 读写
+│   ├── settings.py      # 通用参数的来源/作用域分类
+│   ├── protocols.py     # Board / TrialOutcome / CursorTarget 协议
+│   ├── paradigm.py      # Paradigm 契约（配置类、表单、CLI 钩子、运行器）
+│   ├── i18n.py          # 通用中英文 UI 文案
+│   └── monitor.py       # 监控协议 + 空实现（核心不依赖网页层）
+├── paradigms/           # 范式插件（每个范式一个子包）
+│   ├── __init__.py      # 注册表：--paradigm web_grid
+│   └── web_grid/        # 第一个范式：web-grid 离散目标选择
+│       ├── config.py    # WebGridConfig：网格几何、试次数、选择方式
+│       ├── settings.py  # 范式参数作用域 + 控制台表单字段
+│       ├── paradigm.py  # 范式描述符（CLI 参数、面板进度、运行入口）
+│       ├── geometry.py  # 网格布局、像素/归一化坐标、目标洗牌袋
+│       ├── session.py   # 试次状态机（纯 Python）
+│       ├── scoring.py   # BPS/NTPM 统计、跨 block 合并
+│       ├── renderer.py  # 逐帧绘制 + 误点/光标提示
+│       ├── stimuli.py   # 所有视觉刺激对象（一次性构建）
+│       ├── reporting.py # 范式输出：trials.csv 行、事件标记、面板状态
+│       ├── runner.py    # 会话编排：窗口、block 流程、主循环
+│       ├── i18n.py      # 范式文案（标题、指导语、计分）
+│       └── webui/       # 本范式自己的控制台前端（static/ 为构建产物）
+├── presentation/        # 共享 PsychoPy 窗口与主题
+│   ├── themes.py        # 颜色、光标/目标/布局样式
+│   └── window.py        # PsychoPy 窗口创建
+├── velocity_inputs/     # 输入策略 + 门面（只依赖 core 协议）
 │   ├── router.py        # 选策略 + 积分 + 目标注入
 │   └── ...              # base/registry/integrator/mouse/demo/joystick/hall_protocol/lsl
-├── recording/           # 数据与事件输出
-│   ├── recorder.py      # CSV/JSON 数据写入
-│   ├── reporter.py      # 所有输出：CSV、事件标记、面板状态
+├── recording/           # 数据与事件输出（与范式解耦）
+│   ├── recorder.py      # CSV/JSON 写入，试次列由范式提供
 │   ├── markers.py       # 事件码、LSL 标记
 │   └── lsl.py           # LSL 出口（事件标记 / 状态流）、liblsl 配置
 ├── reward/              # 奖励子系统：两个独立模块
 │   ├── policy.py        # 何时给：per_hit / ratio / none（返回 Reward 决策）
 │   └── sink.py          # 怎么送：serial / test / off（把决策送到硬件）
-└── panel/               # Web 控制台
+└── panel/               # 共享 Web 控制台（API/SSE/运行队列，按当前范式生成表单）
     ├── __init__.py      # 对外导出
-    ├── schema.py        # 参数表单描述与校验
+    ├── schema.py        # 表单组合与校验
     ├── state.py         # 运行队列、实时快照、SessionView
-    ├── server.py        # HTTP 路由、SSE、页面资源（`/` 新界面、`/assets/*`）
-    ├── lsl_state.py     # LSL 状态流推送线程
-    └── static/          # Vue 控制台的构建产物（由 webui/ 生成，随 wheel 分发）
+    ├── server.py        # HTTP 路由、SSE、服务当前范式的前端（`/`、`/assets/*`）
+    └── lsl_state.py     # LSL 状态流推送线程
 ```
 
-前端：`webui/` 用 Vue 3 + TypeScript + Vite + Naive UI 编写控制台，构建产物写入
-`src/web_grid_paradigm/panel/static/`，由控制台在根路径 `/` 提供。开发/构建见
+前端：每个范式有自己的前端工程，页面不共享。`webui/web_grid/` 用 Vue 3 + TypeScript +
+Vite + Naive UI 编写，构建产物写入该范式的 `paradigms/web_grid/webui/static/`；控制台按
+`--paradigm` 选择要服务的 `webui` 包，在根路径 `/` 提供。开发/构建见
 [webui/README.md](<webui/README.md>)。
 
-依赖方向：`core` 不依赖 PsychoPy；`presentation` 和 `velocity_inputs` 只依赖 `core`；`recording` 依赖 `core`/`reward`；`reward` 只依赖 `core`；`app` 是唯一同时依赖所有子系统的组合根；`panel` 依赖 `core`/`reward`/`recording`，不依赖 `app.runner`。
+依赖方向：`core` 不依赖 PsychoPy，也不依赖任何具体范式；`presentation`、`velocity_inputs` 只依赖 `core`；`recording` 依赖 `core`/`reward`；`reward` 只依赖 `core`；`paradigms/*` 可以使用共享层，但不能依赖 `app`/`panel`，范式之间也互不依赖；`app` 是唯一同时依赖所有子系统的组合根；`panel` 依赖 `core`/`reward`/`recording` 与范式注册表，不依赖 `app.runner`。
 
 ## 注意事项
 
@@ -651,7 +683,7 @@ src/web_grid_paradigm/
 - **网格密度**：格子最小 8 px；40×40 需要足够大的窗口/分辨率，否则会报“grid is too dense”。
 - **输入设备**：`input=joystick` 在启动时会打开串口，端口/波特率错误会直接中止；摇杆按定时发送处理，超过 `--joystick-stale-after` 没有帧时会停住光标。`input=lsl` 在启动时按名称+类型解析流，匹配不到会报错，可先用 `--lsl-velocity-timeout` 调整总等待时间。
 - **数据安全**：每次事件即时 flush；程序崩溃/按 Esc 时仍保留已写入的数据，但不会补写未完成的试次。
-- **范围**：本仓库不采集 EEG、不做解码、不实现 P300 行列闪烁；它是 web-grid 行为范式与 BCI 输入/标记的接口层。
+- **范围**：本仓库不采集 EEG、不做解码、不实现 P300 行列闪烁；它提供 BCI 范式的共享框架与输入/标记接口，当前自带的 web-grid 只是其中一个范式。
 
 ## 参考
 
