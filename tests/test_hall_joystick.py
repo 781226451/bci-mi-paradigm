@@ -9,7 +9,6 @@ from web_grid_paradigm.velocity_inputs import (
     RAW_CENTER,
     RAW_MAX,
     RAW_MIN,
-    SET_CENTER,
     DeviceContext,
     HallFrameParser,
     SerialJoystickVelocityOptions,
@@ -218,27 +217,6 @@ def test_speed_factor_scales_the_full_deflection_speed(factor: float) -> None:
     assert sample.vy == pytest.approx(speed / (600 / 2))
 
 
-def test_invert_flags_and_deadzone() -> None:
-    source, _ = make_source(
-        data=make_frame(xx=RAW_MAX, yy=RAW_MAX),
-        invert_x=True,
-        invert_y=True,
-    )
-    source.pump()
-    sample = source.read(now=1.0).samples[0]
-    assert sample.vx < 0 and sample.vy < 0
-
-    just_off_centre = RAW_CENTER + 2  # ~0.004 normalised
-    source, _ = make_source(
-        data=make_frame(xx=just_off_centre, yy=RAW_CENTER),
-        deadzone=0.05,
-    )
-    source.pump()
-    sample = source.read(now=1.0).samples[0]
-    assert sample.vx == pytest.approx(0.0)
-    assert sample.vy == pytest.approx(0.0)
-
-
 def test_state_is_held_between_device_frames() -> None:
     source, _ = make_source(data=make_frame(xx=RAW_MAX, yy=RAW_CENTER))
     source.pump()
@@ -246,11 +224,6 @@ def test_state_is_held_between_device_frames() -> None:
     second = source.read(now=1.1).samples
     assert len(first) == len(second) == 1
     assert first[0].vx == pytest.approx(second[0].vx)
-
-
-def test_center_calibration_command_is_sent_when_requested() -> None:
-    _source, transport = make_source(center_on_open=True)
-    assert transport.writes == [SET_CENTER]
 
 
 def test_status_reports_counters_and_parser_errors() -> None:
@@ -355,7 +328,5 @@ def test_invalid_options_are_rejected() -> None:
         SerialJoystickVelocityOptions(speed_px_per_s=0.0)
     with pytest.raises(ValueError):
         SerialJoystickVelocityOptions(speed_factor=0.0)
-    with pytest.raises(ValueError):
-        SerialJoystickVelocityOptions(deadzone=1.0)
     with pytest.raises(ValueError):
         SerialJoystickVelocityOptions(stale_after=0.0)

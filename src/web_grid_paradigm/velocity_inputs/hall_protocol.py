@@ -29,7 +29,6 @@ exactly 0 and each side is scaled by its own span (``center-low`` /
 
 PC -> joystick commands (hex)::
 
-    AA 55 AF 00      set the current position as centre (calibration)
     AA 55 AF 01      query the position once; stops the periodic stream!
     A5 55 01 xx FF   baud rate (00=9600, 01=19200, 02=115200), answered by ACK
     A5 55 03 Add FF  set address 1..64
@@ -60,7 +59,6 @@ RAW_HALF_RANGE = RAW_CENTER - RAW_MIN
 BUTTON_MASK = 0x20
 
 # Commands (PC -> joystick) ------------------------------------------------
-SET_CENTER = bytes((0xAA, 0x55, 0xAF, 0x00))
 QUERY_POSITION = bytes((0xAA, 0x55, 0xAF, 0x01))
 ACK = bytes((0xA5, 0x55, 0xAF))
 CANCEL_ADDRESS = bytes((0xA5, 0x55, 0x05, 0x00, 0xFF))

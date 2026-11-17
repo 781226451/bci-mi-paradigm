@@ -42,7 +42,6 @@ from .hall_protocol import (
     BUTTON_MASK,
     FRAME_LEN_ADDRESSED,
     FRAME_LEN_UNIVERSAL,
-    SET_CENTER,
     HallFrame,
     HallFrameParser,
     axis_to_unit,
@@ -64,10 +63,6 @@ class SerialJoystickVelocityOptions:
     stale_after: float = 0.4  # seconds without frames before stopping the cursor
     speed_px_per_s: float = 560.0  # full deflection, matches 20 px @ 28 Hz
     speed_factor: float = 1.0  # multiplier; 1.0 = the original speed
-    invert_x: bool = False
-    invert_y: bool = False
-    deadzone: float = 0.0  # normalised dead zone around the centre
-    center_on_open: bool = False  # send the "set centre" calibration command
     read_timeout: float = 0.05
     max_queue: int = 256
 
@@ -87,8 +82,6 @@ class SerialJoystickVelocityOptions:
             raise ValueError("speed_factor must be positive")
         if self.stale_after <= 0:
             raise ValueError("stale_after must be positive")
-        if not 0.0 <= self.deadzone < 1.0:
-            raise ValueError("deadzone must be in [0, 1)")
         if self.read_timeout <= 0:
             raise ValueError("read_timeout must be positive")
         if self.max_queue <= 0:
@@ -223,8 +216,6 @@ class SerialJoystickVelocitySource:
         self._opened = True
         self._connected = True
 
-        if self.options.center_on_open:
-            self._send(SET_CENTER)
         if self._auto_thread:
             self._thread = threading.Thread(
                 target=self._reader_loop, name="webgrid-joystick", daemon=True
@@ -348,14 +339,6 @@ class SerialJoystickVelocitySource:
     def _apply_frame(self, frame: HallFrame, timestamp: float | None) -> None:
         dx = axis_to_unit(frame.xx)
         dy = axis_to_unit(frame.yy)
-        deadzone = self.options.deadzone
-        if deadzone > 0.0:
-            dx = 0.0 if abs(dx) < deadzone else dx
-            dy = 0.0 if abs(dy) < deadzone else dy
-        if self.options.invert_x:
-            dx = -dx
-        if self.options.invert_y:
-            dy = -dy
         layout = self.layout
         # normalised units per second: 1.0 == half the window dimension / s
         speed = self.options.effective_speed_px_per_s
@@ -369,16 +352,6 @@ class SerialJoystickVelocitySource:
         if pressed and not self._prev_button:
             self._pending_clicks.append(1)
         self._prev_button = pressed
-
-    def _send(self, payload: bytes) -> None:
-        with self._io_lock:
-            transport = self._transport
-            if transport is None:
-                return
-            try:
-                transport.write(payload)
-            except Exception as exc:  # noqa: BLE001 - calibration is best effort
-                self._error = f"{type(exc).__name__}: {exc}"
 
     def _fail(self, exc: BaseException) -> None:
         self._connected = False

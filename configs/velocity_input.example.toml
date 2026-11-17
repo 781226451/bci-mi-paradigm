@@ -15,10 +15,6 @@ joystick_baud = 9600
 joystick_address = 0         # 0 = universal frame; 1..64 = bus address
 joystick_speed = 560.0       # px/s at full deflection
 joystick_speed_factor = 1.0  # multiplier; 1.0 = the speed above
-joystick_deadzone = 0.0      # normalised, 0 = off
-joystick_invert_x = false
-joystick_invert_y = false
-joystick_center_on_open = false
 joystick_stale_after = 0.4   # periodic-stream watchdog, seconds
 
 # --- LSL velocity decoder ---------------------------------------------
