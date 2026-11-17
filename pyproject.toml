@@ -1,7 +1,7 @@
 [project]
-name = "web-grid-paradigm"
+name = "bci-mi-paradigm"
 version = "0.1.0"
-description = "PsychoPy implementation of a BCI web-grid target-selection paradigm"
+description = "PsychoPy framework for BCI experimental paradigms (web-grid target selection)"
 readme = "README.md"
 authors = [
     { name = "songle", email = "songle0389@lglab.ac.cn" }
@@ -15,7 +15,8 @@ dependencies = [
 ]
 
 [project.scripts]
-webgrid = "web_grid_paradigm.app.cli:main"
+bcimi = "bci_mi_paradigm.app.cli:main"
+webgrid = "bci_mi_paradigm.paradigms.web_grid.cli:main"
 
 [dependency-groups]
 dev = ["pytest>=8.0", "pillow>=10"]
