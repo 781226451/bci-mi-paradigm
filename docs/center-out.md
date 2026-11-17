@@ -9,7 +9,7 @@
 1. **呈现目标（cue）**：目标以“待激活”颜色显示，记录 `target_onset` 事件与 LSL 标记。
 2. **回到中心**：光标进入中心起始区（`start_radius`）后目标激活，记录 `target_armed` 事件；反应时从这里开始计。
 3. **到达目标**：`selection = dwell` 时在目标内停留 `dwell_time` 秒；`selection = click` 时在目标内按左键。
-4. **结果**：命中（hit）或超时（timeout）；`iti` 秒空白后进入下一个试次。
+4. **结果**：命中（hit）或超时（timeout）；开启 `--auto-recenter` 时命中后光标立即回到中心；`iti` 秒空白后进入下一个试次。
 5. 达到 `trials` 或 `max_seconds` 后结束本 block；多个 block 之间有 `block_rest` 秒休息。
 
 目标序列使用洗牌袋：一轮内每个目标恰好出现一次，且不会与上一个试次重复。
@@ -49,6 +49,7 @@ uv run centerout --screenshot docs/center-out.png
 | `--dwell-time` | 0.4 | 停留选择时长（秒） |
 | `--trial-timeout` | 20 | 目标激活后的超时；0 关闭 |
 | `--iti` | 0.5 | trial 间空白休息（秒） |
+| `--auto-recenter` | 关 | 命中后把光标自动跳回中心（下一个试次直接激活目标） |
 
 ## 数据
 
@@ -63,7 +64,7 @@ button, path_px, straight_px, path_efficiency, dwell
 - `onset_s`：目标出现时间；`armed_s`：光标进入中心、目标激活时间；`rt_s` 从 `armed_s` 起算。
 - `path_px`：整个试次的光标路径长度；`straight_px`：中心到目标的直线距离；`path_efficiency` 为两者比值（≤1）。
 - `target_index` 是环上的目标序号（0 起）；`target_label` 是显示名（`T1` 起）。
-- `events.csv` 记录 `target_onset`、`target_armed`、`click`、`hit/timeout`、`iti_start` 等；LSL 事件标记：`TARGET_ONSET`（cue）、`TARGET_ARMED`（回到中心、目标激活）、`HIT`、`MISCLICK`、`TIMEOUT`、`SESSION_*`、`BLOCK_*`。
+- `events.csv` 记录 `target_onset`、`target_armed`、`click`、`recenter`、`hit/timeout`、`iti_start` 等；LSL 事件标记：`TARGET_ONSET`（cue）、`TARGET_ARMED`（回到中心、目标激活）、`HIT`、`MISCLICK`、`TIMEOUT`、`SESSION_*`、`BLOCK_*`。
 
 ## 计分
 

@@ -32,7 +32,7 @@ from .paradigm import PARADIGM
 from .renderer import Renderer
 from .reporting import Reporter
 from .scoring import SessionStats, merge_stats
-from .session import FrameOutcome, Phase, SessionEngine, Target
+from .session import FrameOutcome, Phase, SessionEngine, Target, TrialResult
 from .stimuli import Stimuli
 
 UI_SCALE_RANGE = (0.65, 2.2)
@@ -442,6 +442,7 @@ class CenterOutApp:
             self._pending_armed = True
         if outcome.trial is not None:
             self.reporter.trial(outcome.trial, block=self.block)
+            self._maybe_recenter(outcome.trial)
             decision = self.reward_policy.on_trial(
                 outcome.trial, block=self.block, config=self.cfg
             )
@@ -459,6 +460,15 @@ class CenterOutApp:
                 and not self.engine.block_over(outcome.trial.offset)
             ):
                 self._log_iti_start(outcome.trial.offset)
+
+    def _maybe_recenter(self, trial: "TrialResult") -> None:
+        """Optionally jump the cursor back to the centre after a hit."""
+        if not (self.cfg.auto_recenter and trial.correct):
+            return
+        if self.input.recenter():
+            self.reporter.recenter(trial.offset)
+        else:
+            logger.warning("auto-recenter failed; cursor stays at the target")
 
     def _log_iti_start(self, now: float) -> None:
         logger.debug(

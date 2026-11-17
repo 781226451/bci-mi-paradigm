@@ -29,6 +29,7 @@ selection = "dwell"
 dwell_time = 0.4
 trial_timeout = 20.0
 iti = 0.5
+auto_recenter = false
 ring_radius = 0.6
 target_radius = 0.09
 start_radius = 0.12

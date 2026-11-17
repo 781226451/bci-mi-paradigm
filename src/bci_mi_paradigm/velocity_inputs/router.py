@@ -97,6 +97,29 @@ class InputReader:
     def cursor_px(self, value: tuple[float, float]) -> None:
         self.integrator.set_position_px(*value)
 
+    def recenter(self) -> bool:
+        """Jump the cursor to the window centre after a successful hit.
+
+        Velocity-only sources are reset through the integrator; absolute
+        sources (mouse) also have their OS pointer moved back; the demo
+        autopilot resets its internal position.  Returns ``False`` when a
+        source could not confirm the move.
+        """
+        self.integrator.set_position_norm(0.0, 0.0)
+        reset = getattr(self.source, "reset_position", None)
+        if callable(reset):
+            reset()
+        center_pointer = getattr(self.source, "center_pointer", None)
+        if not callable(center_pointer):
+            return True
+        try:
+            result = center_pointer()
+        except Exception as exc:  # noqa: BLE001 - reported, session continues
+            logger.warning("could not recentre the cursor: {}", exc)
+            return False
+        self._initial_synced = True
+        return result is not False
+
     def center_cursor(self, now: float | None = None) -> bool:
         """Put the cursor at the window centre and confirm the source.
 

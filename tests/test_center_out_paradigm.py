@@ -112,7 +112,14 @@ def test_every_config_field_has_exactly_one_scope() -> None:
 def test_form_covers_the_paradigm_fields() -> None:
     paradigm = get_paradigm("center_out")
     names = {field["name"] for field in form_schema(paradigm)}
-    for required in ("trials", "target_count", "ring_radius", "selection", "dwell_time"):
+    for required in (
+        "trials",
+        "target_count",
+        "ring_radius",
+        "selection",
+        "dwell_time",
+        "auto_recenter",
+    ):
         assert required in names
     assert form_groups(paradigm)[:2] == ["会话", "实验设计"]
     for field in form_schema(paradigm):
@@ -152,7 +159,13 @@ def test_cli_flags_and_overrides() -> None:
     assert (config.target_count, config.trials) == (6, 5)
     assert config.selection == "click"
     assert config.ring_radius == 0.5
+    assert config.auto_recenter is False
     assert resolved.sources["target_count"] == "cli"
+
+    auto = build_parser(paradigm).parse_args(["--auto-recenter"])
+    assert load_config_resolved(auto, paradigm).config.auto_recenter is True
+    manual = build_parser(paradigm).parse_args(["--no-auto-recenter"])
+    assert load_config_resolved(manual, paradigm).config.auto_recenter is False
 
 
 def test_panel_uses_the_paradigm_config_and_schema() -> None:

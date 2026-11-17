@@ -27,6 +27,7 @@ class CenterOutConfig(BaseConfig):
     dwell_time: float = 0.4
     trial_timeout: float = 20.0  # 0 disables the per-target timeout
     iti: float = 0.5  # inter-trial rest after a trial
+    auto_recenter: bool = False  # jump the cursor back to the centre after a hit
 
     # --- geometry (normalised to half of the smaller window dimension) ----
     ring_radius: float = 0.6  # distance from centre to target centres

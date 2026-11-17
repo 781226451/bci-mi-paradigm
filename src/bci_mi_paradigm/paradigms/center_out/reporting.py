@@ -248,6 +248,10 @@ class Reporter:
             },
         )
 
+    def recenter(self, now: float) -> None:
+        """Record the automatic jump back to the centre after a hit."""
+        self._event("recenter", now, detail={"cursor_px": [0.0, 0.0]})
+
     def click(self, click: ClickEvent, *, target: Target | None) -> bool:
         """Record one click; return True when it counts as a misclick."""
         x_norm, y_norm = self.field.px_to_norm(click.x_px, click.y_px)

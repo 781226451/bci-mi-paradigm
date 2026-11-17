@@ -100,6 +100,13 @@ class CenterOutParadigm:
             metavar="DEG",
             help="rotate the target ring (default 0)",
         )
+        group.add_argument(
+            "--auto-recenter",
+            action=argparse.BooleanOptionalAction,
+            default=None,
+            help="jump the cursor back to the centre after a hit "
+            "(default: keep it on the target)",
+        )
 
     def cli_overrides(self, args: argparse.Namespace) -> Mapping[str, Any]:
         fields = {
@@ -113,6 +120,7 @@ class CenterOutParadigm:
             "target_radius": "target_radius",
             "start_radius": "start_radius",
             "angle_offset_deg": "angle_offset_deg",
+            "auto_recenter": "auto_recenter",
         }
         return {
             field: getattr(args, arg_name)

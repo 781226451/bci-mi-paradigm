@@ -73,6 +73,13 @@ class DemoVelocitySource(InitialPositionProvider):
         """Re-arm the click for a new block (position is kept)."""
         self._clicked = False
 
+    def reset_position(self) -> None:
+        """Jump the synthetic cursor back to the centre (auto-recenter)."""
+        self.x = 0.0
+        self.y = 0.0
+        self._target = None
+        self._clicked = False
+
     def set_target_norm(
         self,
         target: tuple[float, float] | None,
