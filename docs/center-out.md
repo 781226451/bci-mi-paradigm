@@ -51,6 +51,8 @@ uv run centerout --screenshot docs/center-out.png
 | `--iti` | 0.5 | trial 间空白休息（秒） |
 | `--auto-recenter` / `--no-auto-recenter` | 开 | 命中后把光标自动跳回中心（下一个试次直接激活目标）；`--no-auto-recenter` 可关闭 |
 
+> 鼠标是绝对设备：自动回中会把系统指针移到中心，但手仍停在旧目标位置；ITI 中的轻微移动就可能把光标带离中心，任务会等待光标重新进入中心区（这段时间不计入 RT，但计入 block 时长/BPS）。可把 `--iti` 设为 0，或使用 `--no-auto-recenter`。
+
 ## 数据
 
 `trials.csv` 在共享列（`subject/session_id/block`）之后增加：
@@ -62,7 +64,7 @@ button, path_px, straight_px, path_efficiency, dwell
 ```
 
 - `onset_s`：目标出现时间；`armed_s`：光标进入中心、目标激活时间；`rt_s` 从 `armed_s` 起算。
-- `path_px`：整个试次的光标路径长度；`straight_px`：中心到目标的直线距离；`path_efficiency` 为两者比值（≤1）。
+- `path_px`：从目标激活（`armed_s`，光标进入中心区）到命中的光标路径长度；`straight_px`：从激活点到目标的直线距离；`path_efficiency` 为两者比值（≤1）。回中阶段的移动不计入路径。
 - `target_index` 是环上的目标序号（0 起）；`target_label` 是显示名（`T1` 起）。
 - `events.csv` 记录 `target_onset`、`target_armed`、`click`、`recenter`、`hit/timeout`、`iti_start` 等；LSL 事件标记：`TARGET_ONSET`（cue）、`TARGET_ARMED`（回到中心、目标激活）、`HIT`、`MISCLICK`、`TIMEOUT`、`SESSION_*`、`BLOCK_*`。
 

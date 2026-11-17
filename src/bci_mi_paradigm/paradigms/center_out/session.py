@@ -185,6 +185,10 @@ class SessionEngine:
                 self.target.armed = now
                 self.target.start_px = (x_px, y_px)
                 self._dwell_s = 0.0
+                # The reach starts here: the return-to-centre movement is not
+                # part of the movement path, so efficiency measures the reach.
+                self._path_px = 0.0
+                self._prev_px = (x_px, y_px)
                 outcome.armed = True
             elif self._session_expired(now):
                 outcome.trial = self._finish(

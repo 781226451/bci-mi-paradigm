@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import random
 
 import pytest
@@ -186,3 +187,21 @@ def test_field_clamps_the_cursor() -> None:
     engine = armed_engine()
     engine.update(0.2, 10**9, -(10**9))
     assert engine._current_px == (640.0, -400.0)  # noqa: SLF001
+
+
+def test_path_starts_when_the_target_is_armed() -> None:
+    engine = make_engine(selection="dwell", dwell_time=0.05)
+    # Approach the centre from far away: that movement must not count.
+    engine.begin(0.0, 300.0, 0.0)
+    engine.update(0.1, 300.0, 0.0)
+    armed = engine.update(0.2, 0.0, 0.0)
+    assert armed.armed
+    assert engine.target is not None
+    assert engine._path_px == 0.0  # noqa: SLF001
+    tx, ty = engine.target.target.centre_px
+    outcome = engine.update(0.3, tx, ty)
+    assert outcome.trial is not None
+    assert outcome.trial.path_px == pytest.approx(
+        math.dist((0.0, 0.0), (tx, ty)), rel=1e-6
+    )
+    assert outcome.trial.path_efficiency == pytest.approx(1.0)
