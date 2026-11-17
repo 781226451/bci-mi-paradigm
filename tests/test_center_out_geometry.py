@@ -78,6 +78,7 @@ def test_field_rejects_an_overlapping_ring() -> None:
         ({"ring_radius": 0.0}, "ring_radius"),
         ({"target_radius": 0.0}, "target_radius"),
         ({"start_radius": 0.0}, "start_radius"),
+        ({"target_count": 16, "target_radius": 0.3}, "overlap"),
     ],
 )
 def test_field_rejects_invalid_geometry(

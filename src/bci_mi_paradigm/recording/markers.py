@@ -20,6 +20,7 @@ SESSION_END = 2
 BLOCK_START = 3
 BLOCK_END = 4
 TARGET_ONSET = 10
+TARGET_ARMED = 11  # centre reached: target/go signal is active
 HIT = 20
 MISCLICK = 30
 TIMEOUT = 40
@@ -31,6 +32,7 @@ LABELS = {
     BLOCK_START: "block_start",
     BLOCK_END: "block_end",
     TARGET_ONSET: "target_onset",
+    TARGET_ARMED: "target_armed",
     HIT: "hit",
     MISCLICK: "misclick",
     TIMEOUT: "timeout",

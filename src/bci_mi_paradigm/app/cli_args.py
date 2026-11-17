@@ -47,13 +47,12 @@ The session starts as soon as you press 启动实验 in the web panel (or run wi
 
 examples:
   uv run {prog}                          # open the panel, set params, start
-  uv run {prog} --config configs/default.toml   # experiment + startup
-  uv run {prog} --config configs/default.toml --device-config configs/velocity_input.toml
-  uv run {prog} --run-now --input demo --targets 8 --auto-exit
+  uv run {prog} --run-now --input demo --auto-exit
   uv run {prog} --no-dashboard --input mouse --lsl
   uv run {prog} --input joystick --joystick-port COM4
   uv run {prog} --input lsl --lsl-velocity-stream BcimiVelocity
-  uv run {prog} --screenshot docs/preview.png
+  uv run {prog} --config PATH.toml --device-config DEVICE.toml
+  uv run {prog} --screenshot preview.png
 
 The input sources and the data files are documented in README.md.
 """

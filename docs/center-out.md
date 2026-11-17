@@ -62,7 +62,8 @@ button, path_px, straight_px, path_efficiency, dwell
 
 - `onset_s`：目标出现时间；`armed_s`：光标进入中心、目标激活时间；`rt_s` 从 `armed_s` 起算。
 - `path_px`：整个试次的光标路径长度；`straight_px`：中心到目标的直线距离；`path_efficiency` 为两者比值（≤1）。
-- `events.csv` 记录 `target_onset`、`target_armed`、`click`、`hit/timeout`、`iti_start` 等；LSL 标记沿用共享事件码（`TARGET_ONSET`、`HIT`、`MISCLICK`、`TIMEOUT`、`SESSION_*`、`BLOCK_*`）。
+- `target_index` 是环上的目标序号（0 起）；`target_label` 是显示名（`T1` 起）。
+- `events.csv` 记录 `target_onset`、`target_armed`、`click`、`hit/timeout`、`iti_start` 等；LSL 事件标记：`TARGET_ONSET`（cue）、`TARGET_ARMED`（回到中心、目标激活）、`HIT`、`MISCLICK`、`TIMEOUT`、`SESSION_*`、`BLOCK_*`。
 
 ## 计分
 

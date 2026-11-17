@@ -515,17 +515,7 @@ class Station:
                 "trials_per_block": progress.get("trials_per_block"),
                 "block": session.get("block"),
                 "trial": session.get("trials_done"),
-                "target": (
-                    {
-                        "index": target.get("index"),
-                        "row": target.get("row"),
-                        "col": target.get("col"),
-                        "label": target.get("label"),
-                        "button": target.get("button"),
-                    }
-                    if target
-                    else None
-                ),
+                "target": dict(target) if target else None,
                 "dwell_progress": session.get("dwell_progress"),
                 "elapsed_s": session.get("block_elapsed"),
                 "fps": session.get("fps"),

@@ -63,6 +63,8 @@ class Field:
             raise ValueError("start_radius must be in (0, 0.5)")
         if ring_radius <= start_radius + target_radius:
             raise ValueError("the ring must stay outside the start zone")
+        if target_radius >= ring_radius * math.sin(math.pi / target_count):
+            raise ValueError("targets would overlap on the ring")
 
         half = min(window_w, window_h) / 2
         ring_px = ring_radius * half

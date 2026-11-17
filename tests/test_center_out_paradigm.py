@@ -3,6 +3,10 @@
 from __future__ import annotations
 
 import dataclasses
+import json
+import tomllib
+import urllib.request
+from pathlib import Path
 
 import pytest
 
@@ -12,15 +16,21 @@ from bci_mi_paradigm.panel import Station, form_groups, form_schema
 from bci_mi_paradigm.paradigms import get_paradigm, paradigm_names
 from bci_mi_paradigm.paradigms.center_out.config import CenterOutConfig
 from bci_mi_paradigm.paradigms.center_out.geometry import Field
-from bci_mi_paradigm.paradigms.center_out.reporting import trial_row
-from bci_mi_paradigm.paradigms.center_out.session import Target, TrialResult
+from bci_mi_paradigm.paradigms.center_out.reporting import Reporter, trial_row
+from bci_mi_paradigm.paradigms.center_out.session import (
+    ClickEvent,
+    Target,
+    TrialResult,
+)
 from bci_mi_paradigm.paradigms.center_out.settings import (
     CONFIG_FILE_FIELDS,
     DEVICE_FIELDS,
     FIELD_SCOPES,
     TRIAL_FIELDS,
 )
+from bci_mi_paradigm.recording import markers
 from bci_mi_paradigm.recording.recorder import SessionRecorder
+from bci_mi_paradigm.reward.sink import NullRewardSink
 
 
 def make_trial() -> TrialResult:
@@ -211,7 +221,11 @@ def test_paradigm_command_pins_center_out(capsys) -> None:
     with pytest.raises(SystemExit) as info:
         centerout.main(["--help"])
     assert info.value.code == 0
-    assert capsys.readouterr().out.startswith("usage: centerout")
+    help_text = capsys.readouterr().out
+    assert help_text.startswith("usage: centerout")
+    assert "--target-count" in help_text
+    # The shared epilog must not advertise web-grid-only flags.
+    assert "--targets 8" not in help_text
 
     with pytest.raises(SystemExit) as info:
         centerout.main(["--version"])
@@ -239,3 +253,133 @@ def test_center_out_target_geometry_is_exposed_to_the_engine() -> None:
     )
     assert target.target.label == "T1"
     assert target.target.centre_px == field.targets[0].centre_px
+
+
+def test_example_config_round_trips() -> None:
+    path = (
+        Path(__file__).resolve().parents[1] / "configs" / "center_out.example.toml"
+    )
+    config = CenterOutConfig.from_toml(path)
+    config.validate()
+    data = tomllib.loads(path.read_text(encoding="utf-8"))
+    assert set(data) == set(CONFIG_FILE_FIELDS)
+
+
+def test_lsl_snapshot_passes_the_paradigm_target_through() -> None:
+    paradigm = get_paradigm("center_out")
+    station = Station(
+        "127.0.0.1",
+        0,
+        base_config=CenterOutConfig(),
+        paradigm=paradigm,
+        open_browser=False,
+    )
+    try:
+        station._session["target"] = {  # noqa: SLF001
+            "index": 2,
+            "target_index": 3,
+            "label": "T4",
+            "angle_deg": 135.0,
+            "x_px": -100.0,
+            "y_px": 100.0,
+            "active": True,
+        }
+        target = station.lsl_snapshot()["target"]
+        assert target["target_index"] == 3
+        assert target["angle_deg"] == 135.0
+        assert target["label"] == "T4"
+    finally:
+        station.close()
+
+
+def test_dwell_clicks_are_not_misclicks() -> None:
+    config = CenterOutConfig(selection="dwell")
+    field = Field.create(
+        1280,
+        800,
+        config.target_count,
+        ring_radius=config.ring_radius,
+        target_radius=config.target_radius,
+        start_radius=config.start_radius,
+    )
+    reporter = Reporter(
+        config, field, reward_sink=NullRewardSink(), own_reward_sink=False
+    )
+    try:
+        target = Target(
+            index=1, target=field.targets[0], onset=0.0, start_px=(0.0, 0.0)
+        )
+        click = ClickEvent(0.2, 0.0, 0.0, 1, False, 0)
+        assert reporter.click(click, target=target) is False
+        x, y = field.targets[0].centre_px
+        selection = ClickEvent(0.3, x, y, None, True, 0)
+        assert reporter.click(selection, target=target) is False
+    finally:
+        reporter.close()
+
+
+def test_center_out_page_is_served_by_the_panel() -> None:
+    paradigm = get_paradigm("center_out")
+    station = Station(
+        "127.0.0.1",
+        0,
+        base_config=CenterOutConfig(),
+        paradigm=paradigm,
+        open_browser=False,
+    )
+    try:
+        with urllib.request.urlopen(station.url, timeout=5) as response:
+            body = response.read().decode("utf-8")
+        assert "BCI MI 控制台" in body
+        assert "/assets/" in body
+        with urllib.request.urlopen(
+            station.url + "api/config", timeout=5
+        ) as response:
+            payload = json.loads(response.read())
+        assert payload["paradigm"]["name"] == "center_out"
+    finally:
+        station.close()
+
+
+class RecordingMarkerSink:
+    """Marker sink that remembers what the paradigm published."""
+
+    def __init__(self) -> None:
+        self.events: list[tuple[int, dict | None]] = []
+
+    def send(self, code: int, *, t: float | None = None, detail: dict | None = None) -> None:
+        self.events.append((code, detail))
+
+    def close(self) -> None:
+        return None
+
+
+def test_cue_and_go_are_published_as_markers() -> None:
+    config = CenterOutConfig(selection="click")
+    field = Field.create(
+        1280,
+        800,
+        config.target_count,
+        ring_radius=config.ring_radius,
+        target_radius=config.target_radius,
+        start_radius=config.start_radius,
+    )
+    sink = RecordingMarkerSink()
+    reporter = Reporter(
+        config,
+        field,
+        marker_sink=sink,
+        reward_sink=NullRewardSink(),
+        own_reward_sink=False,
+    )
+    try:
+        target = Target(
+            index=1, target=field.targets[2], onset=1.0, start_px=(0.0, 0.0)
+        )
+        reporter.target_cue(1.1, block=1, target=target, cursor_px=(0.0, 0.0))
+        reporter.target_armed(1.5, block=1, target=target)
+        codes = [code for code, _ in sink.events]
+        assert codes == [markers.TARGET_ONSET, markers.TARGET_ARMED]
+        assert sink.events[1][1]["angle_deg"] == target.target.angle_deg
+    finally:
+        reporter.close()

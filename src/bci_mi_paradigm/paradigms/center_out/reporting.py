@@ -15,6 +15,7 @@ from ...recording.markers import (
     SESSION_ABORT,
     SESSION_END,
     SESSION_START,
+    TARGET_ARMED,
     TARGET_ONSET,
     TIMEOUT,
     MarkerSink,
@@ -237,12 +238,25 @@ class Reporter:
                 "target_label": target.target.label,
             },
         )
+        self.markers.send(
+            TARGET_ARMED,
+            t=now,
+            detail={
+                "block": block,
+                "target_index": target.target.index,
+                "angle_deg": round(target.target.angle_deg, 2),
+            },
+        )
 
     def click(self, click: ClickEvent, *, target: Target | None) -> bool:
         """Record one click; return True when it counts as a misclick."""
         x_norm, y_norm = self.field.px_to_norm(click.x_px, click.y_px)
+        if self.cfg.selection == "dwell" and click.correct and click.button is None:
+            name = "dwell_select"
+        else:
+            name = "click"
         self._event(
-            "click",
+            name,
             click.time,
             x=x_norm,
             y=y_norm,
@@ -254,6 +268,9 @@ class Reporter:
                 "target_index": click.target_index,
             },
         )
+        if self.cfg.selection == "dwell":
+            # Clicks are QC data in dwell mode; they are not selections.
+            return False
         if click.correct:
             return False
         self.markers.send(

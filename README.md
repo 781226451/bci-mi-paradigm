@@ -309,6 +309,7 @@ MATLAB（`lsl_loadlib`）、Unity、C#、C++ 等任何 LSL 客户端都能同样
 | 3 | `block_start` | 每个 block 开始 |
 | 4 | `block_end` | 每个 block 结束（含中止时的未完成 block） |
 | 10 | `target_onset` | 新目标实际显示（`win.flip()` 之后） |
+| 11 | `target_armed` | center-out：光标回到中心、目标激活（go 信号；web-grid 不发送） |
 | 20 | `hit` | 命中 |
 | 30 | `misclick` | 误点（目标继续） |
 | 40 | `timeout` | 当前目标超时 |
