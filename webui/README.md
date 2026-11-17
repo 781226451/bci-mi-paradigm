@@ -4,7 +4,8 @@
 
 ```text
 webui/
-└── web_grid/        # web-grid 范式的前端（Vue 3 + TypeScript + Vite + Naive UI）
+├── web_grid/        # web-grid 范式的前端（Vue 3 + TypeScript + Vite + Naive UI）
+└── center_out/      # center-out 范式的前端（独立工程，互不共享页面）
 ```
 
 构建产物写入该范式自己的 Python 包，由共享控制台在根路径 `/` 提供：
@@ -21,17 +22,18 @@ src/bci_mi_paradigm/paradigms/<paradigm>/webui/static/
 ## 开发与构建
 
 ```powershell
-cd webui/web_grid
+cd webui/web_grid        # 或 webui/center_out
 pnpm install
 pnpm dev        # http://127.0.0.1:5173/，/api 与 /events 代理到 8765
-pnpm build      # 类型检查 + 构建 → ../../src/bci_mi_paradigm/paradigms/web_grid/webui/static/
-pnpm test:e2e   # Playwright（系统 Edge），会自己启动 webgrid
+pnpm build      # 类型检查 + 构建到该范式的 webui/static/
+pnpm test:e2e   # Playwright（系统 Edge），会自己启动该范式的命令
 ```
 
 开发时先启动对应范式的控制台：
 
 ```powershell
-uv run webgrid --no-open-dashboard
+uv run webgrid --no-open-dashboard       # web-grid
+uv run centerout --no-open-dashboard     # center-out
 ```
 
 ## 新增范式的前端
