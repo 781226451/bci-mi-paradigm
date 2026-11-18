@@ -27,10 +27,10 @@ const rows = computed(() => station.trials.slice(-50).reverse());
         <td>{{ row.block }}</td>
         <td>{{ row.trial }}</td>
         <td>{{ row.cell }}</td>
-        <td>{{ fmt(row.angle_deg, 0) }}°</td>
         <td :class="row.outcome === 'hit' ? 'ok' : 'bad'">
           {{ row.outcome === "hit" ? "命中" : "超时" }}
         </td>
+        <td>{{ fmt(row.angle_deg, 0) }}°</td>
         <td>{{ fmt(row.rt, 3) }}</td>
         <td>{{ row.misclicks }}</td>
         <td>{{ fmt(row.path_efficiency) }}</td>
