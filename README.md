@@ -81,7 +81,7 @@ uv run webgrid --input lsl --lsl-velocity-stream BcimiVelocity
 ```powershell
 uv run centerout
 uv run centerout --config configs/center_out.example.toml
-uv run centerout --target-count 8 --trials 40 --selection click --dwell-time 0.3
+uv run centerout --target-count 8 --trials 40 --selection click
 uv run centerout --no-auto-recenter  # 关闭“命中后光标自动回中”（默认开启）
 ```
 

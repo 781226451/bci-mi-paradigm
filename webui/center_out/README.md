@@ -35,4 +35,5 @@ uv run centerout --no-open-dashboard --dashboard-port 8765
 - 画布读取 SSE 的 `state.field`（环几何与目标列表）、`state.target`、`state.cursor`
   和 `state.phase`（含 `wait_center` 等待回中）。
 - center-out 不计算 BPS；`useBlockMetrics()` 只负责在两次消息之间外推 block 时间。
+- 表单里的 `auto_recenter` 默认开启：命中后光标回到中心；可在表单或命令行关闭。
 - 端到端测试使用系统安装的 Edge（`channel: "msedge"`），不需要下载浏览器。

@@ -2,7 +2,7 @@ import { defineConfig, devices } from "@playwright/test";
 
 const PORT = 8792;
 
-// The suite drives a real control panel: Playwright starts `webgrid` itself
+// The suite drives a real control panel: Playwright starts `centerout` itself
 // (windowed, temp data dir, fixed port) and talks to the same HTTP API the
 // page uses.  Chromium is taken from the installed Edge to avoid downloading
 // a browser on lab machines.
