@@ -33,7 +33,8 @@ class CenterOutParadigm:
     description = (
         "Targets sit on a ring around the centre. Return the cursor to the "
         "centre circle to activate the highlighted target, then reach it and "
-        "select it (dwell or click). Throughput is reported in BPS."
+        "select it (dwell or click). Success rate, reaction time and path "
+        "efficiency are recorded."
     )
     config_class = CenterOutConfig
     field_scopes = FIELD_SCOPES

@@ -23,7 +23,6 @@ const rows = computed(() =>
         <th>状态</th>
         <th>误点</th>
         <th>平均 RT</th>
-        <th>BPS</th>
       </tr>
     </thead>
     <tbody>
@@ -34,7 +33,6 @@ const rows = computed(() =>
         <td :class="row.aborted ? 'bad' : 'ok'">{{ row.state }}</td>
         <td>{{ row.misclicks }}</td>
         <td>{{ fmt(row.mean_rt_s) }}</td>
-        <td>{{ fmt(row.bps) }}</td>
       </tr>
     </tbody>
   </n-table>

@@ -1,11 +1,8 @@
 <script setup lang="ts">
 import { computed } from "vue";
 
-import { useBlockMetrics } from "@/lib/blockMetrics";
 import { fmt } from "@/lib/format";
 import { station } from "@/stores/station";
-
-const { bps } = useBlockMetrics();
 
 const hits = computed(() => station.trials.filter((trial) => trial.outcome === "hit"));
 const timeouts = computed(() => station.trials.length - hits.value.length);
@@ -24,21 +21,12 @@ const meanRt = computed(() =>
 );
 
 const items = computed(() => {
-  const blockBps = bps.value;
   return [
     { label: "命中", value: String(hits.value.length), color: "var(--green)" },
     { label: "超时", value: String(timeouts.value), color: "var(--red)" },
     { label: "误点", value: String(misclicks.value), color: "var(--orange)" },
     { label: "命中率", value: hitRate.value, color: "var(--text)" },
     { label: "平均 RT (s)", value: meanRt.value, color: "var(--text)" },
-    {
-      label: "本 block BPS",
-      value: fmt(blockBps),
-      color: "var(--blue)",
-      title:
-        "log2(目标数) × max(命中 − 误点, 0) ÷ 本 block 目标在屏时间" +
-        "（ITI 不计；Nuyujukian 2021, Eqn. 2；无 delete 键故用 log2 N）",
-    },
     { label: "奖励次数", value: String(station.state.reward_count ?? 0), color: "var(--purple)" },
     { label: "累计奖励量", value: String(station.state.reward_total ?? 0), color: "var(--purple)" },
   ];
@@ -47,7 +35,7 @@ const items = computed(() => {
 
 <template>
   <div class="kpis">
-    <div v-for="item in items" :key="item.label" class="kpi" :data-kpi="item.label" :title="item.title">
+    <div v-for="item in items" :key="item.label" class="kpi" :data-kpi="item.label">
       <div class="value" :style="{ color: item.color }">{{ item.value }}</div>
       <div class="label">{{ item.label }}</div>
     </div>

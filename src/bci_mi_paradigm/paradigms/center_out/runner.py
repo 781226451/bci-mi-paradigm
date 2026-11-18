@@ -346,14 +346,14 @@ class CenterOutApp:
         self._block_stats.append((self.engine.stats, result["duration_s"]))
         self.monitor.set_blocks(self._block_results)
         logger.info(
-            "block {}/{} {}: attempts={} hits={} misclicks={} bps={:.3f}",
+            "block {}/{} {}: attempts={} hits={} misclicks={} mean_rt={}",
             self.block,
             self.cfg.blocks,
             "aborted" if aborted else "finished",
             result["attempts"],
             result["hits"],
             result["misclicks"],
-            result["bps"],
+            result["mean_rt_s"],
         )
         self.reporter.block_end(now, self.block, result, aborted=aborted)
 
@@ -554,11 +554,6 @@ class CenterOutApp:
             block_elapsed=(
                 round(block_elapsed, 2) if block_elapsed is not None else None
             ),
-            block_bps=(
-                round(engine.summary(now)["bps"], 3)
-                if engine.stats.attempts
-                else None
-            ),
             flash_until=(
                 time.time() + (flash_until - now) if flash_until > now else None
             ),
@@ -574,7 +569,7 @@ class CenterOutApp:
             return
         self._finalized = True
         self._close_block(now, aborted=aborted)
-        summary = merge_stats(self._block_stats, self.cfg.target_count)
+        summary = merge_stats(self._block_stats)
         summary.update(
             {
                 "blocks_planned": self.cfg.blocks,
@@ -600,14 +595,15 @@ class CenterOutApp:
         self.state = "done"
         self.reporter.session_end(now, summary, aborted=aborted)
         logger.info(
-            "session {}: blocks={}/{} attempts={} hits={} misclicks={} bps={:.3f}",
+            "session {}: blocks={}/{} attempts={} hits={} misclicks={} "
+            "mean_rt={}",
             "aborted" if aborted else "finished",
             summary["blocks_completed"],
             self.cfg.blocks,
             summary["attempts"],
             summary["hits"],
             summary["misclicks"],
-            summary["bps"],
+            summary["mean_rt_s"],
         )
         if self.rec is not None:
             logger.success("saved {}", self.rec.dir)

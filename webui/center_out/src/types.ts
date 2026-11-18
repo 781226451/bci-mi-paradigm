@@ -72,7 +72,6 @@ export interface StationState {
   cursor?: [number, number] | null;
   dwell_progress?: number | null;
   block_elapsed?: number | null;
-  block_bps?: number | null;
   fps?: number | null;
   flash_until?: number | null;
   aborted?: boolean | null;
@@ -102,7 +101,6 @@ export interface BlockResult {
   hits: number;
   misclicks: number;
   timeouts: number;
-  bps: number;
   mean_rt_s: number | null;
   duration_s: number;
   aborted: boolean;
@@ -119,7 +117,6 @@ export interface RunResult {
   cols?: number;
   hits: number | null;
   attempts: number | null;
-  bps: number | null;
   data_dir: string;
 }
 

@@ -51,7 +51,7 @@ uv run centerout --screenshot docs/center-out.png
 | `--iti` | 0.5 | trial 间空白休息（秒） |
 | `--auto-recenter` / `--no-auto-recenter` | 开 | 命中后把光标自动跳回中心（下一个试次直接激活目标）；`--no-auto-recenter` 可关闭 |
 
-> 鼠标是绝对设备：自动回中会把系统指针移到中心，但手仍停在旧目标位置；ITI 中的轻微移动就可能把光标带离中心，任务会等待光标重新进入中心区（这段时间不计入 RT，但计入 block 时长/BPS）。可把 `--iti` 设为 0，或使用 `--no-auto-recenter`。
+> 鼠标是绝对设备：自动回中会把系统指针移到中心，但手仍停在旧目标位置；ITI 中的轻微移动就可能把光标带离中心，任务会等待光标重新进入中心区（这段时间不计入 RT，但计入 block 时长）。可把 `--iti` 设为 0，或使用 `--no-auto-recenter`。
 
 ## 数据
 
@@ -68,17 +68,14 @@ button, path_px, straight_px, path_efficiency, dwell
 - `target_index` 是环上的目标序号（0 起）；`target_label` 是显示名（`T1` 起）。
 - `events.csv` 记录 `target_onset`、`target_armed`、`click`、`recenter`、`hit/timeout`、`iti_start` 等；LSL 事件标记：`TARGET_ONSET`（cue）、`TARGET_ARMED`（回到中心、目标激活）、`HIT`、`MISCLICK`、`TIMEOUT`、`SESSION_*`、`BLOCK_*`。
 
-## 计分
+## 指标（不计算 BPS）
 
-与 web-grid 相同的信息传输率定义，把“网格格子数”换成“目标数”：
+center-out 是到达任务，不计算信息传输率（BPS）或每目标比特数；`summary.json` 报告：
 
-```text
-bits/target = log2(target_count)
-NTPM        = (hits − misclicks) / minutes
-BPS         = log2(target_count) × max(hits − misclicks, 0) / active_seconds
-```
-
-`active_seconds` 只累计目标在屏、引擎运行的时长（不含 ITI、休息、指导语）。
+- `attempts` / `hits` / `misclicks` / `timeouts` / `net_targets`
+- `hit_rate`（命中率）、`mean_rt_s` / `median_rt_s`（目标激活到命中的反应时）
+- `mean_path_efficiency`（路径效率）
+- `duration_s`（目标在屏、引擎运行的时长）与 `ntpm`（净命中/分钟，仅作简单计数率）
 
 ## Web 控制台
 

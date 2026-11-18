@@ -5,7 +5,7 @@ center-out 范式自己的控制台前端，独立于 `webui/web_grid/`。构建
 提供（控制台只会服务当前 `--paradigm` 的 `webui` 包）。
 
 页面包含：参数表单（由 `/api/config` 的 schema 驱动）、中心—外周视野画布、进度、
-KPI（命中/超时/误点/命中率/RT/BPS/奖励）、反应时图、Block 结果、最近 trial、
+KPI（命中/超时/误点/命中率/RT/奖励）、反应时图、Block 结果、最近 trial、
 历史运行、LSL 状态流、奖励设备和日志。
 
 ## 命令
@@ -34,6 +34,5 @@ uv run centerout --no-open-dashboard --dashboard-port 8765
   `/api/start`、`/api/stop`、`/api/lsl`、`/api/reward/*`。
 - 画布读取 SSE 的 `state.field`（环几何与目标列表）、`state.target`、`state.cursor`
   和 `state.phase`（含 `wait_center` 等待回中）。
-- BPS 由服务端按 `log2(target_count)` 计算，`useBlockMetrics()` 只负责读 `block_bps`
-  与在两次消息之间外推时间。
+- center-out 不计算 BPS；`useBlockMetrics()` 只负责在两次消息之间外推 block 时间。
 - 端到端测试使用系统安装的 Edge（`channel: "msedge"`），不需要下载浏览器。

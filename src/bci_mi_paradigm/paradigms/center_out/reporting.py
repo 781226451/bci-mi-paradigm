@@ -172,7 +172,7 @@ class Reporter:
                 "attempts": result["attempts"],
                 "hits": result["hits"],
                 "misclicks": result["misclicks"],
-                "bps": round(result["bps"], 4),
+                "mean_rt_s": result["mean_rt_s"],
             },
         )
 
@@ -397,7 +397,7 @@ class Reporter:
                 "attempts": summary["attempts"],
                 "hits": summary["hits"],
                 "misclicks": summary["misclicks"],
-                "bps": round(summary["bps"], 4),
+                "mean_rt_s": summary["mean_rt_s"],
             },
         )
         self.markers.send(
@@ -416,7 +416,9 @@ class Reporter:
                     "hits",
                     "misclicks",
                     "timeouts",
-                    "bps",
+                    "hit_rate",
+                    "mean_rt_s",
+                    "mean_path_efficiency",
                     "duration_s",
                 )
             },

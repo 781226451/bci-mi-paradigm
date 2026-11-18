@@ -189,7 +189,7 @@ class Stimuli:
         self.intro_title.text = strings["title"]
         self.intro_subtitle.text = strings["subtitle"]
         self.intro_instructions.text = instruction
-        self.intro_formula.text = strings["instr_formula"]
+        self.intro_formula.text = strings["instr_metrics"]
         mode = config.input
         if mode == "mouse":
             self.intro_mode.text = strings["mode_mouse"]

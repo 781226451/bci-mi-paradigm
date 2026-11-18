@@ -15,8 +15,5 @@ export function useBlockMetrics() {
     return base + (running ? (performance.now() - station.receivedAt) / 1000 : 0);
   });
 
-  /** Server-computed BPS on active target time (ITI excluded). */
-  const bps = computed(() => station.state.block_bps ?? null);
-
-  return { elapsed, bps };
+  return { elapsed };
 }

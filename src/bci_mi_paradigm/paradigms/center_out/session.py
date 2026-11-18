@@ -359,7 +359,7 @@ class SessionEngine:
         return max(0.0, end - self.session_start)
 
     def summary(self, now: float) -> dict:
-        data = self.stats.summary(self._active_s, self.config.target_count)
+        data = self.stats.summary(self._active_s)
         data["session_start"] = self.session_start
         data["session_end"] = self.session_end if self.session_end is not None else now
         data["wall_duration_s"] = self.elapsed(now)

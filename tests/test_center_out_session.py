@@ -145,7 +145,7 @@ def test_iti_then_next_target_is_different() -> None:
     assert nxt.target.index != first_index
 
 
-def test_summary_reports_bps_from_the_ring_size() -> None:
+def test_summary_reports_behaviour_without_bps() -> None:
     engine = armed_engine()
     assert engine.target is not None
     tx, ty = engine.target.target.centre_px
@@ -153,9 +153,13 @@ def test_summary_reports_bps_from_the_ring_size() -> None:
     engine.update(0.35, tx, ty)
     summary = engine.summary(0.5)
     assert summary["attempts"] == 1
-    # log2(4 targets) = 2 bits; one hit over a short active window.
-    assert summary["bps"] == pytest.approx(2.0 / engine._active_s)  # noqa: SLF001
+    assert summary["hits"] == 1
+    assert summary["hit_rate"] == 1.0
+    assert summary["mean_rt_s"] is not None
     assert summary["ntpm"] > 0
+    # The center-out task reports no information transfer.
+    assert "bps" not in summary
+    assert "bits_per_target" not in summary
 
 
 def test_abort_marks_the_block_aborted() -> None:
