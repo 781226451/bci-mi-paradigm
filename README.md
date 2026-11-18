@@ -666,6 +666,7 @@ src/bci_mi_paradigm/
 │       ├── config.py    # CenterOutConfig：目标数、环半径、停留/点击
 │       ├── geometry.py  # 目标环、起始区、命中检测与目标洗牌袋
 │       ├── session.py   # 试次状态机：回中 → 目标激活 → 到达
+│       ├── scoring.py   # 命中率/RT/路径效率（不计算 BPS）
 │       ├── reporting.py # trials.csv 行、事件标记、面板状态
 │       ├── runner.py    # 会话编排
 │       └── webui/       # 本范式自己的控制台前端
