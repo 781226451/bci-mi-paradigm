@@ -191,7 +191,15 @@ export async function startRun(): Promise<void> {
       throw new Error(data.error ?? response.statusText);
     }
     accepted = true;
-    form.message = STARTING_MESSAGE;
+    // The session may have started (and the SSE status may already be
+    // non-idle) before this HTTP response arrives. Do not leave a stale
+    // "starting" banner in that case.
+    if (station.status !== "idle" || station.state.error) {
+      form.starting = false;
+      form.message = "";
+    } else {
+      form.message = STARTING_MESSAGE;
+    }
   } catch (err) {
     form.error = `无法启动：${err instanceof Error ? err.message : String(err)}`;
   } finally {

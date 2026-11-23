@@ -25,6 +25,8 @@ test("a short demo run completes and fills the tables", async ({ page }) => {
     timeout: 60_000,
   });
   await expect(page.locator("table tbody tr").first()).toBeVisible();
+  // The neutral start banner must disappear once the session is running.
+  await expect(page.locator(".n-alert.msg")).toHaveCount(0);
 
   // The run goes back to idle on its own (auto-exit) and unlocks the form.
   await expect(page.getByRole("button", { name: "启动实验" })).toBeEnabled({ timeout: 60_000 });
