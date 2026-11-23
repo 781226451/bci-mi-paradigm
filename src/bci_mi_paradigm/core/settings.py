@@ -24,9 +24,12 @@ SCOPE_DEVICE = "device"
 # Visual themes implemented by the presentation layer.
 THEMES = ("dark", "classic")
 
-# Reward delivery modes and physical units supported by the backend factory.
+# Reward delivery modes, physical units and the range understood by the
+# current backend family.  New units/backends should extend this contract.
 REWARD_MODES = ("serial", "test", "off")
 REWARD_UNITS = ("pulse_ms",)
+MIN_REWARD_MAGNITUDE = 1.0
+MAX_REWARD_MAGNITUDE = 5000.0
 
 # Process/network settings: changing these requires restarting the panel.
 BOOTSTRAP_FIELDS = frozenset(

@@ -85,7 +85,7 @@ _FORM: tuple[dict[str, Any], ...] = (
      "hint": "per_hit = 每次命中；ratio = 每 N 次命中；none = 不发"},
     {"name": "reward_ratio", "label": "每 N 次命中 (ratio)", "type": "int",
      "min": 1, "max": 100, "group": "奖励策略"},
-    {"name": "reward_magnitude", "label": "奖励强度", "type": "float", "min": 0.1,
+    {"name": "reward_magnitude", "label": "奖励强度", "type": "float", "min": 1,
      "max": 5000, "step": 1, "group": "奖励策略",
      "hint": "物理量；单位由奖励设备决定"},
     {"name": "reward_unit", "label": "强度单位", "type": "choice",

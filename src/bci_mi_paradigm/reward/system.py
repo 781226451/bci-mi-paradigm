@@ -91,6 +91,11 @@ class RewardSystem:
         self.total = 0.0
         self.errors = 0
         self._closed = False
+        if str(config.reward_unit) != backend.unit:
+            raise ValueError(
+                f"reward_unit {config.reward_unit!r} is not supported by "
+                f"backend {backend.name!r} (unit {backend.unit!r})"
+            )
         # Fail before the session starts if the configured default is invalid.
         backend.validate(float(config.reward_magnitude))
 

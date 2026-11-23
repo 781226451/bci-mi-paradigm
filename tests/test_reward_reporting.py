@@ -21,6 +21,7 @@ from bci_mi_paradigm.reward.sink import (
     OffRewardBackend,
     RewardCommand,
 )
+from bci_mi_paradigm.reward.system import RewardSystem
 
 
 def make_reporter(tmp_path: Path, **config: object) -> Reporter:
@@ -196,6 +197,17 @@ def test_shared_backend_is_not_closed_by_the_session(tmp_path: Path) -> None:
     assert device.closed is False
 
 
+def test_reward_system_rejects_a_unit_the_backend_does_not_support() -> None:
+    class VolumeBackend(DryRunRewardBackend):
+        unit = "volume_ul"
+
+    with pytest.raises(ValueError, match="reward_unit"):
+        RewardSystem(
+            WebGridConfig(reward="test", reward_unit="pulse_ms"),
+            backend=VolumeBackend(None),
+        )
+
+
 # ---------------------------------------------------------------- wiring
 def test_reward_config_validation() -> None:
     WebGridConfig(reward="test").validate()
@@ -205,6 +217,10 @@ def test_reward_config_validation() -> None:
         WebGridConfig(reward="test", reward_amount=999).validate()
     with pytest.raises(ValueError, match="reward_magnitude"):
         WebGridConfig(reward="test", reward_magnitude=0).validate()
+    with pytest.raises(ValueError, match="reward_magnitude"):
+        WebGridConfig(reward="test", reward_magnitude=0.5).validate()
+    with pytest.raises(ValueError, match="reward_magnitude"):
+        WebGridConfig(reward="test", reward_magnitude=5001).validate()
     with pytest.raises(ValueError, match="reward_unit"):
         WebGridConfig(reward="test", reward_unit="volts").validate()
     with pytest.raises(ValueError, match="reward_port"):

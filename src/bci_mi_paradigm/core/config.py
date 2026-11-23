@@ -26,6 +26,8 @@ from .settings import (
     CONFIG_FILE_FIELDS,
     DEVICE_FIELDS,
     EXPERIMENT_FIELDS,
+    MAX_REWARD_MAGNITUDE,
+    MIN_REWARD_MAGNITUDE,
     REWARD_MODES,
     REWARD_UNITS,
     THEMES,
@@ -208,8 +210,11 @@ class BaseConfig:
             raise ValueError("reward_policy must be one of ('per_hit', 'ratio', 'none')")
         if not 1 <= self.reward_ratio <= 100:
             raise ValueError("reward_ratio must be between 1 and 100")
-        if not 0 < self.reward_magnitude <= 5000:
-            raise ValueError("reward_magnitude must be > 0 and <= 5000")
+        if not MIN_REWARD_MAGNITUDE <= self.reward_magnitude <= MAX_REWARD_MAGNITUDE:
+            raise ValueError(
+                "reward_magnitude must be between "
+                f"{MIN_REWARD_MAGNITUDE:g} and {MAX_REWARD_MAGNITUDE:g}"
+            )
         if self.reward_unit not in REWARD_UNITS:
             raise ValueError(f"reward_unit must be one of {REWARD_UNITS}")
         if self.reward == "serial" and not self.reward_port.strip():

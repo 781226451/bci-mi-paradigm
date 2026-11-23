@@ -25,15 +25,19 @@ from typing import Any, Protocol
 
 from loguru import logger
 
-from ..core.settings import REWARD_MODES
+from ..core.settings import (
+    MAX_REWARD_MAGNITUDE,
+    MIN_REWARD_MAGNITUDE,
+    REWARD_MODES,
+)
 
 # Wire protocol of the reward device.  Built in and fixed: the Arduino sketch
 # parses one ASCII line "R <amount> <duration_ms>" per reward.
 WIRE_COMMAND = "R {amount} {duration_ms}\n"
 DEFAULT_BAUD = 9600
 UNIT = "pulse_ms"
-MIN_MAGNITUDE = 1.0
-MAX_MAGNITUDE = 5000.0
+MIN_MAGNITUDE = MIN_REWARD_MAGNITUDE
+MAX_MAGNITUDE = MAX_REWARD_MAGNITUDE
 
 
 def format_command(amount: int, duration_ms: int) -> str:
