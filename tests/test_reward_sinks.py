@@ -10,6 +10,7 @@ import pytest
 
 from bci_mi_paradigm.paradigms.web_grid.config import WebGridConfig
 from bci_mi_paradigm.reward.sink import (
+    DeliveryStatus,
     DryRunRewardBackend,
     OffRewardBackend,
     RewardCommand,
@@ -48,6 +49,7 @@ def test_dry_run_backend_records_exact_bytes(tmp_path: Path) -> None:
         "R 3 50\nR 3 20\n"
     )
     assert backend.sent == 2
+    assert backend.dispatched == 2
 
 
 def test_backend_validates_unit_range_and_amount() -> None:
@@ -64,15 +66,37 @@ def test_serial_backend_writes_ascii_command(
     fake_serial: "FakeSerial",
 ) -> None:
     backend = SerialRewardBackend("COM_TEST", 9600, amount=2)
-    command = backend.encode(30)
-    backend.deliver(command)
+    command = backend.encode(30, reward_id=7)
+    assert backend.deliver(command) is DeliveryStatus.QUEUED
     fake_serial.release.set()
     deadline = time.time() + 5
     while not fake_serial.written and time.time() < deadline:
         time.sleep(0.01)
+    reports = backend.poll()
     backend.close()
     assert fake_serial.written == [b"R 2 30\n"]
     assert fake_serial.closed is True
+    assert [(r.status, r.reward_id) for r in reports] == [
+        (DeliveryStatus.DISPATCHED, 7)
+    ]
+    assert backend.dispatched == 1
+
+
+def test_serial_write_failure_is_reported(fake_serial: "FakeSerial") -> None:
+    fake_serial.fail = OSError("wire disconnected")
+    backend = SerialRewardBackend("COM_TEST", 9600, amount=1)
+    assert backend.deliver(backend.encode(30, reward_id=9)) is DeliveryStatus.QUEUED
+    fake_serial.release.set()
+    deadline = time.time() + 5
+    while backend.errors == 0 and time.time() < deadline:
+        time.sleep(0.01)
+    reports = backend.poll()
+    backend.close()
+    assert backend.errors == 1
+    assert len(reports) == 1
+    assert reports[0].status is DeliveryStatus.ERROR
+    assert reports[0].reward_id == 9
+    assert "wire disconnected" in (reports[0].error or "")
 
 
 class FakeSerial:
@@ -82,9 +106,12 @@ class FakeSerial:
         self.written: list[bytes] = []
         self.closed = False
         self.release = threading.Event()
+        self.fail: Exception | None = None
 
     def write(self, data: bytes) -> int:
         self.release.wait(2)
+        if self.fail is not None:
+            raise self.fail
         self.written.append(data)
         return len(data)
 

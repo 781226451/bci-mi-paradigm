@@ -37,8 +37,10 @@ const statusText = computed(() => {
   }
   return (
     `已连接 ${current.port} @ ${current.baud} baud` +
-    ` · 已发送 ${current.sent} 次` +
-    (current.errors ? ` · 失败 ${current.errors} 次` : "")
+    ` · 已入队 ${current.queued} 次` +
+    ` · 已下发 ${current.dispatched} 次` +
+    (current.errors ? ` · 失败 ${current.errors} 次` : "") +
+    (current.dropped ? ` · 丢弃 ${current.dropped} 次` : "")
   );
 });
 

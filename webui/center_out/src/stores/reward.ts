@@ -6,8 +6,10 @@ export interface DeviceStatus {
   connected: boolean;
   port: string;
   baud: number;
-  sent: number;
+  queued: number;
+  dispatched: number;
   errors: number;
+  dropped: number;
   error: string | null;
   ports: { device: string; description: string }[];
 }
@@ -18,8 +20,10 @@ export function device(): DeviceStatus {
       connected: false,
       port: "",
       baud: 9600,
-      sent: 0,
+      queued: 0,
+      dispatched: 0,
       errors: 0,
+      dropped: 0,
       error: null,
       ports: [],
     }
@@ -63,11 +67,22 @@ export async function testReward(payload: Record<string, unknown>): Promise<stri
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
     });
-    const data = (await response.json()) as { error?: string; command?: string; backend?: string };
+    const data = (await response.json()) as {
+      error?: string;
+      command?: string;
+      backend?: string;
+      status?: string;
+    };
     if (!response.ok) {
       throw new Error(data.error ?? response.statusText);
     }
-    return `已发送：${data.command ?? ""}（${data.backend ?? ""}）`;
+    const label =
+      data.status === "dispatched"
+        ? "已下发"
+        : data.status === "queued"
+          ? "已入队"
+          : (data.status ?? "");
+    return `${label}：${data.command ?? ""}（${data.backend ?? ""}）`;
   } catch (err) {
     return `失败：${err instanceof Error ? err.message : String(err)}`;
   }

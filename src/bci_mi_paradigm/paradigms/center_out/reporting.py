@@ -22,8 +22,8 @@ from ...recording.markers import (
     NullMarkerSink,
 )
 from ...recording.recorder import SessionRecorder
-from ...reward.sink import RewardBackend, build_reward_backend
-from ...reward.system import RewardRecord, RewardSystem
+from ...reward.sink import DeliveryReport, RewardBackend, build_reward_backend
+from ...reward.system import RewardRecord, RewardState, RewardSystem
 from .config import CenterOutConfig
 from .geometry import Field
 from .session import ClickEvent, Target, TrialResult
@@ -106,6 +106,7 @@ class Reporter:
             config,
             backend=backend,
             journal=self._reward_record,
+            delivery_journal=self._reward_delivery,
             on_state=self._reward_state,
             owns_backend=self._owns_reward_backend,
         )
@@ -114,8 +115,10 @@ class Reporter:
             reward_policy=config.reward_policy,
             reward_count=0,
             reward_total=0,
+            reward_dispatched=0,
             reward_unit=backend.unit,
             reward_errors=0,
+            reward_dropped=0,
         )
 
     # ------------------------------------------------------------------
@@ -357,8 +360,11 @@ class Reporter:
     def reward_trial(
         self, now: float, trial: TrialResult, *, block: int
     ) -> RewardRecord | None:
-        """Ask the reward policy about one finished trial."""
-        return self.reward_system.on_trial(now, trial, block=block)
+        """Poll pending deliveries, then ask the policy about one trial."""
+        self.reward_system.poll()
+        record = self.reward_system.on_trial(now, trial, block=block)
+        self.reward_system.poll()
+        return record
 
     def _reward_record(
         self,
@@ -380,6 +386,7 @@ class Reporter:
                 error=record.error,
                 reason=record.reason,
                 trial_index=trial_index,
+                reward_id=record.reward_id,
             )
         self._event(
             "reward",
@@ -388,19 +395,30 @@ class Reporter:
             detail=record.as_detail(),
         )
 
-    def _reward_state(
-        self, count: int, total: float, errors: int, unit: str
-    ) -> None:
+    def _reward_delivery(self, report: DeliveryReport) -> None:
+        if self.rec is not None:
+            self.rec.reward_delivery(
+                report.at,
+                reward_id=report.reward_id,
+                status=report.status.value,
+                error=report.error,
+            )
+
+    def _reward_state(self, state: RewardState) -> None:
         self.monitor.update(
             reward_mode=self.reward_system.backend.name,
-            reward_count=count,
-            reward_total=total,
-            reward_errors=errors,
-            reward_unit=unit,
+            reward_count=state.accepted,
+            reward_total=state.total,
+            reward_dispatched=state.dispatched,
+            reward_errors=state.errors,
+            reward_dropped=state.dropped,
+            reward_unit=state.unit,
         )
 
     # ------------------------------------------------------------------
     def session_end(self, now: float, summary: dict[str, Any], *, aborted: bool) -> None:
+        self.reward_system.close()
+        summary["reward"] = self.reward_system.state().as_dict()
         if self.rec is not None:
             self.rec.write_summary(summary)
         self._event(

@@ -369,6 +369,8 @@ uv run webgrid --reward test --reward-policy ratio --reward-ratio 3 `
 
 默认串口参数：`COM3`、9600 波特；串口打不开时会**自动降级为 `test` 并报 ERROR**，实验照常跑完。
 
+串口发送是异步的：主线程只把命令放进有界队列（`queued`），专用 background writer 线程负责写串口（`dispatched`），写失败记为 `error`，队列满/关闭丢弃记为 `dropped`。`RewardSystem.poll()` 在每个 trial 和会话结束时收集这些结果，写入 `reward_delivery.csv` 和 `summary.json`；`reward_count/reward_total` 统计已接受/入队的奖励，`reward_dispatched` 单独统计已下发次数。没有设备 ACK，因此 `dispatched` 只是主机侧已写出。
+
 ```powershell
 # 接到真实 Arduino
 uv run webgrid --reward serial --reward-port COM3 --reward-baud 9600 `
@@ -426,7 +428,7 @@ uv run webgrid `
 | 交付后端 | 状态行 | 连接按钮 |
 | --- | --- | --- |
 | `serial` 未连接 | `未连接` | 可用 |
-| `serial` 已连接 | `已连接 COM3 @ 9600 baud · 已发送 N 次` | 可用（“重新连接…”） |
+| `serial` 已连接 | `已连接 COM3 @ 9600 baud · 已入队 N 次 · 已下发 M 次` | 可用（“重新连接…”） |
 | `test` | `test 模式：只写入 reward_out.txt，不使用串口` | 禁用 |
 | `off` | `奖励已关闭，不发送` | 禁用（“测试一次”也禁用） |
 
@@ -448,7 +450,7 @@ uv run webgrid `
 - 每 N 次命中（ratio）
 - 奖励强度 `reward_magnitude` + 单位 `reward_unit`（首期 `pulse_ms`）
 
-“测试一次”不启动实验，用当前强度和设备发一次脉冲，成功后显示实际指令，例如 `已发送：R 1 50（serial）`；未连接且后端为 `serial` 会明确报错，便于排查接线。
+“测试一次”不启动实验，用当前强度和设备发一次脉冲，成功后显示实际指令和状态，例如 `已下发：R 1 50（serial）`；serial 的 `queued` 表示已入队、尚未写出，未连接且后端为 `serial` 会明确报错，便于排查接线。
 
 服务端接口（也可给其他程序调用）：
 
@@ -457,7 +459,7 @@ uv run webgrid `
 | POST | `/api/reward/connect` | `{"port":"COM3","baud":9600}` 打开设备（失败返回 400 + 原因） |
 | POST | `/api/reward/disconnect` | 关闭设备 |
 | POST | `/api/reward/test` | `{"reward":"test","reward_magnitude":50,"reward_unit":"pulse_ms"}` 发一次脉冲 |
-| GET | `/api/state` | 含 `reward_device`：连接状态、端口、波特率、已发送/失败次数、检测到的串口 |
+| GET | `/api/state` | 含 `reward_device`：连接状态、端口、波特率、入队/下发/失败/丢弃次数、检测到的串口 |
 
 设备配置（`--device-config` 文件里的 `reward_port` / `reward_baud` / `reward_amount`）只是**默认值**：弹窗里改端口/波特率，不改则沿用配置。串口指令模板是**内置固定**的，不提供配置项。
 
@@ -487,8 +489,9 @@ void loop() {
 
 - 奖励在 trial 命中时由**发放策略**决定是否触发，再由**交付后端**编码送出；关闭奖励用 `reward_policy = "none"` 或 `reward = "off"`，不再用 `reward_amount = 0`。
 - 串口写入在**独立线程**里完成，渲染循环不会因为 UART 阻塞而掉帧。
-- 每次奖励尝试都会写 `rewards.csv` 和 `events.csv`（事件名 `reward`），包含 `magnitude/unit/status/error`；`test` 模式还多一份 `reward_out.txt` 保存原始字节。
-- 网页控制台分“奖励设备”（交付后端 + 连接弹窗里的串口/波特率）与“奖励策略”（策略、N、强度、单位）两组，实时面板显示**奖励次数 / 累计奖励（带单位）/ 奖励错误 / 当前通道与策略**。
+- 每次奖励尝试都会写 `rewards.csv` 和 `events.csv`（事件名 `reward`），包含 `reward_id/magnitude/unit/status/error`；异步的 `dispatched/error/dropped` 结果写入 `reward_delivery.csv`，用 `reward_id` 关联；`test` 模式还多一份 `reward_out.txt` 保存原始字节。
+- 串口没有设备 ACK：`dispatched` 只表示“已写入串口”，不保证 Arduino 执行；不要把它当成“奖励已送达”。
+- 网页控制台分“奖励设备”（交付后端 + 连接弹窗里的串口/波特率）与“奖励策略”（策略、N、强度、单位）两组，实时面板显示**奖励次数 / 已下发 / 累计奖励（带单位）/ 奖励错误 / 奖励丢弃 / 当前通道与策略**。
 - 新增发放策略只需实现 `on_trial()` 并返回 `RewardDecision`；新增交付后端只需实现 `RewardBackend` 的 `validate/encode/deliver/close` 并注册工厂。
 
 ## 数据文件
@@ -500,7 +503,8 @@ data/
         ├── config.json      # 全部参数、参数来源与文件、Python/PsychoPy 版本、平台
         ├── events.csv       # 事件日志：session/target/click/hit/reward/timeout...
         ├── trials.csv       # 每个目标一行（命中或超时）
-        ├── rewards.csv      # 每次奖励尝试一行（magnitude/unit/command/status/error...）
+        ├── rewards.csv      # 每次奖励尝试一行（初始 queued/dispatched/error）
+        ├── reward_delivery.csv # 异步结果：dispatched/error/dropped（按 reward_id 关联）
         ├── reward_out.txt   # 仅 reward=test：原始的串口字节
         ├── summary.json     # 汇总指标 + 配置快照 + 版本
         ├── code_version.json # 分支、完整 commit、dirty 状态、变更列表

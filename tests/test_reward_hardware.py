@@ -159,6 +159,7 @@ def test_reward_self_test_in_dry_run_mode(station: Station) -> None:
     assert payload["command"] == "R 1 40"
     assert payload["magnitude"] == 40.0
     assert payload["unit"] == "pulse_ms"
+    assert payload["status"] == "dispatched"
 
 
 class FakePort:
@@ -233,6 +234,7 @@ def test_reward_connect_disconnect_and_self_test(
     assert status == 200
     assert payload["port"] == "COM_TEST"
     assert payload["command"] == "R 1 40"
+    assert payload["status"] == "queued"
     assert port.wait_for(b"R 1 40\n") == [b"R 1 40\n"]
 
     status, payload = _post(station, "/api/reward/disconnect", {})

@@ -68,8 +68,10 @@ export interface StationState {
   reward_policy?: string | null;
   reward_count?: number | null;
   reward_total?: number | null;
+  reward_dispatched?: number | null;
   reward_unit?: string | null;
   reward_errors?: number | null;
+  reward_dropped?: number | null;
   error?: string | null;
   [key: string]: unknown;
 }
@@ -125,8 +127,10 @@ export interface RewardDeviceStatus {
   connected: boolean;
   port: string;
   baud: number;
-  sent: number;
+  queued: number;
+  dispatched: number;
   errors: number;
+  dropped: number;
   error: string | null;
   ports: { device: string; description: string }[];
 }

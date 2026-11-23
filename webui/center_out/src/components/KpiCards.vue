@@ -29,8 +29,10 @@ const items = computed(() => {
     { label: "命中率", value: hitRate.value, color: "var(--text)" },
     { label: "平均 RT (s)", value: meanRt.value, color: "var(--text)" },
     { label: "奖励次数", value: String(station.state.reward_count ?? 0), color: "var(--purple)" },
+    { label: "已下发", value: String(station.state.reward_dispatched ?? 0), color: "var(--purple)" },
     { label: `累计奖励${unit}`, value: String(station.state.reward_total ?? 0), color: "var(--purple)" },
     { label: "奖励错误", value: String(station.state.reward_errors ?? 0), color: "var(--red)" },
+    { label: "奖励丢弃", value: String(station.state.reward_dropped ?? 0), color: "var(--orange)" },
   ];
 });
 </script>

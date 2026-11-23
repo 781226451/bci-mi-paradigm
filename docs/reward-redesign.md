@@ -162,11 +162,25 @@ class RewardPolicy(Protocol):
 保留文件与工厂，扩展为“编码 + 发送”：
 
 ```python
+class DeliveryStatus(str, Enum):
+    QUEUED = "queued"        # accepted by the backend queue
+    DISPATCHED = "dispatched"  # written to the transport (no ACK)
+    ERROR = "error"
+    DROPPED = "dropped"
+
 @dataclass(frozen=True)
 class RewardCommand:
     text: str
     amount: int | None
     duration_ms: int | None
+    reward_id: int = 0
+
+@dataclass(frozen=True)
+class DeliveryReport:
+    status: DeliveryStatus
+    error: str | None = None
+    at: float = 0.0
+    reward_id: int = 0
 
 class RewardBackend(Protocol):
     name: str
@@ -177,23 +191,36 @@ class RewardBackend(Protocol):
     records: bool     # off = False；test/serial = True
 
     def validate(self, magnitude: float) -> None: ...
-    def encode(self, magnitude: float) -> RewardCommand: ...
-    def deliver(self, command: RewardCommand) -> None: ...
+    def encode(self, magnitude: float, *, reward_id: int = 0) -> RewardCommand: ...
+    def deliver(self, command: RewardCommand) -> DeliveryStatus: ...
+    def poll(self) -> list[DeliveryReport]: ...
     def close(self) -> None: ...
 ```
 
-- `SerialRewardBackend`：`unit="pulse_ms"`；`encode` 把 `magnitude` 四舍五入为 `duration_ms`，用设备配置的 `reward_amount` 生成 `R {amount} {duration}\n`。
-- `DryRunRewardBackend`（`test`）：同样编码，写 `reward_out.txt`，不碰串口。
+- `SerialRewardBackend`：`deliver` 只把 `RewardCommand` 放进有界队列并返回 `QUEUED`；writer 线程写串口成功后报告 `DISPATCHED`，失败报告 `ERROR`；队列满返回 `DROPPED`；`close` 先排空队列，未写出的命令报告 `DROPPED`。
+- `DryRunRewardBackend`（`test`）：同步写 `reward_out.txt`，返回 `DISPATCHED`。
 - `OffRewardBackend`（`off`）：`active=False`、`records=False`；不发送、不记录。
 - 工厂 `build_reward_backend(config, output_dir)`；不保留旧名 `build_reward_sink`。
 - `RewardSystem` 构造时调用 `backend.validate(config.reward_magnitude)`，单位/范围错误在会话开始前抛出。
 - `deliver` 只处理“已经验证过的命令”；即时异常（test 写文件失败等）由 `RewardSystem` 捕获，记为 `status="error"` 并继续 session，不让一次奖励失败终止实验。
+- 串口是异步的：`status="queued"` 只表示已入队；`dispatched` 只表示已写入串口，仍不代表 Arduino 执行。当前没有 ACK。
 
 ### 6.3 会话外观（新增 `reward/system.py`）
 
 优化点：**不再让 reporter 先调 policy 再调一个独立的 runtime**，而是把 policy、backend、记录回调和计数器收进一个会话级对象。范式/报告器只调 `on_trial`。
 
 ```python
+@dataclass(frozen=True)
+class RewardState:
+    accepted: int
+    total: float
+    dispatched: int
+    dispatched_total: float
+    errors: int
+    dropped: int
+    pending: int
+    unit: str
+
 @dataclass(frozen=True)
 class RewardRecord:
     magnitude: float
@@ -203,7 +230,8 @@ class RewardRecord:
     backend: str
     command: str
     reason: str
-    status: str = "ok"          # ok | error
+    reward_id: int = 0
+    status: str = "queued"  # queued | dispatched | error | dropped
     error: str | None = None
 
 class RewardJournal(Protocol):
@@ -219,17 +247,20 @@ class RewardSystem:
         backend: RewardBackend,
         policy: RewardPolicy | None = None,
         journal: RewardJournal | None = None,
-        on_state: Callable[[int, float, int, str], None] | None = None,
+        delivery_journal: Callable[[DeliveryReport], None] | None = None,
+        on_state: Callable[[RewardState], None] | None = None,
         owns_backend: bool = True,
     ) -> None: ...
 
     def on_trial(
-        self, now: float, trial, *, block: int, trial_index: int | None = None
+        self, now: float, trial: Any, *, block: int, trial_index: int | None = None
     ) -> RewardRecord | None: ...
 
     def deliver(
         self, now: float, decision: RewardDecision, *, trial_index: int | None = None
     ) -> RewardRecord | None: ...
+
+    def poll(self) -> list[DeliveryReport]: ...
 
     def close(self) -> None: ...
 ```
@@ -237,12 +268,13 @@ class RewardSystem:
 职责：
 
 - `on_trial`：调用 policy；无 decision 直接返回 `None`；否则转 `deliver`。
-- `deliver`：取 `decision.magnitude` 或 `config.reward_magnitude`；`backend.encode` → `deliver`；生成 `RewardRecord`；调用 `journal(record, now=..., trial_index=...)`；更新 `count/total/errors/unit`；`on_state(count,total,errors,unit)` 通知面板。
+- `deliver`：分配 `reward_id`；取 `decision.magnitude` 或 `config.reward_magnitude`；`backend.encode(..., reward_id=...)` → `deliver`；生成 `RewardRecord`；调用 `journal`；更新 `accepted/total/dispatched/errors/dropped`；`on_state(RewardState)` 通知面板。
+- `poll`：排空 backend 的 `DeliveryReport`，更新 `dispatched/errors/dropped`，调用 `delivery_journal(report)`；reporter 在每个 trial 和 `close` 时调用。
 - `off`：返回 `None`，不写记录。
 - 后端 `deliver` 抛异常时：记录 `status="error"`、`error` 文本，`errors += 1`，不抛给 trial 循环。
-- `journal`：由 reporter 提供，内部转发到 `SessionRecorder.reward` 和 `events.csv`；`reward/` 包不 import 记录层。
+- `journal`：由 reporter 提供，内部转发到 `SessionRecorder.reward` 和 `events.csv`；`delivery_journal` 转发到 `reward_delivery.csv`。
 - `on_state`：由 reporter 提供，用于更新 monitor；`reward/` 包不依赖面板。
-- `close`：幂等；只有 `owns_backend=True` 才关闭后端（面板共享串口时传 False）。
+- `close`：幂等；只有 `owns_backend=True` 才关闭后端（面板共享串口时传 False）；关闭后仍会 `poll()` 一次，收集已排空的报告。
 - 构造时校验 magnitude/unit/range；会话开始前失败，避免跑到一半才发现。
 
 `web_grid/reporting.py` 与 `center_out/reporting.py`：
@@ -259,30 +291,36 @@ class RewardSystem:
 新表头（不保留旧的 amount/duration/sink 列）：
 
 ```
-subject, session_id, block, trial_index, utc, monotonic_s,
+subject, session_id, block, trial_index, reward_id, utc, monotonic_s,
 magnitude, unit, amount, duration_ms, backend, command, reason, status, error
 ```
 
+- `reward_id`：会话内递增，关联 `reward_delivery.csv`；
 - `magnitude/unit`：实验请求的物理量；
 - `amount/duration_ms`：后端实际编码出的值（test/off 可为空）；
 - `backend`：后端名称；
 - `command`：编码后的 ASCII 指令（去掉换行）；
-- `status`：`ok`（后端已接受；串口入队）/ `error`（发送失败，保留审计）；
+- `status`：`queued`（serial 已入队）、`dispatched`（test 同步写出）、`error`（即时失败）、`dropped`（队列满/关闭）；
 - `error`：失败原因，正常为空；
-- 串口是异步队列：`status="ok"` 只表示已入队，不代表已写到 Arduino；传输错误由后端 status/日志记录，`reward_errors` 统计即时失败。
-- `off` 仍然不写奖励行；`reward_total` 只累计 `status="ok"` 的 magnitude。
+- 串口是异步队列：`queued` 不代表已写到 Arduino；最终 `dispatched/error/dropped` 追加到 `reward_delivery.csv`。
+- `off` 仍然不写奖励行；`reward_total` 累计已接受的 magnitude，`reward_dispatched` 单独统计已写出次数。
 
-### 7.2 `events.csv`
+### 7.2 `reward_delivery.csv`
 
-`reward` 事件的 detail 包含 `magnitude/unit/amount/duration/backend/command/status/error/reason`。
+```
+subject, session_id, block, reward_id, utc, monotonic_s, status, error
+```
 
-### 7.3 面板与 `summary`
+- 每个异步 `DeliveryReport` 一行，`reward_id` 关联 `rewards.csv`；
+- `status`：`dispatched`（写串口成功）或 `error` / `dropped`；
+- 没有 ACK 时 `dispatched` 只代表 host 侧写出，不代表 Arduino 执行。
 
-- `reward_count`：成功发放次数（`status="ok"`）；
-- `reward_errors`：失败次数（`status="error"`）；
-- `reward_total`：累计 **magnitude**（只累计成功，不再是 `sum(amount)`）；
-- 新增 `reward_unit`；
-- WebUI KPI 标签改为“累计奖励 (pulse_ms)”或按单位动态显示；错误次数可放在奖励设备卡片。
+### 7.3 `events.csv` 与 summary
+
+- `reward` 事件 detail 包含 `reward_id/magnitude/unit/amount/duration/backend/command/status/error/reason`；
+- `summary.json` 的 `results.reward` 包含 `accepted/total/dispatched/dispatched_total/errors/dropped/pending/unit`；
+- `reward_count` = accepted；`reward_dispatched` = dispatched；`reward_errors` / `reward_dropped` 分别统计失败与丢弃；
+- WebUI KPI 显示“奖励次数 / 已下发 / 累计奖励（单位）/ 奖励错误 / 奖励丢弃”。
 
 > 这是语义变化：旧数据 `reward_total` 是累计 amount，新数据是累计物理强度。README 和数据文档要注明。
 
@@ -333,14 +371,14 @@ magnitude, unit, amount, duration_ms, backend, command, reason, status, error
 
 ### 9.2 数据
 
-- 新 `rewards.csv` 追加列；旧列保留。
-- `reward_total` 语义变化；旧数据保持原样，新数据以 `unit` 解释。
-- 若需要严格区分，可在 README 标注“从本版本起 reward_total 为物理量累计”。
+- 新 `rewards.csv` 表头不保留旧列；旧数据保持原样，新数据以 `unit` 解释。
+- 新增 `reward_delivery.csv`，异步结果按 `reward_id` 关联。
+- `reward_total` 语义变化；新数据以 `unit` 解释。
 
 ### 9.3 API / CLI
 
 - `/api/reward/test` 请求体从 amount/duration 改为 magnitude/unit；前端同步更新，外部调用方需迁移。
-- `--reward-duration-ms` 保留一个版本的别名；`--reward-amount` 继续存在。
+- `--reward-duration-ms` 已移除；`--reward-amount` 继续存在（device）。
 
 ## 10. 实施阶段
 
@@ -389,10 +427,10 @@ magnitude, unit, amount, duration_ms, backend, command, reason, status, error
 | --- | --- |
 | 策略 | per_hit/ratio/none 返回 `RewardDecision`；不读取 amount/duration；自适应 magnitude 覆盖 |
 | 后端 | 编码字符串；单位/范围校验；serial 假串口；test 文件字节；off 不发送 |
-| 系统 | 构造时单位/范围校验；`on_trial` 组合策略；journal/on_state 回调；off 不写行；`owns_backend`；close 幂等；deliver 异常记录为 error |
-| 记录 | 新列（magnitude/unit/backend/command/status/error）；events detail |
+| 系统 | 构造时单位/范围校验；`on_trial` 组合策略；journal/on_state 回调；off 不写行；`owns_backend`；close 幂等；deliver 异常记录为 error；serial queued → dispatched/error/dropped；shared backend 关闭前排空 |
+| 记录 | `rewards.csv` 新列；`reward_delivery.csv` 异步结果；events detail；summary reward 计数 |
 | 配置 | 作用域划分；`default.toml` 全覆盖；旧键迁移错误；CLI 覆盖/弃用别名 |
-| 面板 | 表单字段；`/api/reward/test` payload；自检返回 command/unit |
+| 面板 | 表单字段；`/api/reward/test` payload；自检返回 command/unit/status |
 | 范式 | web_grid 与 center_out 的 reporter 都走 `RewardSystem`；summary/monitor |
 | WebUI | 字段数、KPI 单位、RewardDevice 自检、e2e fixtures |
 | 模块 | `policy` 不 import `sink`；`sink` 不 import `policy`；`system` 允许组合两者 |
@@ -404,6 +442,7 @@ magnitude, unit, amount, duration_ms, backend, command, reason, status, error
 3. **破坏性变更**：配置字段、数据列、面板 API 都变；需要迁移说明和测试。
 4. **前端构建**：两个 WebUI 都要重建静态资源；需确认 pnpm/Node 环境。
 5. **KPI 语义变化**：`reward_total` 从累计 amount 变为累计物理量，需要文档和 e2e 更新。
+6. **无 ACK**：`dispatched` 只代表 host 侧写入串口；设备执行无法确认。需要严格证明时，后续加 `reward_protocol=acked` 和 `R2/A` 协议。
 6. **逐 trial 强度**：本方案只预留 `RewardDecision.magnitude`，不提供 UI/条件序列。
 7. **`reward` 后端选择的归属**：本方案放在 experiment；若实验室认为它是机器能力，可改回 device，但场景切换 `test/off` 会变麻烦。
 

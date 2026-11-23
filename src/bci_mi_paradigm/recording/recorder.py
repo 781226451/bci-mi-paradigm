@@ -44,6 +44,7 @@ _REWARD_FIELDS = [
     "session_id",
     "block",
     "trial_index",
+    "reward_id",
     "utc",
     "monotonic_s",
     "magnitude",
@@ -55,6 +56,18 @@ _REWARD_FIELDS = [
     "status",
     "error",
     "reason",
+]
+
+
+_REWARD_DELIVERY_FIELDS = [
+    "subject",
+    "session_id",
+    "block",
+    "reward_id",
+    "utc",
+    "monotonic_s",
+    "status",
+    "error",
 ]
 
 
@@ -106,11 +119,15 @@ class SessionRecorder:
         self.events_path = self.dir / "events.csv"
         self.trials_path = self.dir / "trials.csv"
         self.rewards_path = self.dir / "rewards.csv"
+        self.reward_delivery_path = self.dir / "reward_delivery.csv"
         self.summary_path = self.dir / "summary.json"
 
         self._events_file = self.events_path.open("w", newline="", encoding="utf-8-sig")
         self._trials_file = self.trials_path.open("w", newline="", encoding="utf-8-sig")
         self._rewards_file = self.rewards_path.open(
+            "w", newline="", encoding="utf-8-sig"
+        )
+        self._reward_delivery_file = self.reward_delivery_path.open(
             "w", newline="", encoding="utf-8-sig"
         )
         self._events = csv.DictWriter(self._events_file, fieldnames=_EVENT_FIELDS)
@@ -119,12 +136,17 @@ class SessionRecorder:
             fieldnames=[*_BASE_TRIAL_FIELDS, *self.trial_fields],
         )
         self._rewards = csv.DictWriter(self._rewards_file, fieldnames=_REWARD_FIELDS)
+        self._reward_delivery = csv.DictWriter(
+            self._reward_delivery_file, fieldnames=_REWARD_DELIVERY_FIELDS
+        )
         self._events.writeheader()
         self._trials.writeheader()
         self._rewards.writeheader()
+        self._reward_delivery.writeheader()
         self._events_file.flush()
         self._trials_file.flush()
         self._rewards_file.flush()
+        self._reward_delivery_file.flush()
         self._closed = False
         self.closed_utc = ""
         self.block = 1  # current block, written into every row
@@ -207,6 +229,7 @@ class SessionRecorder:
         error: str | None,
         reason: str = "",
         trial_index: int | None = None,
+        reward_id: int = 0,
     ) -> None:
         """One row per reward attempt (including immediate failures)."""
         if self._closed:
@@ -217,6 +240,7 @@ class SessionRecorder:
                 "session_id": self.session_id,
                 "block": self.block,
                 "trial_index": trial_index if trial_index is not None else "",
+                "reward_id": reward_id,
                 "utc": _utc_now(),
                 "monotonic_s": f"{t:.6f}",
                 "magnitude": magnitude,
@@ -231,6 +255,31 @@ class SessionRecorder:
             }
         )
         self._rewards_file.flush()
+
+    def reward_delivery(
+        self,
+        t: float,
+        *,
+        reward_id: int,
+        status: str,
+        error: str | None,
+    ) -> None:
+        """Asynchronous backend outcome for one reward, keyed by ``reward_id``."""
+        if self._closed:
+            return
+        self._reward_delivery.writerow(
+            {
+                "subject": self.config.subject,
+                "session_id": self.session_id,
+                "block": self.block,
+                "reward_id": reward_id,
+                "utc": _utc_now(),
+                "monotonic_s": f"{t:.6f}",
+                "status": status,
+                "error": error or "",
+            }
+        )
+        self._reward_delivery_file.flush()
 
     def write_summary(self, summary: dict[str, Any]) -> Path:
         self.closed_utc = _utc_now()
@@ -256,6 +305,7 @@ class SessionRecorder:
         self._events_file.close()
         self._trials_file.close()
         self._rewards_file.close()
+        self._reward_delivery_file.close()
 
     def __enter__(self) -> Self:
         return self

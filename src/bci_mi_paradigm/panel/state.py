@@ -313,8 +313,10 @@ class Station:
                 "connected": device is not None,
                 "port": self._reward_port,
                 "baud": self._reward_baud,
-                "sent": device.sent if device is not None else 0,
+                "queued": device.queued if device is not None else 0,
+                "dispatched": device.dispatched if device is not None else 0,
                 "errors": device.errors if device is not None else 0,
+                "dropped": device.dropped if device is not None else 0,
                 "error": self._reward_error,
                 "ports": serial_ports(),
             }
@@ -396,13 +398,14 @@ class Station:
         magnitude = float(config.reward_magnitude)
         backend.validate(magnitude)
         command = backend.encode(magnitude)
-        backend.deliver(command)
+        status = backend.deliver(command)
         logger.info(
-            "reward self-test: {} via {} ({} {})",
+            "reward self-test: {} via {} ({} {}, {})",
             command.text.rstrip("\n"),
             backend.name,
             magnitude,
             backend.unit,
+            status.value,
         )
         with self._cond:
             self._bump()
@@ -413,6 +416,7 @@ class Station:
             "command": command.text.rstrip("\n"),
             "magnitude": magnitude,
             "unit": backend.unit,
+            "status": status.value,
         }
 
     # --- LSL state stream (start/stop from the page) ----------------------

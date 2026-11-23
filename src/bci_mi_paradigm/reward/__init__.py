@@ -7,8 +7,9 @@ Three roles, deliberately separate:
 ``sink``    *how* to reward: backends for ``serial`` (Arduino), ``test``
             (dry run) and ``off``.  Owns the physical unit, range, encoding and
             transport.
-``system``  the session-scoped facade: composes policy and backend, updates
-            counters, and forwards a ``RewardRecord`` to a journal callback.
+``system``  the session-scoped facade: composes policy and backend, owns
+            counters, polls asynchronous ``queued -> dispatched/error/dropped``
+            reports, and forwards records to journal callbacks.
 
 Import the pieces directly::
 

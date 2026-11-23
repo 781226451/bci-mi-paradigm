@@ -24,6 +24,7 @@ test("a short demo run completes and fills the tables", async ({ page }) => {
   await expect(page.locator('[data-kpi="命中"] .value')).toHaveText("3", {
     timeout: 60_000,
   });
+  await expect(page.locator('[data-kpi="已下发"] .value')).toHaveText("3");
   await expect(page.locator("table tbody tr").first()).toBeVisible();
 
   // The run goes back to idle on its own (auto-exit) and unlocks the form.

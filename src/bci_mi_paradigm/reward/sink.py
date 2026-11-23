@@ -18,9 +18,11 @@ from __future__ import annotations
 
 import math
 import threading
+import time
 from dataclasses import dataclass
+from enum import Enum
 from pathlib import Path
-from queue import Empty, Queue
+from queue import Empty, Full, Queue
 from typing import Any, Protocol
 
 from loguru import logger
@@ -38,6 +40,7 @@ DEFAULT_BAUD = 9600
 UNIT = "pulse_ms"
 MIN_MAGNITUDE = MIN_REWARD_MAGNITUDE
 MAX_MAGNITUDE = MAX_REWARD_MAGNITUDE
+QUEUE_MAXSIZE = 64
 
 
 def format_command(amount: int, duration_ms: int) -> str:
@@ -52,6 +55,26 @@ class RewardCommand:
     text: str
     amount: int | None
     duration_ms: int | None
+    reward_id: int = 0
+
+
+class DeliveryStatus(str, Enum):
+    """Where one reward is in the host-side delivery pipeline."""
+
+    QUEUED = "queued"        # accepted by the backend queue
+    DISPATCHED = "dispatched"  # written to the transport (no ACK yet)
+    ERROR = "error"
+    DROPPED = "dropped"
+
+
+@dataclass(frozen=True, slots=True)
+class DeliveryReport:
+    """Asynchronous outcome produced by a backend thread."""
+
+    status: DeliveryStatus
+    error: str | None = None
+    at: float = 0.0
+    reward_id: int = 0
 
 
 class RewardBackend(Protocol):
@@ -66,9 +89,11 @@ class RewardBackend(Protocol):
 
     def validate(self, magnitude: float) -> None: ...
 
-    def encode(self, magnitude: float) -> RewardCommand: ...
+    def encode(self, magnitude: float, *, reward_id: int = 0) -> RewardCommand: ...
 
-    def deliver(self, command: RewardCommand) -> None: ...
+    def deliver(self, command: RewardCommand) -> DeliveryStatus: ...
+
+    def poll(self) -> list[DeliveryReport]: ...
 
     def close(self) -> None: ...
 
@@ -104,11 +129,14 @@ class OffRewardBackend:
     def validate(self, magnitude: float) -> None:
         return None
 
-    def encode(self, magnitude: float) -> RewardCommand:
-        return RewardCommand("", None, None)
+    def encode(self, magnitude: float, *, reward_id: int = 0) -> RewardCommand:
+        return RewardCommand("", None, None, reward_id)
 
-    def deliver(self, command: RewardCommand) -> None:
-        return None
+    def deliver(self, command: RewardCommand) -> DeliveryStatus:
+        return DeliveryStatus.DROPPED
+
+    def poll(self) -> list[DeliveryReport]:
+        return []
 
     def close(self) -> None:
         return None
@@ -131,21 +159,24 @@ class DryRunRewardBackend:
             directory.mkdir(parents=True, exist_ok=True)
             self.path = directory / "reward_out.txt"
         self.sent = 0
+        self.dispatched = 0
         self.errors = 0
+        self.dropped = 0
 
     def validate(self, magnitude: float) -> None:
         _validate_magnitude(magnitude, self.min_magnitude, self.max_magnitude)
 
-    def encode(self, magnitude: float) -> RewardCommand:
+    def encode(self, magnitude: float, *, reward_id: int = 0) -> RewardCommand:
         self.validate(magnitude)
         duration_ms = max(1, int(round(float(magnitude))))
         return RewardCommand(
             text=format_command(self.amount, duration_ms),
             amount=self.amount,
             duration_ms=duration_ms,
+            reward_id=reward_id,
         )
 
-    def deliver(self, command: RewardCommand) -> None:
+    def deliver(self, command: RewardCommand) -> DeliveryStatus:
         self.sent += 1
         logger.info(
             "[reward:test] {} <- amount={} duration={}ms",
@@ -157,6 +188,11 @@ class DryRunRewardBackend:
             with self.path.open("a", encoding="utf-8") as handle:
                 handle.write(command.text)
                 handle.flush()
+        self.dispatched += 1
+        return DeliveryStatus.DISPATCHED
+
+    def poll(self) -> list[DeliveryReport]:
+        return []
 
     def close(self) -> None:
         return None
@@ -187,11 +223,15 @@ class SerialRewardBackend:
         self.port = port
         self.baud = int(baud)
         self.amount = _validate_amount(amount)
-        self.sent = 0
+        self.queued = 0
+        self.dispatched = 0
         self.errors = 0
+        self.dropped = 0
         self._closed = False
+        self._lock = threading.Lock()
         self._serial = _open_serial(port, self.baud, write_timeout)
-        self._queue: Queue[str] = Queue()
+        self._queue: Queue[RewardCommand] = Queue(maxsize=QUEUE_MAXSIZE)
+        self._reports: Queue[DeliveryReport] = Queue()
         self._stop = threading.Event()
         self._thread = threading.Thread(
             target=self._write_loop, name="bcimi-reward-serial", daemon=True
@@ -202,38 +242,106 @@ class SerialRewardBackend:
     def validate(self, magnitude: float) -> None:
         _validate_magnitude(magnitude, self.min_magnitude, self.max_magnitude)
 
-    def encode(self, magnitude: float) -> RewardCommand:
+    def encode(self, magnitude: float, *, reward_id: int = 0) -> RewardCommand:
         self.validate(magnitude)
         duration_ms = max(1, int(round(float(magnitude))))
         return RewardCommand(
             text=format_command(self.amount, duration_ms),
             amount=self.amount,
             duration_ms=duration_ms,
+            reward_id=reward_id,
         )
 
-    def deliver(self, command: RewardCommand) -> None:
+    def deliver(self, command: RewardCommand) -> DeliveryStatus:
         if self._closed:
             raise RuntimeError("reward serial backend is closed")
-        self._queue.put(command.text)
-        self.sent += 1
+        try:
+            self._queue.put_nowait(command)
+        except Full:
+            with self._lock:
+                self.dropped += 1
+            logger.error(
+                "reward queue is full; dropped {!r}", command.text.rstrip()
+            )
+            return DeliveryStatus.DROPPED
+        with self._lock:
+            self.queued += 1
         logger.debug(
             "[reward:serial] queued {!r} (amount={})",
             command.text.rstrip("\n"),
             command.amount,
         )
+        return DeliveryStatus.QUEUED
+
+    def poll(self) -> list[DeliveryReport]:
+        reports: list[DeliveryReport] = []
+        while True:
+            try:
+                reports.append(self._reports.get_nowait())
+            except Empty:
+                break
+        return reports
+
+    def _report(
+        self,
+        status: DeliveryStatus,
+        error: str | None = None,
+        *,
+        reward_id: int = 0,
+    ) -> None:
+        self._reports.put(
+            DeliveryReport(
+                status=status,
+                error=error,
+                at=time.perf_counter(),
+                reward_id=reward_id,
+            )
+        )
 
     def _write_loop(self) -> None:
-        while not self._stop.is_set():
+        # Keep draining after stop so a session close does not silently lose
+        # commands that were accepted while the UART was busy.
+        while True:
             try:
-                text = self._queue.get(timeout=0.1)
+                command = self._queue.get(timeout=0.1)
             except Empty:
+                if self._stop.is_set():
+                    break
                 continue
             try:
-                self._serial.write(text.encode("ascii", "replace"))
+                self._serial.write(command.text.encode("ascii", "replace"))
                 self._serial.flush()
             except Exception as exc:  # noqa: BLE001 - never kill the session
-                self.errors += 1
-                logger.error("could not send reward {!r}: {}", text.rstrip(), exc)
+                with self._lock:
+                    self.errors += 1
+                self._report(
+                    DeliveryStatus.ERROR,
+                    f"{type(exc).__name__}: {exc}",
+                    reward_id=command.reward_id,
+                )
+                logger.error(
+                    "could not send reward {!r}: {}", command.text.rstrip(), exc
+                )
+            else:
+                with self._lock:
+                    self.dispatched += 1
+                self._report(
+                    DeliveryStatus.DISPATCHED, reward_id=command.reward_id
+                )
+
+    def _drop_remaining(self) -> None:
+        while True:
+            try:
+                command = self._queue.get_nowait()
+            except Empty:
+                return
+            with self._lock:
+                self.dropped += 1
+            self._report(
+                DeliveryStatus.DROPPED,
+                "queue closed before send",
+                reward_id=command.reward_id,
+            )
 
     def close(self) -> None:
         if self._closed:
@@ -242,6 +350,8 @@ class SerialRewardBackend:
         self._stop.set()
         if self._thread.is_alive():
             self._thread.join(timeout=2.0)
+        if self._thread.is_alive():
+            self._drop_remaining()
         try:
             self._serial.close()
         except Exception as exc:  # noqa: BLE001 - teardown must not fail
