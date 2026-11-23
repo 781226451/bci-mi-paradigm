@@ -79,6 +79,9 @@ def test_serial_backend_writes_ascii_command(
     assert [(r.status, r.reward_id) for r in reports] == [
         (DeliveryStatus.DISPATCHED, 7)
     ]
+    assert reports[0].latency_ms is not None
+    assert reports[0].latency_ms >= 0
+    assert reports[0].utc.endswith("+00:00")
     assert backend.dispatched == 1
 
 
@@ -96,6 +99,8 @@ def test_serial_write_failure_is_reported(fake_serial: "FakeSerial") -> None:
     assert len(reports) == 1
     assert reports[0].status is DeliveryStatus.ERROR
     assert reports[0].reward_id == 9
+    assert reports[0].latency_ms is not None
+    assert reports[0].utc
     assert "wire disconnected" in (reports[0].error or "")
 
 

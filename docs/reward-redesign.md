@@ -308,11 +308,14 @@ magnitude, unit, amount, duration_ms, backend, command, reason, status, error
 ### 7.2 `reward_delivery.csv`
 
 ```
-subject, session_id, block, reward_id, utc, monotonic_s, status, error
+subject, session_id, block, reward_id, status, error, latency_ms, utc
 ```
 
 - 每个异步 `DeliveryReport` 一行，`reward_id` 关联 `rewards.csv`；
 - `status`：`dispatched`（写串口成功）或 `error` / `dropped`；
+- `latency_ms`：从入队到写完成的时间（只用于差值，不受时钟原点影响）；
+- `utc`：writer 写完成/丢弃时的 UTC，只用于排查，不参与 session 时间轴；
+- 不记录 `monotonic_s`，避免把 `perf_counter` 误当成 `core.getTime`。
 - 没有 ACK 时 `dispatched` 只代表 host 侧写出，不代表 Arduino 执行。
 
 ### 7.3 `events.csv` 与 summary

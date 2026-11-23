@@ -64,10 +64,10 @@ _REWARD_DELIVERY_FIELDS = [
     "session_id",
     "block",
     "reward_id",
-    "utc",
-    "monotonic_s",
     "status",
     "error",
+    "latency_ms",
+    "utc",
 ]
 
 
@@ -258,11 +258,12 @@ class SessionRecorder:
 
     def reward_delivery(
         self,
-        t: float,
         *,
         reward_id: int,
         status: str,
         error: str | None,
+        latency_ms: float | None,
+        utc: str,
     ) -> None:
         """Asynchronous backend outcome for one reward, keyed by ``reward_id``."""
         if self._closed:
@@ -273,10 +274,12 @@ class SessionRecorder:
                 "session_id": self.session_id,
                 "block": self.block,
                 "reward_id": reward_id,
-                "utc": _utc_now(),
-                "monotonic_s": f"{t:.6f}",
                 "status": status,
                 "error": error or "",
+                "latency_ms": (
+                    f"{latency_ms:.3f}" if latency_ms is not None else ""
+                ),
+                "utc": utc,
             }
         )
         self._reward_delivery_file.flush()

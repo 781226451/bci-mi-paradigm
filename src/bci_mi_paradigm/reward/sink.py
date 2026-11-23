@@ -19,7 +19,8 @@ from __future__ import annotations
 import math
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from datetime import UTC, datetime
 from enum import Enum
 from pathlib import Path
 from queue import Empty, Full, Queue
@@ -56,6 +57,7 @@ class RewardCommand:
     amount: int | None
     duration_ms: int | None
     reward_id: int = 0
+    enqueued_at: float = 0.0
 
 
 class DeliveryStatus(str, Enum):
@@ -73,7 +75,8 @@ class DeliveryReport:
 
     status: DeliveryStatus
     error: str | None = None
-    at: float = 0.0
+    latency_ms: float | None = None
+    utc: str = ""
     reward_id: int = 0
 
 
@@ -255,8 +258,9 @@ class SerialRewardBackend:
     def deliver(self, command: RewardCommand) -> DeliveryStatus:
         if self._closed:
             raise RuntimeError("reward serial backend is closed")
+        queued = replace(command, enqueued_at=time.perf_counter())
         try:
-            self._queue.put_nowait(command)
+            self._queue.put_nowait(queued)
         except Full:
             with self._lock:
                 self.dropped += 1
@@ -288,12 +292,14 @@ class SerialRewardBackend:
         error: str | None = None,
         *,
         reward_id: int = 0,
+        latency_ms: float | None = None,
     ) -> None:
         self._reports.put(
             DeliveryReport(
                 status=status,
                 error=error,
-                at=time.perf_counter(),
+                latency_ms=latency_ms,
+                utc=datetime.now(UTC).isoformat(timespec="milliseconds"),
                 reward_id=reward_id,
             )
         )
@@ -312,21 +318,26 @@ class SerialRewardBackend:
                 self._serial.write(command.text.encode("ascii", "replace"))
                 self._serial.flush()
             except Exception as exc:  # noqa: BLE001 - never kill the session
+                latency_ms = _elapsed_ms(command.enqueued_at)
                 with self._lock:
                     self.errors += 1
                 self._report(
                     DeliveryStatus.ERROR,
                     f"{type(exc).__name__}: {exc}",
                     reward_id=command.reward_id,
+                    latency_ms=latency_ms,
                 )
                 logger.error(
                     "could not send reward {!r}: {}", command.text.rstrip(), exc
                 )
             else:
+                latency_ms = _elapsed_ms(command.enqueued_at)
                 with self._lock:
                     self.dispatched += 1
                 self._report(
-                    DeliveryStatus.DISPATCHED, reward_id=command.reward_id
+                    DeliveryStatus.DISPATCHED,
+                    reward_id=command.reward_id,
+                    latency_ms=latency_ms,
                 )
 
     def _drop_remaining(self) -> None:
@@ -350,12 +361,19 @@ class SerialRewardBackend:
         self._stop.set()
         if self._thread.is_alive():
             self._thread.join(timeout=2.0)
-        if self._thread.is_alive():
-            self._drop_remaining()
+        # Drain whatever the writer could not finish (including a dead thread)
+        # and report it as dropped instead of silently leaving it pending.
+        self._drop_remaining()
         try:
             self._serial.close()
         except Exception as exc:  # noqa: BLE001 - teardown must not fail
             logger.debug("could not close the reward port: {}", exc)
+
+
+def _elapsed_ms(start: float) -> float | None:
+    if start <= 0:
+        return None
+    return max(0.0, (time.perf_counter() - start) * 1000.0)
 
 
 def _open_serial(port: str, baud: int, write_timeout: float) -> Any:

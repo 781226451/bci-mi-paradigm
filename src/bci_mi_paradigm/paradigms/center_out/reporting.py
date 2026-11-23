@@ -398,10 +398,11 @@ class Reporter:
     def _reward_delivery(self, report: DeliveryReport) -> None:
         if self.rec is not None:
             self.rec.reward_delivery(
-                report.at,
                 reward_id=report.reward_id,
                 status=report.status.value,
                 error=report.error,
+                latency_ms=report.latency_ms,
+                utc=report.utc,
             )
 
     def _reward_state(self, state: RewardState) -> None:

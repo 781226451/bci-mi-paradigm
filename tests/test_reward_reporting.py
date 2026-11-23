@@ -308,7 +308,12 @@ def test_async_delivery_outcome_is_logged(tmp_path: Path) -> None:
     )
     reporter.reward_system.deliver(1.0, RewardDecision(reason="hit"))
     backend.reports = [
-        DeliveryReport(status=DeliveryStatus.DISPATCHED, reward_id=1)
+        DeliveryReport(
+            status=DeliveryStatus.DISPATCHED,
+            reward_id=1,
+            latency_ms=2.5,
+            utc="2026-11-23T15:14:54.764+00:00",
+        )
     ]
     reporter.reward_system.poll()
     with recorder.reward_delivery_path.open(
@@ -318,6 +323,9 @@ def test_async_delivery_outcome_is_logged(tmp_path: Path) -> None:
     assert rows[0]["reward_id"] == "1"
     assert rows[0]["status"] == "dispatched"
     assert rows[0]["error"] == ""
+    assert rows[0]["latency_ms"] == "2.500"
+    assert rows[0]["utc"] == "2026-11-23T15:14:54.764+00:00"
+    assert "monotonic_s" not in rows[0]
     reporter.close()
     recorder.close()
 

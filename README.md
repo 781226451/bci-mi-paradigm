@@ -489,7 +489,7 @@ void loop() {
 
 - 奖励在 trial 命中时由**发放策略**决定是否触发，再由**交付后端**编码送出；关闭奖励用 `reward_policy = "none"` 或 `reward = "off"`，不再用 `reward_amount = 0`。
 - 串口写入在**独立线程**里完成，渲染循环不会因为 UART 阻塞而掉帧。
-- 每次奖励尝试都会写 `rewards.csv` 和 `events.csv`（事件名 `reward`），包含 `reward_id/magnitude/unit/status/error`；异步的 `dispatched/error/dropped` 结果写入 `reward_delivery.csv`，用 `reward_id` 关联；`test` 模式还多一份 `reward_out.txt` 保存原始字节。
+- 每次奖励尝试都会写 `rewards.csv` 和 `events.csv`（事件名 `reward`），包含 `reward_id/magnitude/unit/status/error`；异步的 `dispatched/error/dropped` 结果写入 `reward_delivery.csv`，包含 `latency_ms`（入队到写完成）和写出时的 `utc`，用 `reward_id` 关联；`test` 模式还多一份 `reward_out.txt` 保存原始字节。
 - 串口没有设备 ACK：`dispatched` 只表示“已写入串口”，不保证 Arduino 执行；不要把它当成“奖励已送达”。
 - 网页控制台分“奖励设备”（交付后端 + 连接弹窗里的串口/波特率）与“奖励策略”（策略、N、强度、单位）两组，实时面板显示**奖励次数 / 已下发 / 累计奖励（带单位）/ 奖励错误 / 奖励丢弃 / 当前通道与策略**。
 - 新增发放策略只需实现 `on_trial()` 并返回 `RewardDecision`；新增交付后端只需实现 `RewardBackend` 的 `validate/encode/deliver/close` 并注册工厂。
@@ -504,7 +504,7 @@ data/
         ├── events.csv       # 事件日志：session/target/click/hit/reward/timeout...
         ├── trials.csv       # 每个目标一行（命中或超时）
         ├── rewards.csv      # 每次奖励尝试一行（初始 queued/dispatched/error）
-        ├── reward_delivery.csv # 异步结果：dispatched/error/dropped（按 reward_id 关联）
+        ├── reward_delivery.csv # 异步结果：status/error/latency_ms/utc（按 reward_id 关联）
         ├── reward_out.txt   # 仅 reward=test：原始的串口字节
         ├── summary.json     # 汇总指标 + 配置快照 + 版本
         ├── code_version.json # 分支、完整 commit、dirty 状态、变更列表
