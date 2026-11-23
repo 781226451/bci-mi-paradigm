@@ -25,6 +25,7 @@ const meanRt = computed(() =>
 
 const items = computed(() => {
   const blockBps = bps.value;
+  const unit = station.state.reward_unit ? ` (${station.state.reward_unit})` : "";
   return [
     { label: "命中", value: String(hits.value.length), color: "var(--green)" },
     { label: "超时", value: String(timeouts.value), color: "var(--red)" },
@@ -40,7 +41,8 @@ const items = computed(() => {
         "（ITI 不计；Nuyujukian 2021, Eqn. 2；无 delete 键故用 log2 N）",
     },
     { label: "奖励次数", value: String(station.state.reward_count ?? 0), color: "var(--purple)" },
-    { label: "累计奖励量", value: String(station.state.reward_total ?? 0), color: "var(--purple)" },
+    { label: `累计奖励${unit}`, value: String(station.state.reward_total ?? 0), color: "var(--purple)" },
+    { label: "奖励错误", value: String(station.state.reward_errors ?? 0), color: "var(--red)" },
   ];
 });
 </script>

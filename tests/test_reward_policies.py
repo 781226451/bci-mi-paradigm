@@ -12,6 +12,7 @@ from bci_mi_paradigm.reward.policy import (
     NoRewardPolicy,
     PerHitPolicy,
     RatioPolicy,
+    RewardDecision,
     build_reward_policy,
 )
 
@@ -50,24 +51,23 @@ def test_policy_selection() -> None:
         build_reward_policy(WebGridConfig(reward_policy="bogus"))
 
 
-def test_per_hit_policy_rewards_every_correct_trial() -> None:
-    config = WebGridConfig(reward_amount=3, reward_duration_ms=40)
+def test_per_hit_policy_decides_only_whether_to_reward() -> None:
+    config = WebGridConfig()
     policy = build_reward_policy(config)
     hit = make_trial()
     miss = make_trial(correct=False)
+
     decision = policy.on_trial(hit, block=1, config=config)
-    assert decision is not None
-    assert (decision.amount, decision.duration_ms, decision.reason) == (3, 40, "hit")
+    assert decision == RewardDecision(reason="hit")
     assert policy.on_trial(miss, block=1, config=config) is None
-    zero = WebGridConfig(reward_amount=0)
-    assert build_reward_policy(zero).on_trial(hit, block=1, config=zero) is None
 
 
 def test_ratio_policy_pays_every_nth_hit() -> None:
-    config = WebGridConfig(reward_policy="ratio", reward_ratio=2, reward_amount=1)
+    config = WebGridConfig(reward_policy="ratio", reward_ratio=2)
     policy = build_reward_policy(config)
     payouts = [
-        policy.on_trial(make_trial(index=i), block=1, config=config) for i in range(1, 6)
+        policy.on_trial(make_trial(index=i), block=1, config=config)
+        for i in range(1, 6)
     ]
     assert [p is not None for p in payouts] == [False, True, False, True, False]
     assert payouts[1].reason == "hit_fr2"
@@ -89,11 +89,39 @@ def test_policy_config_validation_and_cli() -> None:
         WebGridConfig(reward_policy="magic").validate()
     with pytest.raises(ValueError, match="reward_ratio"):
         WebGridConfig(reward_ratio=0).validate()
+    with pytest.raises(ValueError, match="reward_magnitude"):
+        WebGridConfig(reward_magnitude=0).validate()
+    with pytest.raises(ValueError, match="reward_magnitude"):
+        WebGridConfig(reward_magnitude=5001).validate()
+    with pytest.raises(ValueError, match="reward_unit"):
+        WebGridConfig(reward_unit="volts").validate()
+
     parser = build_parser()
     config = load_config(
-        parser.parse_args(["--reward-policy", "ratio", "--reward-ratio", "4"])
+        parser.parse_args(
+            [
+                "--reward-policy",
+                "ratio",
+                "--reward-ratio",
+                "4",
+                "--reward-magnitude",
+                "80",
+                "--reward-unit",
+                "pulse_ms",
+            ]
+        )
     )
     assert (config.reward_policy, config.reward_ratio) == ("ratio", 4)
-    assert load_config(parser.parse_args([])).reward_policy == "per_hit"
+    assert (config.reward_magnitude, config.reward_unit) == (80.0, "pulse_ms")
+    defaults = load_config(parser.parse_args([]))
+    assert defaults.reward_policy == "per_hit"
+    assert defaults.reward_magnitude == 50.0
+    assert defaults.reward_unit == "pulse_ms"
+
     names = {field["name"] for field in form_schema()}
-    assert {"reward_policy", "reward_ratio"} <= names
+    assert {
+        "reward_policy",
+        "reward_ratio",
+        "reward_magnitude",
+        "reward_unit",
+    } <= names

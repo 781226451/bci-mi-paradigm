@@ -1,11 +1,9 @@
 """Reward scheduling — the *when* module.
 
-Decides when a reward is due and how much it carries.  It knows nothing about
-serial ports, files or any other transport: it returns a :class:`Reward`
-decision and the caller hands that to whatever delivery module is configured.
-
-Policies are pure: they see the finished trial, return a ``Reward`` or
-``None``, and keep any counters themselves (``reset()`` is called per session).
+A policy only decides whether a finished trial earns a reward.  It does not
+know the physical magnitude, the device, the wire protocol or the recorder:
+those belong to :mod:`bci_mi_paradigm.reward.sink` and
+:mod:`bci_mi_paradigm.reward.system`.
 """
 
 from __future__ import annotations
@@ -18,12 +16,16 @@ from ..core.protocols import TrialOutcome
 
 
 @dataclass(frozen=True, slots=True)
-class Reward:
-    """One reward decision: what to deliver if the trial qualifies."""
+class RewardDecision:
+    """One positive scheduling decision.
 
-    amount: int
-    duration_ms: int
+    ``magnitude`` is an optional override; ``None`` means "use the session's
+    configured reward magnitude".  Future adaptive policies can set it without
+    touching the backend.
+    """
+
     reason: str
+    magnitude: float | None = None
 
 
 class RewardPolicy(Protocol):
@@ -35,7 +37,7 @@ class RewardPolicy(Protocol):
 
     def on_trial(
         self, trial: TrialOutcome, *, block: int, config: BaseConfig
-    ) -> Reward | None: ...
+    ) -> RewardDecision | None: ...
 
 
 class NoRewardPolicy:
@@ -48,7 +50,7 @@ class NoRewardPolicy:
 
     def on_trial(
         self, trial: TrialOutcome, *, block: int, config: BaseConfig
-    ) -> Reward | None:
+    ) -> RewardDecision | None:
         return None
 
 
@@ -62,14 +64,10 @@ class PerHitPolicy:
 
     def on_trial(
         self, trial: TrialOutcome, *, block: int, config: BaseConfig
-    ) -> Reward | None:
-        if not trial.correct or config.reward_amount <= 0:
+    ) -> RewardDecision | None:
+        if not trial.correct:
             return None
-        return Reward(
-            amount=config.reward_amount,
-            duration_ms=config.reward_duration_ms,
-            reason="hit",
-        )
+        return RewardDecision(reason="hit")
 
 
 class RatioPolicy:
@@ -89,18 +87,14 @@ class RatioPolicy:
 
     def on_trial(
         self, trial: TrialOutcome, *, block: int, config: BaseConfig
-    ) -> Reward | None:
-        if not trial.correct or config.reward_amount <= 0:
+    ) -> RewardDecision | None:
+        if not trial.correct:
             return None
         self._hits += 1
         ratio = max(1, int(config.reward_ratio))
         if self._hits % ratio:
             return None
-        return Reward(
-            amount=config.reward_amount,
-            duration_ms=config.reward_duration_ms,
-            reason=f"hit_fr{ratio}",
-        )
+        return RewardDecision(reason=f"hit_fr{ratio}")
 
 
 POLICIES: dict[str, type[RewardPolicy]] = {

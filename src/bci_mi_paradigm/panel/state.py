@@ -28,21 +28,21 @@ from ..core.settings import (
 )
 from ..paradigms import get_paradigm
 from ..reward.sink import (
-    DryRunRewardSink,
-    SerialRewardSink,
-    format_command,
+    DryRunRewardBackend,
+    RewardBackend,
+    SerialRewardBackend,
     serial_ports,
 )
 from .lsl_state import LslStatePublisher
 from .schema import coerce_params, fields_by_name, form_groups, form_schema
 from .server import _make_handler, _Server
 
-# Fields the "test reward" button may override.  Port and baud rate belong to
-# the connected device (set in the dialog), so they are not listed here.
+# Fields the "test reward" button may override.  Port, baud rate and the
+# firmware amount belong to the connected device / device TOML.
 _REWARD_TEST_KEYS = (
     "reward",
-    "reward_amount",
-    "reward_duration_ms",
+    "reward_magnitude",
+    "reward_unit",
 )
 
 # Addresses that make the server listen on every interface / only on loopback.
@@ -154,7 +154,7 @@ class Station:
         self._lsl_counts = {"hits": 0, "timeouts": 0, "misclicks": 0}
         # Reward device opened from the panel (optional).  When connected it is
         # shared by every session until the experimenter disconnects.
-        self._reward_device: SerialRewardSink | None = None
+        self._reward_device: SerialRewardBackend | None = None
         self._reward_port = self.base_config.reward_port
         self._reward_baud = self.base_config.reward_baud
         self._reward_error: str | None = None
@@ -301,8 +301,8 @@ class Station:
 
     # --- reward hardware --------------------------------------------------
     # --- reward device (connect / disconnect from the page) ---------------
-    def reward_device(self) -> SerialRewardSink | None:
-        """The connected serial device, if any (sessions share it)."""
+    def reward_device(self) -> SerialRewardBackend | None:
+        """The connected serial backend, if any (sessions share it)."""
         with self._cond:
             return self._reward_device
 
@@ -338,7 +338,9 @@ class Station:
             raise ValueError("波特率必须在 300–2000000 之间")
         self.disconnect_reward()
         try:
-            device = SerialRewardSink(port, baud)
+            device = SerialRewardBackend(
+                port, baud, amount=self.base_config.reward_amount
+            )
         except Exception as exc:
             with self._cond:
                 self._reward_error = str(exc)
@@ -366,9 +368,9 @@ class Station:
     def reward_self_test(self, payload: dict[str, Any]) -> dict[str, Any]:
         """Send one pulse with the panel's reward settings (no session needed).
 
-        Uses the connected device when there is one, otherwise a dry run
-        (``reward = test``).  Unlike a real run this does *not* open the port
-        implicitly or fall back to ``test``: a failed wiring check must be
+        Uses the connected serial backend when there is one, otherwise a dry
+        run (``reward = test``).  Unlike a real run this does *not* open the
+        port implicitly or fall back to ``test``: a failed wiring check must be
         visible.
         """
         keys = {k: v for k, v in payload.items() if k in _REWARD_TEST_KEYS}
@@ -376,31 +378,41 @@ class Station:
         with self._cond:
             device = self._reward_device
         if config.reward == "off":
-            return {"ok": True, "sink": "off", "detail": "奖励已关闭，未发送"}
-        if device is not None:
-            sink: Any = device
+            return {
+                "ok": True,
+                "backend": "off",
+                "detail": "奖励已关闭，未发送",
+            }
+        if config.reward == "test":
+            backend: RewardBackend = DryRunRewardBackend(
+                None, amount=config.reward_amount
+            )
+            port = ""
+        elif device is not None:
+            backend = device
             port = device.port
-        elif config.reward == "test":
-            sink, port = DryRunRewardSink(None), ""
         else:
             raise ValueError("串口奖励设备未连接：请先在“奖励设备”里连接串口")
-        sink.deliver(config.reward_amount, config.reward_duration_ms, "self-test")
+        magnitude = float(config.reward_magnitude)
+        backend.validate(magnitude)
+        command = backend.encode(magnitude)
+        backend.deliver(command)
         logger.info(
-            "reward self-test: {} via {} ({} unit / {} ms)",
-            format_command(config.reward_amount, config.reward_duration_ms).rstrip(),
-            sink.name,
-            config.reward_amount,
-            config.reward_duration_ms,
+            "reward self-test: {} via {} ({} {})",
+            command.text.rstrip("\n"),
+            backend.name,
+            magnitude,
+            backend.unit,
         )
         with self._cond:
             self._bump()
         return {
             "ok": True,
-            "sink": sink.name,
+            "backend": backend.name,
             "port": port,
-            "command": format_command(
-                config.reward_amount, config.reward_duration_ms
-            ).rstrip("\n"),
+            "command": command.text.rstrip("\n"),
+            "magnitude": magnitude,
+            "unit": backend.unit,
         }
 
     # --- LSL state stream (start/stop from the page) ----------------------
@@ -861,8 +873,8 @@ class SessionView:
             return dict(current.get("config_files") or {})
 
     @property
-    def reward_sink(self) -> SerialRewardSink | None:
-        """The reward device connected from the panel, if any."""
+    def reward_backend(self) -> SerialRewardBackend | None:
+        """The reward backend connected from the panel, if any."""
         return self._station.reward_device()
 
     def update(self, **fields: Any) -> None:

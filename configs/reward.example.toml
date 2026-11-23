@@ -5,19 +5,16 @@
 #
 #   uv run webgrid --config configs/default.toml \
 #       --device-config configs/reward.toml
-
-# How the pulse leaves the machine: serial | test | off
-reward = "serial"
+#
+# The reward protocol itself (backend, policy, magnitude/unit) lives in the
+# experiment configuration; this file only describes how the pulse is encoded
+# and where it is sent.
 
 # Serial port of the Arduino.  Find it in Windows Device Manager
 # ("USB-SERIAL CH340 (COM3)") or list them in the web panel.
 reward_port = "COM3"
 reward_baud = 9600
 
-# When to reward: per_hit | ratio | none
-reward_policy = "per_hit"
-reward_ratio = 2            # only used by the "ratio" policy
-
-# How much: units per payout and pulse length handed to the Arduino.
+# Firmware encoding: units handed to the Arduino per pulse.  This is a device
+# detail, not the experiment's physical reward magnitude.
 reward_amount = 1
-reward_duration_ms = 50

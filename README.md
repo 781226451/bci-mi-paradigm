@@ -322,26 +322,29 @@ MATLAB（`lsl_loadlib`）、Unity、C#、C++ 等任何 LSL 客户端都能同样
 
 目标出现标记在 `win.flip()` 返回之后发送，反应时也从该 flip 的时间戳计算。LSL 标记通过网络传输，严格 EEG 同步建议同时做硬件/光电校验，或把标记输出扩展到并行口/采集卡。
 
-## 奖励系统（双策略）
+## 奖励系统（三层）
 
-奖励被拆成两个互不影响的策略轴：
+奖励拆成三个互相独立的角色：
 
-| 轴 | 决定什么 | 选项 | 由谁实现 |
-| --- | --- | --- | --- |
-| **发放策略** `--reward-policy` | **什么时候给、给多少** | `per_hit`（默认，每次命中）/ `ratio`（每 N 次命中，FR-n）/ `none`（从不） | [reward/policy.py](<src/bci_mi_paradigm/reward/policy.py>) |
-| **交付策略** `--reward` | **怎么送出去** | `serial`（默认，串口给 Arduino）/ `test`（写文件不发硬件）/ `off`（丢弃） | [reward/sink.py](<src/bci_mi_paradigm/reward/sink.py>) |
+| 层 | 字段 / 模块 | 决定什么 |
+| --- | --- | --- |
+| **发放策略** | `reward_policy`、`reward_ratio` / [reward/policy.py](<src/bci_mi_paradigm/reward/policy.py>) | **何时发**：`per_hit` / `ratio` / `none` |
+| **奖励强度** | `reward_magnitude`、`reward_unit` | **发多少**：物理量 + 单位（首期 `pulse_ms`） |
+| **交付后端** | `reward` / [reward/sink.py](<src/bci_mi_paradigm/reward/sink.py>) | **怎么发**：`serial` / `test` / `off` |
 
-两个模块**互不依赖**：`policy` 只产出 `Reward(amount, duration_ms, reason)`，`sink` 只负责把它送出去；两者唯一汇合点是 `runner`/`reporter`。因此可以单独替换任一侧，也可以单独 import 使用：
+`reward/policy.py` 只返回 `RewardDecision(reason, magnitude?)`，不碰硬件；`reward/sink.py` 只负责单位/范围校验、编码和发送；`reward/system.py` 的 `RewardSystem` 把两者组合起来，并统一计数和记录。
 
 ```python
 from bci_mi_paradigm.reward.policy import build_reward_policy
-from bci_mi_paradigm.reward.sink import build_reward_sink
+from bci_mi_paradigm.reward.sink import build_reward_backend
+from bci_mi_paradigm.reward.system import RewardSystem
 ```
 
-两者任意组合，例如“每 3 次命中给一次、但先不接硬件”：
+三个角色可以任意组合，例如“每 3 次命中给一次、80 ms、先不接硬件”：
 
 ```powershell
-uv run webgrid --reward test --reward-policy ratio --reward-ratio 3
+uv run webgrid --reward test --reward-policy ratio --reward-ratio 3 `
+  --reward-magnitude 80 --reward-unit pulse_ms
 ```
 
 | 发放策略 | 行为 |
@@ -350,22 +353,29 @@ uv run webgrid --reward test --reward-policy ratio --reward-ratio 3
 | `ratio` | 命中累计到第 N 次才发（`--reward-ratio N`）；误点/超时不计数、不发 |
 | `none` | 从不发（纯行为实验） |
 
-误点、超时、block/会话结束都**不**发奖励；奖励时间戳就是该 trial 结束（点击或停留达成）的时刻，写在 `rewards.csv` 的 `monotonic_s` 里。策略是纯函数式的：只看到已结束的 trial，返回“发不发、发多少”，自己维护计数器（每场会话重置）。
+误点、超时、block/会话结束都**不**发奖励；奖励时间戳就是该 trial 结束（点击或停留达成）的时刻，写在 `rewards.csv` 的 `monotonic_s` 里。
 
-| 交付策略 | 说明 |
+**奖励强度**：
+
+- `reward_magnitude` 是正的物理量，`reward_unit` 是单位；首期只支持 `pulse_ms`。
+- `serial` / `test` 后端把 `pulse_ms` 四舍五入成整数毫秒；范围 1–5000 ms，非法值在会话开始前报错。
+- `reward_amount` **不是**实验强度，而是固件编码细节（每次脉冲的 unit 数），放在设备配置里。
+
+| 交付后端 | 说明 |
 | --- | --- |
 | `serial`（默认） | 每次奖励通过串口给 Arduino 发一行 ASCII 指令 |
-| `test` | 不发硬件，把**将要发送的原始字节**写入会话目录的 `reward_out.txt` 并打日志——接硬件前用它验证协议 |
+| `test` | 不接硬件，把**将要发送的原始字节**写入会话目录的 `reward_out.txt` 并打日志 |
 | `off` | 丢弃奖励，同时不写 `rewards.csv`（不虚报奖励） |
 
-默认串口参数：`COM3`、9600 波特；串口打不开时会**自动降级为 `test` 并报 ERROR**，实验照常跑完（不会因为没插 Arduino 丢掉会话）。
+默认串口参数：`COM3`、9600 波特；串口打不开时会**自动降级为 `test` 并报 ERROR**，实验照常跑完。
 
 ```powershell
 # 接到真实 Arduino
-uv run webgrid --reward serial --reward-port COM3 --reward-baud 9600
+uv run webgrid --reward serial --reward-port COM3 --reward-baud 9600 `
+  --reward-magnitude 50 --reward-unit pulse_ms
 
 # 没有硬件时先验证协议（推荐先用这个跑一遍）
-uv run webgrid --reward test
+uv run webgrid --reward test --reward-magnitude 50
 ```
 
 ### 设备参数按模块放在 TOML 里（推荐）
@@ -410,10 +420,10 @@ uv run webgrid `
 
 **奖励设备**（外接设备）
 
-- 交付方式：`serial`（用已连接的串口设备）/ `test`（只写文件，不发硬件）/ `off`（不发）
-- 一行状态 + 三个按钮 `[连接…] [断开] [测试一次]`，状态**随交付方式变化**，串口只在 serial 下才有意义：
+- 交付后端：`serial`（用已连接的串口设备）/ `test`（只写文件，不发硬件）/ `off`（不发）
+- 一行状态 + 三个按钮 `[连接…] [断开] [测试一次]`，状态**随后端变化**，串口只在 serial 下才有意义：
 
-| 交付方式 | 状态行 | 连接按钮 |
+| 交付后端 | 状态行 | 连接按钮 |
 | --- | --- | --- |
 | `serial` 未连接 | `未连接` | 可用 |
 | `serial` 已连接 | `已连接 COM3 @ 9600 baud · 已发送 N 次` | 可用（“重新连接…”） |
@@ -429,14 +439,16 @@ uv run webgrid `
   ```
 
 - 连接是**面板级**的：一次连接，之后每次运行都复用，**实验结束不会断开**；点“断开”才关闭；
-- 对话框打开时会用上一次（或配置文件）的端口/波特率/模板预填；切到 `test` / `off` 时旧的连接不受影响，只是不会被用到。
+- 对话框打开时会用上一次（或配置文件）的端口/波特率预填；切到 `test` / `off` 时旧的连接不受影响，只是不会被用到。
+- `reward_amount`（固件 unit 数）属于设备配置，不在页面上；需要时写进 `configs/reward.toml` 或用 `--reward-amount`。
 
-**奖励策略**（每场实验）
+**奖励策略与强度**（每场实验）
 
 - 发放策略：`per_hit` / `ratio` / `none`
-- 每 N 次命中（ratio）、每次奖励量、奖励脉冲时长
+- 每 N 次命中（ratio）
+- 奖励强度 `reward_magnitude` + 单位 `reward_unit`（首期 `pulse_ms`）
 
-“测试一次”不启动实验，直接用已连接设备发一次脉冲，成功后显示实际指令，例如 `已发送：R 1 50（serial COM3）`；未连接且交付方式为 `serial` 会明确报错，便于排查接线。
+“测试一次”不启动实验，用当前强度和设备发一次脉冲，成功后显示实际指令，例如 `已发送：R 1 50（serial）`；未连接且后端为 `serial` 会明确报错，便于排查接线。
 
 服务端接口（也可给其他程序调用）：
 
@@ -444,10 +456,10 @@ uv run webgrid `
 | --- | --- | --- |
 | POST | `/api/reward/connect` | `{"port":"COM3","baud":9600}` 打开设备（失败返回 400 + 原因） |
 | POST | `/api/reward/disconnect` | 关闭设备 |
-| POST | `/api/reward/test` | 用已连接设备发一次脉冲（未连接且非 test 模式时报错） |
+| POST | `/api/reward/test` | `{"reward":"test","reward_magnitude":50,"reward_unit":"pulse_ms"}` 发一次脉冲 |
 | GET | `/api/state` | 含 `reward_device`：连接状态、端口、波特率、已发送/失败次数、检测到的串口 |
 
-设备配置（`--device-config` 文件里的 `reward_port` / `reward_baud`）只是**默认值**：弹窗里改了就按弹窗的来，不改则沿用配置。串口指令模板是**内置固定**的，不提供配置项。
+设备配置（`--device-config` 文件里的 `reward_port` / `reward_baud` / `reward_amount`）只是**默认值**：弹窗里改端口/波特率，不改则沿用配置。串口指令模板是**内置固定**的，不提供配置项。
 
 **串口协议**（内置固定，不可配置）：
 
@@ -455,7 +467,7 @@ uv run webgrid `
 R 1 50
 ```
 
-即每个命中发送 `R` + 奖励量 + 脉冲毫秒数 + 换行，格式写死在 [reward/sink.py](<src/bci_mi_paradigm/reward/sink.py>) 的 `WIRE_COMMAND`（需要改协议时改这一行，例如只发一个字节 `"1"`），没有配置项。
+即每次奖励发送 `R` + 固件 unit 数 + 脉冲毫秒数 + 换行；脉冲毫秒数由 `reward_magnitude`（单位 `pulse_ms`）四舍五入而来，格式写死在 [reward/sink.py](<src/bci_mi_paradigm/reward/sink.py>) 的 `WIRE_COMMAND`（需要改协议时改这一行），没有配置项。
 
 Arduino 侧最小示例：
 
@@ -473,11 +485,11 @@ void loop() {
 
 说明：
 
-- 奖励在 trial 命中时由**发放策略**决定是否触发，再由**交付策略**送出；`reward_amount = 0` 也等于关闭。
+- 奖励在 trial 命中时由**发放策略**决定是否触发，再由**交付后端**编码送出；关闭奖励用 `reward_policy = "none"` 或 `reward = "off"`，不再用 `reward_amount = 0`。
 - 串口写入在**独立线程**里完成，渲染循环不会因为 UART 阻塞而掉帧。
-- 每次奖励都会写 `rewards.csv` 和 `events.csv`（事件名 `reward`），两个文件互为校验；`test` 模式还多一份 `reward_out.txt` 保存原始字节。
-- 网页控制台分“奖励设备”（交付方式 + 连接弹窗里的串口/波特率）与“奖励策略”（策略、N、奖励量、脉冲时长）两组，实时面板显示**奖励次数 / 累计奖励量 / 当前通道与策略**。
-- 新增发放策略只需实现 `on_trial()`（返回 `Reward` 或 `None`）并注册进 `POLICIES`；新增交付方式只需实现 `deliver()` / `close()`。
+- 每次奖励尝试都会写 `rewards.csv` 和 `events.csv`（事件名 `reward`），包含 `magnitude/unit/status/error`；`test` 模式还多一份 `reward_out.txt` 保存原始字节。
+- 网页控制台分“奖励设备”（交付后端 + 连接弹窗里的串口/波特率）与“奖励策略”（策略、N、强度、单位）两组，实时面板显示**奖励次数 / 累计奖励（带单位）/ 奖励错误 / 当前通道与策略**。
+- 新增发放策略只需实现 `on_trial()` 并返回 `RewardDecision`；新增交付后端只需实现 `RewardBackend` 的 `validate/encode/deliver/close` 并注册工厂。
 
 ## 数据文件
 
@@ -488,7 +500,7 @@ data/
         ├── config.json      # 全部参数、参数来源与文件、Python/PsychoPy 版本、平台
         ├── events.csv       # 事件日志：session/target/click/hit/reward/timeout...
         ├── trials.csv       # 每个目标一行（命中或超时）
-        ├── rewards.csv      # 每次奖励一行（amount/duration/reason/sink）
+        ├── rewards.csv      # 每次奖励尝试一行（magnitude/unit/command/status/error...）
         ├── reward_out.txt   # 仅 reward=test：原始的串口字节
         ├── summary.json     # 汇总指标 + 配置快照 + 版本
         ├── code_version.json # 分支、完整 commit、dirty 状态、变更列表
@@ -608,13 +620,14 @@ uv run webgrid --require-clean-git
 | `--lsl-state` / `--no-lsl-state` | 关 | 控制台启动时是否自动推送 LSL 状态流 |
 | `--lsl-state-stream` | `BcimiState` | 状态流名称 |
 | `--lsl-state-rate` | 10 | 状态流推送频率（Hz，0.5–100） |
-| `--reward` | `serial` | 交付策略：`serial` / `test` / `off` |
+| `--reward` | `serial` | 交付后端：`serial` / `test` / `off` |
 | `--reward-policy` | `per_hit` | 发放策略：`per_hit` / `ratio` / `none` |
 | `--reward-ratio` | 2 | `ratio` 策略的 N（每 N 次命中给一次） |
+| `--reward-magnitude` | 50 | 物理奖励强度 |
+| `--reward-unit` | `pulse_ms` | 强度单位（首期 `pulse_ms`） |
 | `--reward-port` | `COM3` | Arduino 串口 |
 | `--reward-baud` | 9600 | 串口波特率 |
-| `--reward-amount` | 1 | 每次命中的奖励量（0 = 不发） |
-| `--reward-duration-ms` | 50 | 奖励脉冲时长（毫秒） |
+| `--reward-amount` | 1 | 固件编码：每次脉冲的 unit 数（1–255） |
 | `--debug` | 关 | 调试：DEBUG 日志、完整堆栈 |
 | `--log-file` | 空 | 额外写一份滚动日志文件（每个会话目录总会有 `session.log`） |
 | `--auto-exit` / `--no-auto-exit` | 关 | 空白结束屏 2.5 s 后是否自动关闭 |
@@ -684,9 +697,10 @@ src/bci_mi_paradigm/
 │   ├── recorder.py      # CSV/JSON 写入，试次列由范式提供
 │   ├── markers.py       # 事件码、LSL 标记
 │   └── lsl.py           # LSL 出口（事件标记 / 状态流）、liblsl 配置
-├── reward/              # 奖励子系统：两个独立模块
-│   ├── policy.py        # 何时给：per_hit / ratio / none（返回 Reward 决策）
-│   └── sink.py          # 怎么送：serial / test / off（把决策送到硬件）
+├── reward/              # 奖励子系统：三个角色，互不越界
+│   ├── policy.py        # 何时给：per_hit / ratio / none（返回 RewardDecision）
+│   ├── sink.py          # 怎么送：serial / test / off（单位、编码、传输）
+│   └── system.py        # 会话级门面：组合策略/后端，计数并写记录回调
 └── panel/               # 共享 Web 控制台（API/SSE/运行队列，按当前范式生成表单）
     ├── __init__.py      # 对外导出
     ├── schema.py        # 表单组合与校验
@@ -700,7 +714,7 @@ Vue 3 + TypeScript + Vite + Naive UI 编写，构建产物分别写入对应范�
 `paradigms/<name>/webui/static/`；控制台按 `--paradigm` 选择要服务的 `webui` 包，在根路径
 `/` 提供。开发/构建见 [webui/README.md](<webui/README.md>)。
 
-依赖方向：`core` 不依赖 PsychoPy，也不依赖任何具体范式；`presentation`、`velocity_inputs` 只依赖 `core`；`recording` 依赖 `core`/`reward`；`reward` 只依赖 `core`；`paradigms/*` 可以使用共享层，但不能依赖 `app`/`panel`，范式之间也互不依赖；`app` 是唯一同时依赖所有子系统的组合根；`panel` 依赖 `core`/`reward`/`recording` 与范式注册表，不依赖 `app.runner`。
+依赖方向：`core` 不依赖 PsychoPy，也不依赖任何具体范式；`presentation`、`velocity_inputs` 只依赖 `core`；`recording` 依赖 `core`；`reward` 只依赖 `core`；`paradigms/*` 可以使用共享层，但不能依赖 `app`/`panel`，范式之间也互不依赖；`app` 是唯一同时依赖所有子系统的组合根；`panel` 依赖 `core`/`reward`/`recording` 与范式注册表，不依赖 `app.runner`。
 
 ## 注意事项
 

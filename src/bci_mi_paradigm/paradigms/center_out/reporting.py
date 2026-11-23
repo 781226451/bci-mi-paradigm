@@ -22,7 +22,8 @@ from ...recording.markers import (
     NullMarkerSink,
 )
 from ...recording.recorder import SessionRecorder
-from ...reward.sink import RewardSink, build_reward_sink
+from ...reward.sink import RewardBackend, build_reward_backend
+from ...reward.system import RewardRecord, RewardSystem
 from .config import CenterOutConfig
 from .geometry import Field
 from .session import ClickEvent, Target, TrialResult
@@ -89,25 +90,32 @@ class Reporter:
         recorder: SessionRecorder | None = None,
         marker_sink: MarkerSink | None = None,
         monitor: SessionMonitor | None = None,
-        reward_sink: RewardSink | None = None,
-        own_reward_sink: bool = True,
+        reward_backend: RewardBackend | None = None,
+        own_reward_backend: bool = True,
     ) -> None:
         self.cfg = config
         self.field = field_geometry
         self.rec = recorder
         self.markers = marker_sink or NullMarkerSink()
         self.monitor = monitor or NullMonitor()
-        self._owns_reward_sink = reward_sink is None or own_reward_sink
-        self.rewards = reward_sink or build_reward_sink(
+        self._owns_reward_backend = reward_backend is None or own_reward_backend
+        backend = reward_backend or build_reward_backend(
             config, recorder.dir if recorder is not None else None
         )
-        self.reward_count = 0
-        self.reward_total = 0
+        self.reward_system = RewardSystem(
+            config,
+            backend=backend,
+            journal=self._reward_record,
+            on_state=self._reward_state,
+            owns_backend=self._owns_reward_backend,
+        )
         self.monitor.update(
-            reward_mode=self.rewards.name,
+            reward_mode=backend.name,
             reward_policy=config.reward_policy,
             reward_count=0,
             reward_total=0,
+            reward_unit=backend.unit,
+            reward_errors=0,
         )
 
     # ------------------------------------------------------------------
@@ -346,44 +354,49 @@ class Reporter:
     # ------------------------------------------------------------------
     # reward
     # ------------------------------------------------------------------
-    def reward(
+    def reward_trial(
+        self, now: float, trial: TrialResult, *, block: int
+    ) -> RewardRecord | None:
+        """Ask the reward policy about one finished trial."""
+        return self.reward_system.on_trial(now, trial, block=block)
+
+    def _reward_record(
         self,
-        now: float,
+        record: RewardRecord,
         *,
-        amount: int,
-        duration_ms: int,
-        reason: str = "hit",
-        trial_index: int | None = None,
+        now: float,
+        trial_index: int | None,
     ) -> None:
-        if self.rewards.name == "off":
-            return
-        self.rewards.deliver(amount, duration_ms, reason)
-        self.reward_count += 1
-        self.reward_total += int(amount)
         if self.rec is not None:
             self.rec.reward(
                 now,
-                amount=int(amount),
-                duration_ms=int(duration_ms),
-                reason=reason,
+                magnitude=record.magnitude,
+                unit=record.unit,
+                amount=record.amount,
+                duration_ms=record.duration_ms,
+                backend=record.backend,
+                command=record.command,
+                status=record.status,
+                error=record.error,
+                reason=record.reason,
                 trial_index=trial_index,
-                sink=self.rewards.name,
             )
         self._event(
             "reward",
             now,
             target_index=trial_index,
-            detail={
-                "amount": int(amount),
-                "duration_ms": int(duration_ms),
-                "reason": reason,
-                "sink": self.rewards.name,
-            },
+            detail=record.as_detail(),
         )
+
+    def _reward_state(
+        self, count: int, total: float, errors: int, unit: str
+    ) -> None:
         self.monitor.update(
-            reward_mode=self.rewards.name,
-            reward_count=self.reward_count,
-            reward_total=self.reward_total,
+            reward_mode=self.reward_system.backend.name,
+            reward_count=count,
+            reward_total=total,
+            reward_errors=errors,
+            reward_unit=unit,
         )
 
     # ------------------------------------------------------------------
@@ -430,10 +443,9 @@ class Reporter:
         except Exception:  # noqa: BLE001 - teardown must not fail
             logger.exception("error closing event markers")
         try:
-            if self._owns_reward_sink:
-                self.rewards.close()
+            self.reward_system.close()
         except Exception:  # noqa: BLE001 - teardown must not fail
-            logger.exception("error closing the reward sink")
+            logger.exception("error closing the reward system")
 
     # ------------------------------------------------------------------
     def _event(

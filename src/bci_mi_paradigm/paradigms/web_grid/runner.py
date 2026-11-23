@@ -24,7 +24,6 @@ from ...core.monitor import NullMonitor, SessionMonitor
 from ...presentation.themes import get_theme
 from ...presentation.window import create_window
 from ...recording.markers import MarkerSink, build_marker_sink
-from ...reward.policy import build_reward_policy
 from ...velocity_inputs.router import InputReader
 from .config import WebGridConfig
 from .geometry import Cell, Layout
@@ -103,7 +102,7 @@ class WebGridApp:
         # A device connected from the web panel is shared by every session; it
         # is only used in serial mode (test/off keep their own behaviour).
         panel_device = (
-            getattr(self.monitor, "reward_sink", None)
+            getattr(self.monitor, "reward_backend", None)
             if config.reward == "serial"
             else None
         )
@@ -113,12 +112,9 @@ class WebGridApp:
             recorder=recorder,
             marker_sink=marker_sink,
             monitor=self.monitor,
-            reward_sink=panel_device,
-            own_reward_sink=False,
+            reward_backend=panel_device,
+            own_reward_backend=False,
         )
-        # "When to reward" is a strategy of its own, independent of how the
-        # pulse is delivered (serial / test / off).
-        self.reward_policy = build_reward_policy(config)
 
         # One engine per block; the shared RNG keeps blocks reproducible but
         # gives each block a different target sequence.
@@ -439,17 +435,9 @@ class WebGridApp:
                 self.renderer.flash_miss(click.cell, click.time)
         if outcome.trial is not None:
             self.reporter.trial(outcome.trial, block=self.block)
-            decision = self.reward_policy.on_trial(
-                outcome.trial, block=self.block, config=self.cfg
+            self.reporter.reward_trial(
+                outcome.trial.offset, outcome.trial, block=self.block
             )
-            if decision is not None:
-                self.reporter.reward(
-                    outcome.trial.offset,
-                    amount=decision.amount,
-                    duration_ms=decision.duration_ms,
-                    reason=decision.reason,
-                    trial_index=outcome.trial.index,
-                )
             if (
                 self.cfg.iti > 0
                 and self.engine.phase is Phase.ITI

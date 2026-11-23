@@ -18,8 +18,8 @@ class SessionMonitor(Protocol):
         """True when the experimenter asked to abort from the panel."""
 
     @property
-    def reward_sink(self) -> Any | None:
-        """A reward device the panel already connected, if any."""
+    def reward_backend(self) -> Any | None:
+        """A reward backend the panel already connected, if any."""
 
     def update(self, **fields: Any) -> None: ...
 
@@ -36,7 +36,7 @@ class NullMonitor:
     """Monitoring disabled: accepts everything, publishes nothing."""
 
     stop_requested = False
-    reward_sink = None
+    reward_backend = None
 
     def update(self, **fields: Any) -> None:
         return None

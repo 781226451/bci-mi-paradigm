@@ -46,10 +46,15 @@ _REWARD_FIELDS = [
     "trial_index",
     "utc",
     "monotonic_s",
+    "magnitude",
+    "unit",
     "amount",
     "duration_ms",
+    "backend",
+    "command",
+    "status",
+    "error",
     "reason",
-    "sink",
 ]
 
 
@@ -192,13 +197,18 @@ class SessionRecorder:
         self,
         t: float,
         *,
-        amount: int,
-        duration_ms: int,
+        magnitude: float,
+        unit: str,
+        amount: int | None,
+        duration_ms: int | None,
+        backend: str,
+        command: str,
+        status: str,
+        error: str | None,
         reason: str = "",
         trial_index: int | None = None,
-        sink: str = "",
     ) -> None:
-        """One row per delivered reward pulse."""
+        """One row per reward attempt (including immediate failures)."""
         if self._closed:
             return
         self._rewards.writerow(
@@ -209,10 +219,15 @@ class SessionRecorder:
                 "trial_index": trial_index if trial_index is not None else "",
                 "utc": _utc_now(),
                 "monotonic_s": f"{t:.6f}",
-                "amount": amount,
-                "duration_ms": duration_ms,
+                "magnitude": magnitude,
+                "unit": unit,
+                "amount": amount if amount is not None else "",
+                "duration_ms": duration_ms if duration_ms is not None else "",
+                "backend": backend,
+                "command": command,
+                "status": status,
+                "error": error or "",
                 "reason": reason,
-                "sink": sink,
             }
         )
         self._rewards_file.flush()

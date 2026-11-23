@@ -81,8 +81,8 @@ async function selfTest(): Promise<void> {
   message.value = "发送中…";
   message.value = await testReward({
     reward: mode.value,
-    reward_amount: form.values.reward_amount,
-    reward_duration_ms: form.values.reward_duration_ms,
+    reward_magnitude: form.values.reward_magnitude,
+    reward_unit: form.values.reward_unit,
   });
 }
 </script>

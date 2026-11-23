@@ -63,11 +63,11 @@ export async function testReward(payload: Record<string, unknown>): Promise<stri
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
     });
-    const data = (await response.json()) as { error?: string; command?: string; sink?: string };
+    const data = (await response.json()) as { error?: string; command?: string; backend?: string };
     if (!response.ok) {
       throw new Error(data.error ?? response.statusText);
     }
-    return `已发送：${data.command ?? ""}（${data.sink ?? ""}）`;
+    return `已发送：${data.command ?? ""}（${data.backend ?? ""}）`;
   } catch (err) {
     return `失败：${err instanceof Error ? err.message : String(err)}`;
   }

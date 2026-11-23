@@ -1,4 +1,4 @@
-"""Delivery strategies: serial / dry-run / off."""
+"""Reward backends: serial / dry-run / off."""
 
 from __future__ import annotations
 
@@ -10,10 +10,11 @@ import pytest
 
 from bci_mi_paradigm.paradigms.web_grid.config import WebGridConfig
 from bci_mi_paradigm.reward.sink import (
-    DryRunRewardSink,
-    NullRewardSink,
-    SerialRewardSink,
-    build_reward_sink,
+    DryRunRewardBackend,
+    OffRewardBackend,
+    RewardCommand,
+    SerialRewardBackend,
+    build_reward_backend,
     format_command,
 )
 
@@ -22,25 +23,56 @@ def test_format_command_default_protocol() -> None:
     assert format_command(2, 40) == "R 2 40\n"
 
 
-def test_build_reward_sink_selects_strategy(tmp_path: Path) -> None:
-    assert isinstance(
-        build_reward_sink(WebGridConfig(reward="off"), tmp_path), NullRewardSink
-    )
-    sink = build_reward_sink(WebGridConfig(reward="test"), tmp_path)
-    assert isinstance(sink, DryRunRewardSink)
+def test_build_reward_backend_selects_backend(tmp_path: Path) -> None:
+    off = build_reward_backend(WebGridConfig(reward="off"), tmp_path)
+    assert isinstance(off, OffRewardBackend)
+    assert off.active is False
+    assert off.records is False
+
+    test = build_reward_backend(WebGridConfig(reward="test"), tmp_path)
+    assert isinstance(test, DryRunRewardBackend)
+    assert test.unit == "pulse_ms"
+
     with pytest.raises(ValueError, match="unknown reward mode"):
-        build_reward_sink(WebGridConfig(reward="bogus"), tmp_path)
+        build_reward_backend(WebGridConfig(reward="bogus"), tmp_path)
 
 
-def test_dry_run_sink_records_exact_bytes(tmp_path: Path) -> None:
-    sink = build_reward_sink(WebGridConfig(reward="test"), tmp_path)
-    sink.deliver(1, 50, "hit")
-    sink.deliver(3, 20, "hit")
-    sink.close()
-    assert (tmp_path / "reward_out.txt").read_text(encoding="utf-8") == (
-        "R 1 50\nR 3 20\n"
+def test_dry_run_backend_records_exact_bytes(tmp_path: Path) -> None:
+    backend = build_reward_backend(
+        WebGridConfig(reward="test", reward_amount=3), tmp_path
     )
-    assert sink.sent == 2
+    backend.deliver(backend.encode(50))
+    backend.deliver(backend.encode(20))
+    backend.close()
+    assert (tmp_path / "reward_out.txt").read_text(encoding="utf-8") == (
+        "R 3 50\nR 3 20\n"
+    )
+    assert backend.sent == 2
+
+
+def test_backend_validates_unit_range_and_amount() -> None:
+    backend = DryRunRewardBackend(None, amount=1)
+    with pytest.raises(ValueError, match="outside"):
+        backend.validate(0)
+    with pytest.raises(ValueError, match="outside"):
+        backend.validate(5001)
+    with pytest.raises(ValueError, match="reward_amount"):
+        DryRunRewardBackend(None, amount=0)
+
+
+def test_serial_backend_writes_ascii_command(
+    fake_serial: "FakeSerial",
+) -> None:
+    backend = SerialRewardBackend("COM_TEST", 9600, amount=2)
+    command = backend.encode(30)
+    backend.deliver(command)
+    fake_serial.release.set()
+    deadline = time.time() + 5
+    while not fake_serial.written and time.time() < deadline:
+        time.sleep(0.01)
+    backend.close()
+    assert fake_serial.written == [b"R 2 30\n"]
+    assert fake_serial.closed is True
 
 
 class FakeSerial:
@@ -72,18 +104,6 @@ def fake_serial(monkeypatch: pytest.MonkeyPatch) -> FakeSerial:
     return fake
 
 
-def test_serial_sink_writes_ascii_command(fake_serial: FakeSerial) -> None:
-    sink = SerialRewardSink("COM_TEST", 9600)
-    sink.deliver(2, 30, "hit")
-    fake_serial.release.set()
-    deadline = time.time() + 5
-    while not fake_serial.written and time.time() < deadline:
-        time.sleep(0.01)
-    sink.close()
-    assert fake_serial.written == [b"R 2 30\n"]
-    assert fake_serial.closed is True
-
-
 def test_serial_failure_falls_back_to_dry_run(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -91,7 +111,25 @@ def test_serial_failure_falls_back_to_dry_run(
         raise OSError("port busy")
 
     monkeypatch.setattr("bci_mi_paradigm.reward.sink._open_serial", boom)
-    sink = build_reward_sink(WebGridConfig(reward="serial"), tmp_path)
-    assert isinstance(sink, DryRunRewardSink)
-    sink.deliver(1, 50)
+    backend = build_reward_backend(
+        WebGridConfig(reward="serial", reward_amount=1), tmp_path
+    )
+    assert isinstance(backend, DryRunRewardBackend)
+    backend.deliver(backend.encode(50))
     assert (tmp_path / "reward_out.txt").exists()
+
+
+def test_shared_backend_is_reused_by_the_factory(
+    fake_serial: FakeSerial,
+) -> None:
+    device = SerialRewardBackend("COM_TEST", 9600, amount=1)
+    config = WebGridConfig(reward="serial", reward_amount=4)
+    backend = build_reward_backend(config, None, device=device)
+    assert backend is device
+    assert backend.amount == 4
+
+
+def test_off_backend_does_not_encode_or_send() -> None:
+    backend = OffRewardBackend()
+    assert backend.encode(50) == RewardCommand("", None, None)
+    backend.deliver(RewardCommand("", None, None))

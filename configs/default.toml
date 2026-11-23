@@ -34,6 +34,13 @@ require_clean_git = false    # true = refuse to start from a dirty worktree
 # --- input ------------------------------------------------------------
 input = "mouse"              # mouse | demo | joystick | lsl
 
+# --- reward (experiment) ----------------------------------------------
+reward = "serial"            # serial | test | off
+reward_policy = "per_hit"    # per_hit | ratio | none
+reward_ratio = 2             # used by the "ratio" policy (FR-n)
+reward_magnitude = 50.0      # physical reward magnitude per payout
+reward_unit = "pulse_ms"     # physical unit of reward_magnitude
+
 # --- display ----------------------------------------------------------
 fullscreen = true
 window_width = 1280

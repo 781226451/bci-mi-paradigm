@@ -30,7 +30,7 @@ from bci_mi_paradigm.paradigms.center_out.settings import (
 )
 from bci_mi_paradigm.recording import markers
 from bci_mi_paradigm.recording.recorder import SessionRecorder
-from bci_mi_paradigm.reward.sink import NullRewardSink
+from bci_mi_paradigm.reward.sink import OffRewardBackend
 
 
 def make_trial() -> TrialResult:
@@ -316,7 +316,7 @@ def test_dwell_clicks_are_not_misclicks() -> None:
         start_radius=config.start_radius,
     )
     reporter = Reporter(
-        config, field, reward_sink=NullRewardSink(), own_reward_sink=False
+        config, field, reward_backend=OffRewardBackend(), own_reward_backend=False
     )
     try:
         target = Target(
@@ -382,8 +382,8 @@ def test_cue_and_go_are_published_as_markers() -> None:
         config,
         field,
         marker_sink=sink,
-        reward_sink=NullRewardSink(),
-        own_reward_sink=False,
+        reward_backend=OffRewardBackend(),
+        own_reward_backend=False,
     )
     try:
         target = Target(
