@@ -204,7 +204,7 @@ def test_reward_self_test_reports_a_closed_port(
         status, payload = _post(board, "/api/reward/test", {"reward": "serial"})
         assert status == 400
         assert "COM42" in payload["error"]
-        assert board.reward_status()["connected"] is False
+        assert board.reward_status()["session_owned"] is True
     finally:
         board.close()
 
@@ -219,7 +219,6 @@ def test_reward_configure_and_self_test(
         station, "/api/reward/connect", {"port": "COM_TEST", "baud": 115200}
     )
     assert status == 200
-    assert payload["connected"] is False
     assert payload["session_owned"] is True
     assert (payload["port"], payload["baud"]) == ("COM_TEST", 115200)
 
@@ -238,7 +237,7 @@ def test_reward_configure_and_self_test(
 
     status, payload = _post(station, "/api/reward/disconnect", {})
     assert status == 200
-    assert payload["connected"] is False
+    assert payload["session_owned"] is True
     assert payload["port"] == "COM3"
 
 

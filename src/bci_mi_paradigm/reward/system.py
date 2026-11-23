@@ -239,6 +239,9 @@ class RewardSystem:
         """Drain asynchronous backend results and update the counters."""
         if self._closed:
             return []
+        return self._drain()
+
+    def _drain(self) -> list[DeliveryReport]:
         reports = self.backend.poll()
         for report in reports:
             magnitude = self._pending.pop(report.reward_id, None)
@@ -273,12 +276,11 @@ class RewardSystem:
             self.backend.close()
         except Exception:  # noqa: BLE001 - teardown must not fail
             logger.exception("could not close the reward backend")
-        self._closed = False  # poll must still see reports after close
-        self.poll()
+        self._drain()
         # The backend reports its in-flight command as ERROR on close timeout;
         # give that report a short, bounded window to land.
         deadline = time.monotonic() + 0.2
         while self._pending and time.monotonic() < deadline:
             time.sleep(0.005)
-            self.poll()
+            self._drain()
         self._closed = True

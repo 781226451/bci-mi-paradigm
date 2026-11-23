@@ -73,9 +73,9 @@ const info = computed(() => {
   const config = cfg.value;
   const reward =
     config.reward === "serial"
-      ? station.rewardDevice?.connected
-        ? `串口 ${station.rewardDevice.port} @ ${station.rewardDevice.baud}`
-        : "串口（未连接）"
+      ? station.rewardDevice?.port
+        ? `串口 ${station.rewardDevice.port} @ ${station.rewardDevice.baud}（运行时打开）`
+        : "串口（未配置）"
       : config.reward === "test"
         ? "test（不占用串口）"
         : config.reward === "off"

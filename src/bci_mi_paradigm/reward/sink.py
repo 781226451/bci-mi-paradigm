@@ -88,7 +88,6 @@ class RewardBackend(Protocol):
     min_magnitude: float
     max_magnitude: float
     active: bool
-    records: bool
 
     def validate(self, magnitude: float) -> None: ...
 
@@ -127,7 +126,6 @@ class OffRewardBackend:
     min_magnitude = MIN_MAGNITUDE
     max_magnitude = MAX_MAGNITUDE
     active = False
-    records = False
 
     def validate(self, magnitude: float) -> None:
         return None
@@ -153,7 +151,6 @@ class DryRunRewardBackend:
     min_magnitude = MIN_MAGNITUDE
     max_magnitude = MAX_MAGNITUDE
     active = True
-    records = True
 
     def __init__(self, directory: Path | None = None, *, amount: int = 1) -> None:
         self.amount = _validate_amount(amount)
@@ -161,7 +158,6 @@ class DryRunRewardBackend:
         if directory is not None:
             directory.mkdir(parents=True, exist_ok=True)
             self.path = directory / "reward_out.txt"
-        self.sent = 0
         self.dispatched = 0
         self.errors = 0
         self.dropped = 0
@@ -180,7 +176,6 @@ class DryRunRewardBackend:
         )
 
     def deliver(self, command: RewardCommand) -> DeliveryStatus:
-        self.sent += 1
         logger.info(
             "[reward:test] {} <- amount={} duration={}ms",
             command.text.rstrip("\n"),
@@ -213,7 +208,6 @@ class SerialRewardBackend:
     min_magnitude = MIN_MAGNITUDE
     max_magnitude = MAX_MAGNITUDE
     active = True
-    records = True
 
     def __init__(
         self,

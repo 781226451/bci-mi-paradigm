@@ -304,7 +304,6 @@ class Station:
     def reward_status(self) -> dict[str, Any]:
         with self._cond:
             return {
-                "connected": False,
                 "session_owned": True,
                 "port": self._reward_port,
                 "baud": self._reward_baud,

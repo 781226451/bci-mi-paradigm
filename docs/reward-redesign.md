@@ -188,7 +188,6 @@ class RewardBackend(Protocol):
     min_magnitude: float
     max_magnitude: float
     active: bool      # off = False；test/serial = True
-    records: bool     # off = False；test/serial = True
 
     def validate(self, magnitude: float) -> None: ...
     def encode(self, magnitude: float, *, reward_id: int = 0) -> RewardCommand: ...
@@ -199,7 +198,7 @@ class RewardBackend(Protocol):
 
 - `SerialRewardBackend`：`deliver` 只把 `RewardCommand` 放进有界队列并返回 `QUEUED`；writer 线程写串口成功后报告 `DISPATCHED`，失败报告 `ERROR`；队列满返回 `DROPPED`；`close` 先排空队列，未写出的命令报告 `DROPPED`。若 close 超时后 writer 仍在写，in-flight 命令报告 `ERROR`（`backend close timeout; delivery unknown`），不留下 pending。
 - `DryRunRewardBackend`（`test`）：同步写 `reward_out.txt`，返回 `DISPATCHED`。
-- `OffRewardBackend`（`off`）：`active=False`、`records=False`；不发送、不记录。
+- `OffRewardBackend`（`off`）：`active=False`；不发送、不记录。
 - 工厂 `build_reward_backend(config, output_dir)`；不保留旧名 `build_reward_sink`。
 - `RewardSystem` 构造时调用 `backend.validate(config.reward_magnitude)`，单位/范围错误在会话开始前抛出。
 - `deliver` 只处理“已经验证过的命令”；即时异常（test 写文件失败等）由 `RewardSystem` 捕获，记为 `status="error"` 并继续 session，不让一次奖励失败终止实验。
@@ -322,7 +321,7 @@ subject, session_id, block, reward_id, status, error, latency_ms, utc
 - `reward` 事件 detail 包含 `reward_id/magnitude/unit/amount/duration/backend/command/status/error/reason`；
 - `summary.json` 的 `results.reward` 包含 `accepted/total/dispatched/dispatched_total/errors/dropped/pending/unit`；
 - `reward_count` = accepted；`reward_dispatched` = dispatched；`reward_errors` / `reward_dropped` 分别统计失败与丢弃；
-- WebUI KPI 显示“奖励次数 / 已下发 / 累计奖励（单位）/ 奖励错误 / 奖励丢弃”。
+- WebUI KPI 显示“奖励请求 / 已下发 / 累计请求（单位）/ 奖励错误 / 奖励丢弃”。
 
 > 这是语义变化：旧数据 `reward_total` 是累计 amount，新数据是累计物理强度。README 和数据文档要注明。
 
@@ -454,7 +453,7 @@ subject, session_id, block, reward_id, status, error, latency_ms, utc
 - 非法单位、超范围强度在会话开始前失败，错误可读。
 - `serial` 发送 `R amount duration`；`test` 写 `reward_out.txt`；`off` 不发送、不写奖励行。
 - `rewards.csv` 同时包含 magnitude/unit/amount/duration/sink/command/reason。
-- 面板可自检并按单位显示累计奖励。
+- 面板可自检并按单位显示累计请求奖励。
 - 新增一个不同单位/不同协议的后端时，不需要改 `RewardPolicy` 和 `RewardSystem` 的调度逻辑。
 - 两个范式行为一致，全量测试和 e2e 通过。
 - 旧配置迁移路径清晰，旧数据仍可读。

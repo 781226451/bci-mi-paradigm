@@ -98,7 +98,7 @@ def test_reporter_without_recorder_still_delivers(tmp_path: Path) -> None:
         reward_backend=backend,
     )
     reporter.reward_system.deliver(0.5, RewardDecision(reason="hit"))
-    assert backend.sent == 1
+    assert backend.dispatched == 1
     assert reporter.reward_system.total == pytest.approx(50.0)
     reporter.close()
 
@@ -124,7 +124,6 @@ def test_failed_delivery_is_recorded_as_error(tmp_path: Path) -> None:
     class BrokenBackend(OffRewardBackend):
         name = "test"
         active = True
-        records = True
 
         def validate(self, magnitude: float) -> None:
             return None
@@ -172,7 +171,6 @@ def test_reward_system_polls_queued_delivery_reports() -> None:
         min_magnitude = 1.0
         max_magnitude = 5000.0
         active = True
-        records = True
 
         def __init__(self) -> None:
             self.reports = [
@@ -220,7 +218,6 @@ def test_async_delivery_outcome_is_logged(tmp_path: Path) -> None:
         min_magnitude = 1.0
         max_magnitude = 5000.0
         active = True
-        records = True
 
         def __init__(self) -> None:
             self.reports: list[DeliveryReport] = []

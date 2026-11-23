@@ -28,7 +28,6 @@ def test_build_reward_backend_selects_backend(tmp_path: Path) -> None:
     off = build_reward_backend(WebGridConfig(reward="off"), tmp_path)
     assert isinstance(off, OffRewardBackend)
     assert off.active is False
-    assert off.records is False
 
     test = build_reward_backend(WebGridConfig(reward="test"), tmp_path)
     assert isinstance(test, DryRunRewardBackend)
@@ -48,7 +47,6 @@ def test_dry_run_backend_records_exact_bytes(tmp_path: Path) -> None:
     assert (tmp_path / "reward_out.txt").read_text(encoding="utf-8") == (
         "R 3 50\nR 3 20\n"
     )
-    assert backend.sent == 2
     assert backend.dispatched == 2
 
 

@@ -135,7 +135,6 @@ export interface LslStatus {
 }
 
 export interface RewardDeviceStatus {
-  connected: boolean;
   session_owned: boolean;
   port: string;
   baud: number;

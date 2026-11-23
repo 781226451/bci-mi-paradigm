@@ -3,7 +3,6 @@
 import { station } from "@/stores/station";
 
 export interface DeviceStatus {
-  connected: boolean;
   session_owned: boolean;
   port: string;
   baud: number;
@@ -14,7 +13,6 @@ export interface DeviceStatus {
 export function device(): DeviceStatus {
   return (
     station.rewardDevice ?? {
-      connected: false,
       session_owned: true,
       port: "",
       baud: 9600,
@@ -33,19 +31,6 @@ export async function connectReward(port: string, baud: number): Promise<string>
     });
     const data = (await response.json()) as { error?: string };
     if (!response.ok) {
-      throw new Error(data.error ?? response.statusText);
-    }
-    return "";
-  } catch (err) {
-    return err instanceof Error ? err.message : String(err);
-  }
-}
-
-export async function disconnectReward(): Promise<string> {
-  try {
-    const response = await fetch("/api/reward/disconnect", { method: "POST" });
-    if (!response.ok) {
-      const data = (await response.json()) as { error?: string };
       throw new Error(data.error ?? response.statusText);
     }
     return "";

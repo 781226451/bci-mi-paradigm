@@ -441,6 +441,7 @@ uv run webgrid `
   ```
 
 - 串口是**每个 session 独占**的：实验启动时打开，实验结束关闭；面板不保留长期连接，所以不同 session 的发送队列、报告和计数不会串。面板里保存的端口/波特率会应用到下一次 serial session。
+- 部分 Arduino 在串口打开时会因 DTR 复位；如果奖励设备需要预热/初始化，请在硬件侧确认或在启动流程中留出稳定时间。
 - 对话框打开时会用上一次（或配置文件）的端口/波特率预填；切到 `test` / `off` 时不会打开串口。
 - `reward_amount`（固件 unit 数）属于设备配置，不在页面上；需要时写进 `configs/reward.toml` 或用 `--reward-amount`。
 
@@ -491,7 +492,7 @@ void loop() {
 - 串口写入在**独立线程**里完成，渲染循环不会因为 UART 阻塞而掉帧。
 - 每次奖励尝试都会写 `rewards.csv` 和 `events.csv`（事件名 `reward`），包含 `reward_id/magnitude/unit/status/error`；异步的 `dispatched/error/dropped` 结果写入 `reward_delivery.csv`，包含 `latency_ms`（入队到写完成）和写出时的 `utc`，用 `reward_id` 关联；`test` 模式还多一份 `reward_out.txt` 保存原始字节。
 - 串口没有设备 ACK：`dispatched` 只表示“已写入串口”，不保证 Arduino 执行；不要把它当成“奖励已送达”。
-- 网页控制台分“奖励设备”（交付后端 + 奖励串口配置里的端口/波特率）与“奖励策略”（策略、N、强度、单位）两组，实时面板显示**奖励次数 / 已下发 / 累计奖励（带单位）/ 奖励错误 / 奖励丢弃 / 当前通道与策略**。
+- 网页控制台分“奖励设备”（交付后端 + 奖励串口配置里的端口/波特率）与“奖励策略”（策略、N、强度、单位）两组，实时面板显示**奖励请求 / 已下发 / 累计请求（带单位）/ 奖励错误 / 奖励丢弃 / 当前通道与策略**。
 - 新增发放策略只需实现 `on_trial()` 并返回 `RewardDecision`；新增交付后端只需实现 `RewardBackend` 的 `validate/encode/deliver/close` 并注册工厂。
 
 ## 数据文件
