@@ -14,6 +14,7 @@ does not import the recording or panel layers; callers pass callbacks.
 
 from __future__ import annotations
 
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, Protocol
@@ -274,4 +275,10 @@ class RewardSystem:
             logger.exception("could not close the reward backend")
         self._closed = False  # poll must still see reports after close
         self.poll()
+        # The backend reports its in-flight command as ERROR on close timeout;
+        # give that report a short, bounded window to land.
+        deadline = time.monotonic() + 0.2
+        while self._pending and time.monotonic() < deadline:
+            time.sleep(0.005)
+            self.poll()
         self._closed = True

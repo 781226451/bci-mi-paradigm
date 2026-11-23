@@ -197,7 +197,7 @@ class RewardBackend(Protocol):
     def close(self) -> None: ...
 ```
 
-- `SerialRewardBackend`：`deliver` 只把 `RewardCommand` 放进有界队列并返回 `QUEUED`；writer 线程写串口成功后报告 `DISPATCHED`，失败报告 `ERROR`；队列满返回 `DROPPED`；`close` 先排空队列，未写出的命令报告 `DROPPED`。
+- `SerialRewardBackend`：`deliver` 只把 `RewardCommand` 放进有界队列并返回 `QUEUED`；writer 线程写串口成功后报告 `DISPATCHED`，失败报告 `ERROR`；队列满返回 `DROPPED`；`close` 先排空队列，未写出的命令报告 `DROPPED`。若 close 超时后 writer 仍在写，in-flight 命令报告 `ERROR`（`backend close timeout; delivery unknown`），不留下 pending。
 - `DryRunRewardBackend`（`test`）：同步写 `reward_out.txt`，返回 `DISPATCHED`。
 - `OffRewardBackend`（`off`）：`active=False`、`records=False`；不发送、不记录。
 - 工厂 `build_reward_backend(config, output_dir)`；不保留旧名 `build_reward_sink`。

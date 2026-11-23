@@ -111,10 +111,12 @@ class FakeSerial:
         self.written: list[bytes] = []
         self.closed = False
         self.release = threading.Event()
+        self.started = threading.Event()
         self.fail: Exception | None = None
 
     def write(self, data: bytes) -> int:
-        self.release.wait(2)
+        self.started.set()
+        self.release.wait(5)
         if self.fail is not None:
             raise self.fail
         self.written.append(data)
@@ -148,6 +150,26 @@ def test_serial_open_failure_rejects_start(
             WebGridConfig(reward="serial", reward_amount=1), tmp_path
         )
     assert not (tmp_path / "reward_out.txt").exists()
+
+
+def test_close_timeout_marks_in_flight_as_error(
+    fake_serial: "FakeSerial",
+) -> None:
+    backend = SerialRewardBackend(
+        "COM_TEST", 9600, amount=1, close_timeout=0.05
+    )
+    assert backend.deliver(backend.encode(30, reward_id=11)) is DeliveryStatus.QUEUED
+    assert fake_serial.started.wait(1)
+    backend.close()
+    reports = backend.poll()
+    assert backend.errors == 1
+    assert len(reports) == 1
+    assert reports[0].status is DeliveryStatus.ERROR
+    assert reports[0].reward_id == 11
+    assert "close timeout" in (reports[0].error or "")
+    fake_serial.release.set()
+    time.sleep(0.05)
+    assert backend.poll() == []
 
 
 def test_each_session_builds_its_own_serial_backend(

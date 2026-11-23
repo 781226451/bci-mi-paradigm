@@ -222,6 +222,7 @@ class SerialRewardBackend:
         *,
         amount: int = 1,
         write_timeout: float = 1.0,
+        close_timeout: float = 2.0,
     ) -> None:
         self.port = port
         self.baud = int(baud)
@@ -231,6 +232,10 @@ class SerialRewardBackend:
         self.errors = 0
         self.dropped = 0
         self._closed = False
+        self._close_timeout = float(close_timeout)
+        self._in_flight: RewardCommand | None = None
+        self._timed_out = False
+        self._timed_out_reported: set[int] = set()
         self._lock = threading.Lock()
         self._serial = _open_serial(port, self.baud, write_timeout)
         self._queue: Queue[RewardCommand] = Queue(maxsize=QUEUE_MAXSIZE)
@@ -314,31 +319,67 @@ class SerialRewardBackend:
                 if self._stop.is_set():
                     break
                 continue
+            with self._lock:
+                self._in_flight = command
             try:
                 self._serial.write(command.text.encode("ascii", "replace"))
                 self._serial.flush()
             except Exception as exc:  # noqa: BLE001 - never kill the session
                 latency_ms = _elapsed_ms(command.enqueued_at)
                 with self._lock:
-                    self.errors += 1
-                self._report(
-                    DeliveryStatus.ERROR,
-                    f"{type(exc).__name__}: {exc}",
-                    reward_id=command.reward_id,
-                    latency_ms=latency_ms,
-                )
-                logger.error(
-                    "could not send reward {!r}: {}", command.text.rstrip(), exc
-                )
+                    self._in_flight = None
+                    timed_out = self._timed_out
+                    already = command.reward_id in self._timed_out_reported
+                    if timed_out and not already:
+                        self._timed_out_reported.add(command.reward_id)
+                        self.errors += 1
+                    if not timed_out:
+                        self.errors += 1
+                if timed_out:
+                    if not already:
+                        self._report(
+                            DeliveryStatus.ERROR,
+                            "backend close timeout; delivery unknown",
+                            reward_id=command.reward_id,
+                            latency_ms=latency_ms,
+                        )
+                else:
+                    self._report(
+                        DeliveryStatus.ERROR,
+                        f"{type(exc).__name__}: {exc}",
+                        reward_id=command.reward_id,
+                        latency_ms=latency_ms,
+                    )
+                    logger.error(
+                        "could not send reward {!r}: {}",
+                        command.text.rstrip(),
+                        exc,
+                    )
             else:
                 latency_ms = _elapsed_ms(command.enqueued_at)
                 with self._lock:
-                    self.dispatched += 1
-                self._report(
-                    DeliveryStatus.DISPATCHED,
-                    reward_id=command.reward_id,
-                    latency_ms=latency_ms,
-                )
+                    self._in_flight = None
+                    timed_out = self._timed_out
+                    already = command.reward_id in self._timed_out_reported
+                    if timed_out and not already:
+                        self._timed_out_reported.add(command.reward_id)
+                        self.errors += 1
+                    if not timed_out:
+                        self.dispatched += 1
+                if timed_out:
+                    if not already:
+                        self._report(
+                            DeliveryStatus.ERROR,
+                            "backend close timeout; delivery unknown",
+                            reward_id=command.reward_id,
+                            latency_ms=latency_ms,
+                        )
+                else:
+                    self._report(
+                        DeliveryStatus.DISPATCHED,
+                        reward_id=command.reward_id,
+                        latency_ms=latency_ms,
+                    )
 
     def _drop_remaining(self) -> None:
         while True:
@@ -360,10 +401,26 @@ class SerialRewardBackend:
         self._closed = True
         self._stop.set()
         if self._thread.is_alive():
-            self._thread.join(timeout=2.0)
-        # Drain whatever the writer could not finish (including a dead thread)
-        # and report it as dropped instead of silently leaving it pending.
+            self._thread.join(timeout=self._close_timeout)
+        timed_out = self._thread.is_alive()
+        in_flight: RewardCommand | None = None
+        report_timeout = False
+        if timed_out:
+            with self._lock:
+                self._timed_out = True
+                in_flight = self._in_flight
+                if in_flight is not None and in_flight.reward_id not in self._timed_out_reported:
+                    self._timed_out_reported.add(in_flight.reward_id)
+                    self.errors += 1
+                    report_timeout = True
         self._drop_remaining()
+        if in_flight is not None and report_timeout:
+            self._report(
+                DeliveryStatus.ERROR,
+                "backend close timeout; delivery unknown",
+                reward_id=in_flight.reward_id,
+                latency_ms=_elapsed_ms(in_flight.enqueued_at),
+            )
         try:
             self._serial.close()
         except Exception as exc:  # noqa: BLE001 - teardown must not fail
