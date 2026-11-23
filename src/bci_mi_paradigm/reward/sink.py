@@ -426,12 +426,8 @@ def build_reward_backend(
         return SerialRewardBackend(
             port, baud, amount=getattr(config, "reward_amount", 1)
         )
-    except Exception as exc:  # noqa: BLE001 - hardware is optional
-        logger.error(
-            "reward serial port {} unavailable ({}); falling back to test mode",
-            port,
-            exc,
-        )
-        return DryRunRewardBackend(
-            directory, amount=getattr(config, "reward_amount", 1)
-        )
+    except Exception as exc:  # noqa: BLE001 - report, but never silently degrade
+        logger.error("reward serial port {} unavailable: {}", port, exc)
+        raise RuntimeError(
+            f"无法打开奖励串口 {port}: {exc}"
+        ) from exc

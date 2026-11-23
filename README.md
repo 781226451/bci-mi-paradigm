@@ -367,7 +367,7 @@ uv run webgrid --reward test --reward-policy ratio --reward-ratio 3 `
 | `test` | 不接硬件，把**将要发送的原始字节**写入会话目录的 `reward_out.txt` 并打日志 |
 | `off` | 丢弃奖励，同时不写 `rewards.csv`（不虚报奖励） |
 
-默认串口参数：`COM3`、9600 波特；串口打不开时会**自动降级为 `test` 并报 ERROR**，实验照常跑完。
+默认串口参数：`COM3`、9600 波特；串口打不开时**直接拒绝启动并报错**，不会静默降级为 `test`。
 
 串口发送是异步的：主线程只把命令放进有界队列（`queued`），专用 background writer 线程负责写串口（`dispatched`），写失败记为 `error`，队列满/关闭丢弃记为 `dropped`。`RewardSystem.poll()` 在每个 trial 和会话结束时收集这些结果，写入 `reward_delivery.csv` 和 `summary.json`；`reward_count/reward_total` 统计已接受/入队的奖励，`reward_dispatched` 单独统计已下发次数。没有设备 ACK，因此 `dispatched` 只是主机侧已写出。
 

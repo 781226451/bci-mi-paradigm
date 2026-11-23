@@ -249,7 +249,9 @@ def test_paradigm_command_pins_center_out(capsys) -> None:
 def test_preview_builds_a_target_frame(tmp_path) -> None:
     """The visual-QC frame can be rendered without starting a session."""
     paradigm = get_paradigm("center_out")
-    path = paradigm.preview(CenterOutConfig(), tmp_path / "preview.png")
+    path = paradigm.preview(
+        CenterOutConfig(reward="off"), tmp_path / "preview.png"
+    )
     assert path.is_file() and path.stat().st_size > 1000
 
 

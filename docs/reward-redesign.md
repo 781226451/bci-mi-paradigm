@@ -420,7 +420,7 @@ subject, session_id, block, reward_id, status, error, latency_ms, utc
 
 - 全量 `pytest`；
 - Playwright e2e（两个范式）；
-- 手工验证：`serial`（无硬件时降级）、`test`、`off`、ratio、非法单位/范围；
+- 手工验证：`serial`（无硬件时拒绝启动，不降级）、`test`、`off`、ratio、非法单位/范围；
 - 迁移旧配置样例。
 
 ## 11. 测试矩阵

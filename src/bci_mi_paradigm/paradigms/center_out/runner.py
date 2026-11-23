@@ -103,13 +103,17 @@ class CenterOutApp:
         except BaseException:
             self.win.close()
             raise
-        self.reporter = Reporter(
-            config,
-            self.field,
-            recorder=recorder,
-            marker_sink=marker_sink,
-            monitor=self.monitor,
-        )
+        try:
+            self.reporter = Reporter(
+                config,
+                self.field,
+                recorder=recorder,
+                marker_sink=marker_sink,
+                monitor=self.monitor,
+            )
+        except BaseException:
+            self.win.close()
+            raise
 
         self._rng = random.Random(config.seed)
         self.block = 1

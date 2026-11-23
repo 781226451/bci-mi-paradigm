@@ -99,13 +99,17 @@ class WebGridApp:
         except BaseException:
             self.win.close()
             raise
-        self.reporter = Reporter(
-            config,
-            self.layout,
-            recorder=recorder,
-            marker_sink=marker_sink,
-            monitor=self.monitor,
-        )
+        try:
+            self.reporter = Reporter(
+                config,
+                self.layout,
+                recorder=recorder,
+                marker_sink=marker_sink,
+                monitor=self.monitor,
+            )
+        except BaseException:
+            self.win.close()
+            raise
 
         # One engine per block; the shared RNG keeps blocks reproducible but
         # gives each block a different target sequence.

@@ -136,19 +136,18 @@ def fake_serial(monkeypatch: pytest.MonkeyPatch) -> FakeSerial:
     return fake
 
 
-def test_serial_failure_falls_back_to_dry_run(
+def test_serial_open_failure_rejects_start(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     def boom(*_a: object, **_k: object) -> None:
         raise OSError("port busy")
 
     monkeypatch.setattr("bci_mi_paradigm.reward.sink._open_serial", boom)
-    backend = build_reward_backend(
-        WebGridConfig(reward="serial", reward_amount=1), tmp_path
-    )
-    assert isinstance(backend, DryRunRewardBackend)
-    backend.deliver(backend.encode(50))
-    assert (tmp_path / "reward_out.txt").exists()
+    with pytest.raises(RuntimeError, match="无法打开奖励串口"):
+        build_reward_backend(
+            WebGridConfig(reward="serial", reward_amount=1), tmp_path
+        )
+    assert not (tmp_path / "reward_out.txt").exists()
 
 
 def test_each_session_builds_its_own_serial_backend(
