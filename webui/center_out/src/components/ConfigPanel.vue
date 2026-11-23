@@ -9,9 +9,13 @@ import { clearMessages, form, isBusy, loadConfig, resetConfig, startRun, stopRun
 import { station } from "@/stores/station";
 
 const busy = computed(() => isBusy());
-const canStart = computed(() => form.control && !busy.value && form.loaded);
+const canStart = computed(
+  () => form.control && !busy.value && form.loaded && !form.starting,
+);
 const canStop = computed(() => form.control && busy.value && station.status !== "stopping");
-const canReset = computed(() => form.control && !busy.value && form.loaded);
+const canReset = computed(
+  () => form.control && !busy.value && form.loaded && !form.starting,
+);
 
 onMounted(() => {
   if (!form.loaded) {
@@ -23,7 +27,7 @@ onMounted(() => {
 <template>
   <n-card title="实验参数" size="small">
     <template #header-extra>
-      <span class="status">{{ busy ? "实验进行中，参数已锁定" : "修改后点“启动实验”" }}</span>
+      <span class="status">{{ form.starting ? "正在启动实验…" : busy ? "实验进行中，参数已锁定" : "修改后点“启动实验”" }}</span>
     </template>
 
     <n-alert
@@ -37,7 +41,7 @@ onMounted(() => {
     </n-alert>
     <n-alert
       v-else-if="form.message"
-      type="success"
+      type="info"
       closable
       class="msg"
       @close="clearMessages"

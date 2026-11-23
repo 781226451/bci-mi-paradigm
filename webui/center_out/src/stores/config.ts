@@ -1,8 +1,10 @@
 // Parameter form state: schema, current values and the start/stop actions.
 
-import { reactive } from "vue";
+import { reactive, watch } from "vue";
 
 import { station } from "@/stores/station";
+
+const STARTING_MESSAGE = "正在启动实验，等待实验窗口…";
 
 export interface FieldSchema {
   name: string;
@@ -55,6 +57,32 @@ export const form = reactive<ConfigStore>({
   message: "",
   starting: false,
 });
+
+// The /api/start response only means "queued"; the session may still fail while
+// opening the window/backend. Keep the start button in its loading state and
+// replace the neutral message only when the live state confirms success/failure.
+watch(
+  () => station.status,
+  (status) => {
+    if (status !== "idle") {
+      form.starting = false;
+      if (form.message === STARTING_MESSAGE) {
+        form.message = "";
+      }
+    }
+  },
+);
+watch(
+  () => station.state.error,
+  (error) => {
+    if (error) {
+      form.starting = false;
+      if (form.message === STARTING_MESSAGE) {
+        form.message = "";
+      }
+    }
+  },
+);
 
 const SOURCE_LABELS: Record<string, string> = {
   default: "默认",
@@ -151,6 +179,7 @@ export async function startRun(): Promise<void> {
   form.starting = true;
   form.error = "";
   form.message = "";
+  let accepted = false;
   try {
     const response = await fetch("/api/start", {
       method: "POST",
@@ -161,11 +190,14 @@ export async function startRun(): Promise<void> {
     if (!response.ok) {
       throw new Error(data.error ?? response.statusText);
     }
-    form.message = "已启动，正在打开实验窗口…";
+    accepted = true;
+    form.message = STARTING_MESSAGE;
   } catch (err) {
     form.error = `无法启动：${err instanceof Error ? err.message : String(err)}`;
   } finally {
-    form.starting = false;
+    if (!accepted) {
+      form.starting = false;
+    }
   }
 }
 
