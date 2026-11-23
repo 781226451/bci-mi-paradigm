@@ -242,6 +242,16 @@ def test_reward_configure_and_self_test(
     assert payload["port"] == "COM3"
 
 
+def test_panel_reward_port_applies_to_the_session(station: Station) -> None:
+    status, _ = _post(
+        station, "/api/reward/connect", {"port": "COM_TEST", "baud": 115200}
+    )
+    assert status == 200
+    config = station.start({})
+    assert config["reward_port"] == "COM_TEST"
+    assert config["reward_baud"] == 115200
+
+
 def test_reward_connect_rejects_a_bad_baud_rate(station: Station) -> None:
     status, payload = _post(
         station, "/api/reward/connect", {"port": "COM_TEST", "baud": 12}

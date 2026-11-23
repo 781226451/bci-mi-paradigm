@@ -14,6 +14,7 @@ import time
 import webbrowser
 from collections import deque
 from collections.abc import Callable, Mapping
+from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any
 
@@ -816,12 +817,26 @@ class Station:
         if blocked:
             raise ValueError(f"启动参数不能在面板中修改: {', '.join(blocked)}")
         config = coerce_params(payload, self.base_config, self.paradigm)
+        with self._cond:
+            reward_port = self._reward_port
+            reward_baud = self._reward_baud
+        if config.reward == "serial":
+            # Port/baud are device fields, not form fields, but the panel's
+            # configuration must apply to the session that is about to open it.
+            config = replace(
+                config, reward_port=reward_port, reward_baud=reward_baud
+            )
         sources = {
             name: SOURCE_WEBUI
             for name in payload
             if name in self._fields
             and getattr(config, name) != getattr(self.base_config, name)
         }
+        if config.reward == "serial":
+            if reward_port != self.base_config.reward_port:
+                sources["reward_port"] = SOURCE_WEBUI
+            if reward_baud != self.base_config.reward_baud:
+                sources["reward_baud"] = SOURCE_WEBUI
         config_files = {
             name: path
             for name, path in self.base_config_files.items()

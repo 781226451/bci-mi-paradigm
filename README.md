@@ -440,7 +440,7 @@ uv run webgrid `
   检测到：COM6, COM7
   ```
 
-- 串口是**每个 session 独占**的：实验启动时打开，实验结束关闭；面板不保留长期连接，所以不同 session 的发送队列、报告和计数不会串。
+- 串口是**每个 session 独占**的：实验启动时打开，实验结束关闭；面板不保留长期连接，所以不同 session 的发送队列、报告和计数不会串。面板里保存的端口/波特率会应用到下一次 serial session。
 - 对话框打开时会用上一次（或配置文件）的端口/波特率预填；切到 `test` / `off` 时不会打开串口。
 - `reward_amount`（固件 unit 数）属于设备配置，不在页面上；需要时写进 `configs/reward.toml` 或用 `--reward-amount`。
 
