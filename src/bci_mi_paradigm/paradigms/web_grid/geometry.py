@@ -152,6 +152,17 @@ class Layout:
     def clamp_norm(self, nx: float, ny: float) -> tuple[float, float]:
         return min(1.0, max(-1.0, nx)), min(1.0, max(-1.0, ny))
 
+    def clamp_to_board_px(self, x: float, y: float) -> tuple[float, float]:
+        """Clamp a pixel coordinate to the board rectangle.
+
+        Used when the cursor must not leave the grid: a point in the margin
+        around the board is pulled back to the board's outer edge.
+        """
+        return (
+            min(self.right, max(self.left, x)),
+            min(self.top, max(self.bottom, y)),
+        )
+
     # ------------------------------------------------------------------
     def _check_cell(self, cell: Cell) -> None:
         if not (0 <= cell.row < self.rows and 0 <= cell.col < self.cols):

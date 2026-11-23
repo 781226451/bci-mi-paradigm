@@ -24,6 +24,7 @@ class WebGridConfig(BaseConfig):
     cols: int = 12
     targets: int = 40  # trials (targets) per block
     selection: str = "click"  # click | dwell
+    clamp_cursor_to_grid: bool = False  # keep the cursor inside the grid board
     dwell_time: float = 1.0
     trial_timeout: float = 15.0  # 0 disables the per-target timeout
     iti: float = 0.0  # inter-trial rest (blank grid, no target) after a trial

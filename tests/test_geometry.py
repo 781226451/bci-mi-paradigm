@@ -59,6 +59,18 @@ def test_dense_grid_rejected_for_small_window() -> None:
         Layout.create(640, 480, 60, 60)
 
 
+def test_clamp_to_board_keeps_points_on_the_board() -> None:
+    layout = Layout.create(800, 600, 4, 4)
+    assert layout.clamp_to_board_px(400.0, -300.0) == pytest.approx(
+        (layout.right, layout.bottom)
+    )
+    assert layout.clamp_to_board_px(-400.0, 300.0) == pytest.approx(
+        (layout.left, layout.top)
+    )
+    x, y = layout.centre_px(Cell(1, 1))
+    assert layout.clamp_to_board_px(x, y) == pytest.approx((x, y))
+
+
 def test_board_is_centred_in_the_window() -> None:
     layout = Layout.create(1280, 800, 12, 12)
     assert layout.left == pytest.approx(-layout.board_w / 2)

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
+
 import pytest
 
 from bci_mi_paradigm.paradigms.web_grid.config import WebGridConfig
@@ -56,9 +58,18 @@ class FakeSource:
         return self.pressed
 
 
-def make_reader(source: FakeSource, config: WebGridConfig | None = None) -> InputReader:
+def make_reader(
+    source: FakeSource,
+    config: WebGridConfig | None = None,
+    *,
+    clamp_px: Callable[[float, float], tuple[float, float]] | None = None,
+) -> InputReader:
     return InputReader(
-        None, LAYOUT, config or WebGridConfig(), source=source
+        None,
+        LAYOUT,
+        config or WebGridConfig(),
+        source=source,
+        clamp_px=clamp_px,
     )
 
 
@@ -93,6 +104,36 @@ def test_facade_clamps_an_absolute_position_frame() -> None:
     reader = make_reader(source)
     x, y, _ = reader.read(1.0, None)
     assert (x, y) == pytest.approx((400.0, -300.0))
+
+
+def test_clamp_px_keeps_absolute_frames_on_the_board() -> None:
+    source = FakeSource([VelocityFrame(position=(2.0, -2.0))])
+    reader = make_reader(source, clamp_px=LAYOUT.clamp_to_board_px)
+    x, y, _ = reader.read(1.0, None)
+    assert (x, y) == pytest.approx((LAYOUT.right, LAYOUT.bottom))
+    assert reader.cursor_px == pytest.approx((LAYOUT.right, LAYOUT.bottom))
+
+
+def test_clamp_px_limits_integrated_velocity_to_the_board() -> None:
+    source = FakeSource(
+        [
+            VelocityFrame(),  # start the integrator clock at t=1.0
+            VelocityFrame(position=(0.6, 0.0)),
+            VelocityFrame((VelocitySample(1.3, 1.0, 0.0),)),
+        ]
+    )
+    reader = make_reader(source, clamp_px=LAYOUT.clamp_to_board_px)
+    reader.read(1.0, None)
+    assert reader.read(1.1, None)[0] == pytest.approx(240.0)
+    x, _, _ = reader.read(1.2, None)  # 0.3 s at full speed would leave the board
+    assert x == pytest.approx(LAYOUT.right)
+
+
+def test_clamp_px_applies_to_the_cursor_setter() -> None:
+    source = FakeSource()
+    reader = make_reader(source, clamp_px=LAYOUT.clamp_to_board_px)
+    reader.cursor_px = (500.0, -500.0)
+    assert reader.cursor_px == pytest.approx((LAYOUT.right, LAYOUT.bottom))
 
 
 def test_facade_poll_cursor_applies_an_absolute_position_frame() -> None:

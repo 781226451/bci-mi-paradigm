@@ -23,6 +23,7 @@ targets = 40                 # trials (targets) per block
 block_rest = 10.0            # blank rest between blocks, seconds
 max_seconds = 300.0          # per-block limit; 0 disables
 selection = "click"          # click | dwell
+clamp_cursor_to_grid = false # true = 光标不离开网格外沿
 dwell_time = 1.0             # used when selection = "dwell"
 trial_timeout = 15.0         # per-target timeout; 0 disables
 iti = 0.0                    # inter-trial rest; 0 = none

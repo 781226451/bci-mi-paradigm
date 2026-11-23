@@ -355,6 +355,15 @@ def test_blocks_trials_and_grid_options() -> None:
     assert load_config(parser.parse_args(["--targets", "7"])).targets == 7
 
 
+def test_clamp_cursor_switch_defaults_off() -> None:
+    parser = build_parser()
+    assert load_config(parser.parse_args([])).clamp_cursor_to_grid is False
+    enabled = load_config(parser.parse_args(["--clamp-cursor-to-grid"]))
+    disabled = load_config(parser.parse_args(["--no-clamp-cursor-to-grid"]))
+    assert enabled.clamp_cursor_to_grid is True
+    assert disabled.clamp_cursor_to_grid is False
+
+
 def test_i18n_tables_have_the_same_keys_and_format() -> None:
     assert set(STRINGS["zh"]) == set(STRINGS["en"])
     assert set(WEB_GRID_STRINGS["zh"]) == set(WEB_GRID_STRINGS["en"])

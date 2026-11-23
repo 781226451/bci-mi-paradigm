@@ -37,6 +37,7 @@ WEB_GRID_EXPERIMENT_FIELDS = frozenset(
         "cols",
         "targets",
         "selection",
+        "clamp_cursor_to_grid",
         "dwell_time",
         "trial_timeout",
         "iti",
@@ -72,6 +73,8 @@ FORM_FIELDS: tuple[dict[str, object], ...] = (
     # --- task ------------------------------------------------------------
     {"name": "selection", "label": "选择方式", "type": "choice",
      "options": ["click", "dwell"], "group": "任务"},
+    {"name": "clamp_cursor_to_grid", "label": "光标限制在 Grid 内", "type": "bool",
+     "group": "任务", "hint": "开启后光标停在网格外沿，不进入四周空白区"},
     {"name": "dwell_time", "label": "停留时长 (s)", "type": "float", "min": 0.01,
      "max": 10, "step": 0.01, "group": "任务", "hint": "仅 dwell 模式"},
     {"name": "trial_timeout", "label": "单 Trial 超时 (s)", "type": "float",

@@ -9,6 +9,7 @@ therefore never talks to a device or to a concrete strategy.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Any
 
 from loguru import logger
@@ -25,6 +26,10 @@ from .registry import build_velocity_source
 
 _CENTER_TOLERANCE_PX = 2.0
 
+# Optional pixel clamp applied after every frame (e.g. keep the cursor on the
+# web-grid board instead of letting it roam the whole window).
+ClampPx = Callable[[float, float], tuple[float, float]]
+
 
 class InputReader:
     """Cursor position, clicks and source lifecycle for the configured input."""
@@ -36,9 +41,11 @@ class InputReader:
         config: BaseConfig,
         *,
         source: VelocitySource | None = None,
+        clamp_px: ClampPx | None = None,
     ) -> None:
         self.cfg = config
         self.layout = layout
+        self._clamp_px = clamp_px
         self.context = DeviceContext(layout=layout, window=win)
         self.source = source or self._build_source(config)
         try:
@@ -96,6 +103,7 @@ class InputReader:
     @cursor_px.setter
     def cursor_px(self, value: tuple[float, float]) -> None:
         self.integrator.set_position_px(*value)
+        self._clamp_cursor()
 
     def recenter(self) -> bool:
         """Jump the cursor to the window centre after a successful hit.
@@ -230,6 +238,16 @@ class InputReader:
             self.integrator.set_position_norm(*frame.position)
         else:
             self.integrator.update(frame, now)
+        self._clamp_cursor()
+
+    def _clamp_cursor(self) -> None:
+        """Pull the cursor back onto the configured surface after a frame."""
+        if self._clamp_px is None:
+            return
+        x, y = self.integrator.position_px
+        clamped = self._clamp_px(x, y)
+        if clamped != (x, y):
+            self.integrator.set_position_px(*clamped)
 
     def _set_target(self, target: CursorTarget | None) -> None:
         setter = getattr(self.source, "set_target_norm", None)

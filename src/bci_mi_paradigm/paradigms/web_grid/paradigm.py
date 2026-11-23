@@ -63,6 +63,13 @@ class WebGridParadigm:
             "--selection", choices=("click", "dwell"), help="selection channel"
         )
         grid.add_argument(
+            "--clamp-cursor-to-grid",
+            dest="clamp_cursor_to_grid",
+            action=argparse.BooleanOptionalAction,
+            default=None,
+            help="keep the cursor inside the grid board (default: off)",
+        )
+        grid.add_argument(
             "--dwell-time", type=float, metavar="S", help="dwell duration in seconds"
         )
         grid.add_argument(
@@ -84,6 +91,7 @@ class WebGridParadigm:
             "cols": "cols",
             "targets": "targets",
             "selection": "selection",
+            "clamp_cursor_to_grid": "clamp_cursor_to_grid",
             "dwell_time": "dwell_time",
             "trial_timeout": "trial_timeout",
             "iti": "iti",

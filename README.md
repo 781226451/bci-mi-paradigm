@@ -46,7 +46,7 @@ uv run webgrid --config configs/default.toml     # 用配置文件预填参数
 uv run webgrid --no-open-dashboard               # 只启动服务、不自动开浏览器
 ```
 
-页面左侧是参数表（被试、block 数、每 block trial 数、grid 行列、trial 间休息、选择方式、输入源、LSL 等），右侧实时显示：网格中的当前目标与光标、block/trial 进度、命中/超时/误点/命中率/RT/BPS、反应时图、每个 block 的结果、最近 trial、历史运行和日志。“中止”按钮等同于按 Esc。
+页面左侧是参数表（被试、block 数、每 block trial 数、grid 行列、trial 间休息、选择方式、光标限制、输入源、LSL 等），右侧实时显示：网格中的当前目标与光标、block/trial 进度、命中/超时/误点/命中率/RT/BPS、反应时图、每个 block 的结果、最近 trial、历史运行和日志。“中止”按钮等同于按 Esc。
 
 输入方式下方的“输入设备”卡片会显示当前模式；点“配置…”只弹出该模式需要的参数（演示速度 / 摇杆串口等 / LSL 流参数），不再把摇杆和 LSL 的细节平铺在参数表里。
 
@@ -126,6 +126,8 @@ uv run webgrid --rows 10 --cols 10
 7. 结束后显示空白屏；实验者按空格或 Esc 退出，数据路径打印在控制台。
 
 网格默认 **12×12**；`--rows/--cols` 可调。目标序列使用洗牌袋（每个格子在一个袋内出现一次），避免连续重复，同时保证空间覆盖均衡。
+
+默认光标可以移动到窗口任意位置；勾选页面上的「光标限制在 Grid 内」（或 `--clamp-cursor-to-grid`）后，光标最多停在网格外沿，点击与停留选择也只能落在网格内。
 
 ## 数据中的计分（界面不显示）
 
@@ -575,6 +577,7 @@ uv run webgrid --require-clean-git
 | `--dashboard-host` | `127.0.0.1` | 绑定地址；`0.0.0.0` 允许局域网访问 |
 | `--no-open-dashboard` / `--open-dashboard` | 自动打开 | 是否自动打开浏览器 |
 | `--selection` | `click` | `click` 或 `dwell` |
+| `--clamp-cursor-to-grid` / `--no-clamp-cursor-to-grid` | 关 | 光标限制在网格外沿内，不进入四周空白区 |
 | `--dwell-time` | 1.0 | 停留选择时长（秒） |
 | `--trial-timeout` | 15 | 单目标超时；0 关闭 |
 | `--iti` | 0 | trial 间休息（秒）：只显示空网格和光标、不显示目标；0 为无 |
