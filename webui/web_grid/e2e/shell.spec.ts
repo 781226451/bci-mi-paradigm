@@ -20,6 +20,9 @@ test.describe("control panel shell", () => {
 
     await expect(page.locator("[data-field=subject] input")).toHaveValue("e2e-cli");
     await expect(page.locator("[data-field=blocks] input")).toHaveValue(/\d+/);
+    await expect(
+      page.locator("[data-field=clamp_cursor_to_grid] .n-switch"),
+    ).toBeVisible();
   });
 
   test("input device dialog only shows the selected mode's fields", async ({ page }) => {

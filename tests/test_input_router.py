@@ -114,6 +114,20 @@ def test_clamp_px_keeps_absolute_frames_on_the_board() -> None:
     assert reader.cursor_px == pytest.approx((LAYOUT.right, LAYOUT.bottom))
 
 
+def test_without_clamp_px_the_cursor_may_leave_the_board() -> None:
+    source = FakeSource([VelocityFrame(position=(0.9, 0.0))])
+    reader = make_reader(source)
+    x, _, _ = reader.read(1.0, None)
+    assert x == pytest.approx(360.0)
+    assert x > LAYOUT.right
+
+
+def test_clamp_px_applies_to_poll_cursor() -> None:
+    source = FakeSource([VelocityFrame(position=(-2.0, 2.0))])
+    reader = make_reader(source, clamp_px=LAYOUT.clamp_to_board_px)
+    assert reader.poll_cursor(1.0) == pytest.approx((LAYOUT.left, LAYOUT.top))
+
+
 def test_clamp_px_limits_integrated_velocity_to_the_board() -> None:
     source = FakeSource(
         [

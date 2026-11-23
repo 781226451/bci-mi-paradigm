@@ -92,17 +92,11 @@ class WebGridApp:
         )
         self.stimuli.configure_intro_texts(config)
         self.renderer = Renderer(self.win, self.layout, self.stimuli, self.theme)
+        clamp_px = (
+            self.layout.clamp_to_board_px if config.clamp_cursor_to_grid else None
+        )
         try:
-            self.input = InputReader(
-                self.win,
-                self.layout,
-                config,
-                clamp_px=(
-                    self.layout.clamp_to_board_px
-                    if config.clamp_cursor_to_grid
-                    else None
-                ),
-            )
+            self.input = InputReader(self.win, self.layout, config, clamp_px=clamp_px)
         except BaseException:
             self.win.close()
             raise

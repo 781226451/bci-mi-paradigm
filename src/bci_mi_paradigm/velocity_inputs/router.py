@@ -32,7 +32,11 @@ ClampPx = Callable[[float, float], tuple[float, float]]
 
 
 class InputReader:
-    """Cursor position, clicks and source lifecycle for the configured input."""
+    """Cursor position, clicks and source lifecycle for the configured input.
+
+    ``clamp_px`` optionally constrains the cursor after every frame; the
+    web-grid runner passes its board clamp so the cursor cannot leave the grid.
+    """
 
     def __init__(
         self,

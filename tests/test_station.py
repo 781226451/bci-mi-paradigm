@@ -74,11 +74,19 @@ def test_form_schema_matches_config_fields() -> None:
 def test_coerce_params_validates_and_passes_through() -> None:
     base = WebGridConfig(demo_speed=3.5, subject="base")
     config = coerce_params(
-        {"blocks": "3", "targets": 20, "rows": 8, "cols": 10, "fullscreen": False},
+        {
+            "blocks": "3",
+            "targets": 20,
+            "rows": 8,
+            "cols": 10,
+            "fullscreen": False,
+            "clamp_cursor_to_grid": True,
+        },
         base,
     )
     assert (config.blocks, config.targets, config.rows, config.cols) == (3, 20, 8, 10)
     assert config.fullscreen is False
+    assert config.clamp_cursor_to_grid is True
     assert config.demo_speed == 3.5  # untouched fields come from the base
     assert config.subject == "base"
 
