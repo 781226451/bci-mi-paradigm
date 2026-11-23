@@ -24,6 +24,13 @@ SCOPE_DEVICE = "device"
 # Visual themes implemented by the presentation layer.
 THEMES = ("dark", "classic")
 
+# Reward delivery modes, physical units and the range understood by the
+# current backend family.  New units/backends should extend this contract.
+REWARD_MODES = ("serial", "test", "off")
+REWARD_UNITS = ("pulse_ms",)
+MIN_REWARD_MAGNITUDE = 1.0
+MAX_REWARD_MAGNITUDE = 5000.0
+
 # Process/network settings: changing these requires restarting the panel.
 BOOTSTRAP_FIELDS = frozenset(
     {
@@ -57,6 +64,11 @@ EXPERIMENT_FIELDS = frozenset(
         "screen",
         "hide_cursor",
         "auto_exit",
+        "reward",
+        "reward_policy",
+        "reward_ratio",
+        "reward_magnitude",
+        "reward_unit",
     }
 )
 
@@ -80,13 +92,9 @@ DEVICE_FIELDS = frozenset(
         "lsl_state",
         "lsl_state_stream",
         "lsl_state_rate",
-        "reward",
-        "reward_policy",
-        "reward_ratio",
         "reward_port",
         "reward_baud",
         "reward_amount",
-        "reward_duration_ms",
     }
 )
 

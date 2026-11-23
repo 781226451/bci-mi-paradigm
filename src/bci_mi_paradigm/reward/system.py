@@ -1,0 +1,286 @@
+"""Session-scoped reward facade.
+
+``RewardSystem`` composes the reward roles so paradigms never see them
+separately:
+
+* a policy decides **whether** a finished trial earns a reward;
+* a backend owns the physical unit, range, encoding and transport;
+* a journal callback writes the attempt to the session recorder.
+
+Delivery is asynchronous for the serial backend, so the system also polls the
+backend for ``queued -> dispatched/error/dropped`` reports.  The reward package
+does not import the recording or panel layers; callers pass callbacks.
+"""
+
+from __future__ import annotations
+
+import time
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import Any, Protocol
+
+from loguru import logger
+
+from .policy import RewardDecision, RewardPolicy, build_reward_policy
+from .sink import DeliveryReport, DeliveryStatus, RewardBackend, RewardCommand
+
+
+@dataclass(frozen=True, slots=True)
+class RewardState:
+    """Live counters exposed to the panel and session summary."""
+
+    accepted: int
+    total: float
+    dispatched: int
+    dispatched_total: float
+    errors: int
+    dropped: int
+    pending: int
+    unit: str
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "accepted": self.accepted,
+            "total": self.total,
+            "dispatched": self.dispatched,
+            "dispatched_total": self.dispatched_total,
+            "errors": self.errors,
+            "dropped": self.dropped,
+            "pending": self.pending,
+            "unit": self.unit,
+        }
+
+
+StateCallback = Callable[[RewardState], None]
+"""Called after every attempt and every asynchronous delivery report."""
+
+DeliveryJournal = Callable[[DeliveryReport], None]
+"""Called for each asynchronous backend outcome."""
+
+
+@dataclass(frozen=True, slots=True)
+class RewardRecord:
+    """One reward attempt, successful or not."""
+
+    magnitude: float
+    unit: str
+    amount: int | None
+    duration_ms: int | None
+    backend: str
+    command: str
+    reason: str
+    reward_id: int = 0
+    status: str = "queued"  # queued | dispatched | error | dropped
+    error: str | None = None
+
+    def as_detail(self) -> dict[str, Any]:
+        """Payload used in ``events.csv`` and the live panel."""
+        return {
+            "reward_id": self.reward_id,
+            "magnitude": self.magnitude,
+            "unit": self.unit,
+            "amount": self.amount,
+            "duration_ms": self.duration_ms,
+            "backend": self.backend,
+            "command": self.command,
+            "reason": self.reason,
+            "status": self.status,
+            "error": self.error,
+        }
+
+
+class RewardJournal(Protocol):
+    """Callable destination for reward records (implemented by the reporter)."""
+
+    def __call__(
+        self,
+        record: RewardRecord,
+        *,
+        now: float,
+        trial_index: int | None,
+    ) -> None: ...
+
+
+class RewardSystem:
+    """One session's reward pipeline: policy -> backend -> journal."""
+
+    def __init__(
+        self,
+        config: Any,
+        *,
+        backend: RewardBackend,
+        policy: RewardPolicy | None = None,
+        journal: RewardJournal | None = None,
+        delivery_journal: DeliveryJournal | None = None,
+        on_state: StateCallback | None = None,
+    ) -> None:
+        self.config = config
+        self.backend = backend
+        self.policy = policy or build_reward_policy(config)
+        self.journal = journal
+        self.delivery_journal = delivery_journal
+        self.on_state = on_state
+        self.unit = backend.unit
+        self.accepted = 0
+        self.total = 0.0
+        self.dispatched = 0
+        self.dispatched_total = 0.0
+        self.errors = 0
+        self.dropped = 0
+        self._next_id = 0
+        self._pending: dict[int, float] = {}
+        self._closed = False
+        if str(config.reward_unit) != backend.unit:
+            raise ValueError(
+                f"reward_unit {config.reward_unit!r} is not supported by "
+                f"backend {backend.name!r} (unit {backend.unit!r})"
+            )
+        # Fail before the session starts if the configured default is invalid.
+        backend.validate(float(config.reward_magnitude))
+
+    # ------------------------------------------------------------------
+    def state(self) -> RewardState:
+        return RewardState(
+            accepted=self.accepted,
+            total=self.total,
+            dispatched=self.dispatched,
+            dispatched_total=self.dispatched_total,
+            errors=self.errors,
+            dropped=self.dropped,
+            pending=len(self._pending),
+            unit=self.unit,
+        )
+
+    def _notify(self) -> None:
+        if self.on_state is not None:
+            self.on_state(self.state())
+
+    def on_trial(
+        self,
+        now: float,
+        trial: Any,
+        *,
+        block: int,
+        trial_index: int | None = None,
+    ) -> RewardRecord | None:
+        """Ask the policy about one finished trial and deliver if due."""
+        decision = self.policy.on_trial(trial, block=block, config=self.config)
+        if decision is None:
+            return None
+        return self.deliver(
+            now,
+            decision,
+            trial_index=trial_index if trial_index is not None else trial.index,
+        )
+
+    def deliver(
+        self,
+        now: float,
+        decision: RewardDecision,
+        *,
+        trial_index: int | None = None,
+    ) -> RewardRecord | None:
+        """Encode and hand one decision to the backend."""
+        if self._closed:
+            raise RuntimeError("reward system is closed")
+        if not self.backend.active:
+            return None
+
+        magnitude = (
+            float(decision.magnitude)
+            if decision.magnitude is not None
+            else float(self.config.reward_magnitude)
+        )
+        self._next_id += 1
+        reward_id = self._next_id
+        command: RewardCommand | None = None
+        error: str | None = None
+        status = DeliveryStatus.ERROR
+        try:
+            self.backend.validate(magnitude)
+            command = self.backend.encode(magnitude, reward_id=reward_id)
+            status = self.backend.deliver(command)
+        except Exception as exc:  # noqa: BLE001 - reward failure must not end a trial
+            status = DeliveryStatus.ERROR
+            error = f"{type(exc).__name__}: {exc}"
+            logger.error("reward delivery failed: {}", error)
+
+        record = RewardRecord(
+            magnitude=magnitude,
+            unit=self.unit,
+            amount=command.amount if command is not None else None,
+            duration_ms=command.duration_ms if command is not None else None,
+            backend=self.backend.name,
+            command=command.text.rstrip("\n") if command is not None else "",
+            reason=decision.reason,
+            reward_id=reward_id,
+            status=status.value,
+            error=error,
+        )
+        if status in (DeliveryStatus.QUEUED, DeliveryStatus.DISPATCHED):
+            self.accepted += 1
+            self.total += magnitude
+        if status == DeliveryStatus.DISPATCHED:
+            self.dispatched += 1
+            self.dispatched_total += magnitude
+        elif status == DeliveryStatus.QUEUED:
+            self._pending[reward_id] = magnitude
+        elif status == DeliveryStatus.DROPPED:
+            self.dropped += 1
+        else:
+            self.errors += 1
+
+        if self.journal is not None:
+            self.journal(record, now=now, trial_index=trial_index)
+        self._notify()
+        return record
+
+    def poll(self) -> list[DeliveryReport]:
+        """Drain asynchronous backend results and update the counters."""
+        if self._closed:
+            return []
+        return self._drain()
+
+    def _drain(self) -> list[DeliveryReport]:
+        reports = self.backend.poll()
+        for report in reports:
+            magnitude = self._pending.pop(report.reward_id, None)
+            if magnitude is None:
+                logger.debug(
+                    "ignoring stale reward delivery for id {}", report.reward_id
+                )
+                continue
+            if report.status == DeliveryStatus.DISPATCHED:
+                self.dispatched += 1
+                self.dispatched_total += magnitude
+            elif report.status == DeliveryStatus.ERROR:
+                self.errors += 1
+                logger.error(
+                    "reward {} failed asynchronously: {}",
+                    report.reward_id,
+                    report.error or "unknown error",
+                )
+            elif report.status == DeliveryStatus.DROPPED:
+                self.dropped += 1
+            if self.delivery_journal is not None:
+                self.delivery_journal(report)
+        if reports:
+            self._notify()
+        return reports
+
+    def close(self) -> None:
+        """Close the session-owned backend and flush its remaining reports."""
+        if self._closed:
+            return
+        try:
+            self.backend.close()
+        except Exception:  # noqa: BLE001 - teardown must not fail
+            logger.exception("could not close the reward backend")
+        self._drain()
+        # The backend reports its in-flight command as ERROR on close timeout;
+        # give that report a short, bounded window to land.
+        deadline = time.monotonic() + 0.2
+        while self._pending and time.monotonic() < deadline:
+            time.sleep(0.005)
+            self._drain()
+        self._closed = True

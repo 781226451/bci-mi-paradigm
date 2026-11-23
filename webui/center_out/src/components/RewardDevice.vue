@@ -3,7 +3,7 @@ import { NButton, NFormItem, NInputNumber, NModal, NSelect } from "naive-ui";
 import { computed, ref } from "vue";
 
 import { form } from "@/stores/config";
-import { connectReward, device, disconnectReward, testReward } from "@/stores/reward";
+import { connectReward, device, testReward } from "@/stores/reward";
 
 const show = ref(false);
 const port = ref("");
@@ -29,22 +29,14 @@ const statusText = computed(() => {
     return "test 模式：只写入 reward_out.txt，不使用串口";
   }
   const current = status.value;
-  if (current.error !== null && !current.connected) {
-    return `连接失败：${current.error}`;
+  if (current.error !== null) {
+    return `串口配置失败：${current.error}`;
   }
-  if (!current.connected) {
-    return "未连接";
-  }
-  return (
-    `已连接 ${current.port} @ ${current.baud} baud` +
-    ` · 已发送 ${current.sent} 次` +
-    (current.errors ? ` · 失败 ${current.errors} 次` : "")
-  );
+  return `运行时打开 ${current.port} @ ${current.baud} baud（实验结束关闭）`;
 });
 
 const statusClass = computed(() => {
   if (mode.value !== "serial") return "";
-  if (status.value.connected) return "on";
   if (status.value.error !== null) return "err";
   return "";
 });
@@ -69,20 +61,15 @@ async function connect(): Promise<void> {
     return;
   }
   show.value = false;
-  message.value = `已连接 ${port.value} @ ${baud.value} baud`;
-}
-
-async function disconnect(): Promise<void> {
-  const error = await disconnectReward();
-  message.value = error ? `断开失败：${error}` : "已断开";
+  message.value = `已保存 ${port.value} @ ${baud.value} baud（实验启动时打开）`;
 }
 
 async function selfTest(): Promise<void> {
   message.value = "发送中…";
   message.value = await testReward({
     reward: mode.value,
-    reward_amount: form.values.reward_amount,
-    reward_duration_ms: form.values.reward_duration_ms,
+    reward_magnitude: form.values.reward_magnitude,
+    reward_unit: form.values.reward_unit,
   });
 }
 </script>
@@ -91,13 +78,12 @@ async function selfTest(): Promise<void> {
   <div class="device" data-device="reward">
     <div class="row">
       <span class="status" :class="statusClass" :title="statusText">{{ statusText }}</span>
-      <n-button size="tiny" :disabled="mode !== 'serial'" @click="open">连接…</n-button>
-      <n-button size="tiny" :disabled="!status.connected" @click="disconnect">断开</n-button>
+      <n-button size="tiny" :disabled="mode !== 'serial'" @click="open">奖励串口…</n-button>
       <n-button size="tiny" :disabled="mode === 'off'" @click="selfTest">测试一次</n-button>
     </div>
     <div class="msg">{{ message }}</div>
 
-    <n-modal v-model:show="show" preset="dialog" title="连接奖励设备">
+    <n-modal v-model:show="show" preset="dialog" title="奖励串口配置">
       <n-form-item label="串口" label-placement="left" :show-feedback="false" class="compact">
         <n-select
           v-model:value="port"
@@ -119,7 +105,7 @@ async function selfTest(): Promise<void> {
       </p>
       <p v-if="message" class="message">{{ message }}</p>
       <template #action>
-        <n-button :loading="busy" type="primary" @click="connect">连接</n-button>
+        <n-button :loading="busy" type="primary" @click="connect">保存</n-button>
         <n-button @click="show = false">取消</n-button>
       </template>
     </n-modal>

@@ -36,10 +36,10 @@ export interface ExperimentConfigView {
   input?: string;
   max_seconds?: number;
   reward?: string;
-  reward_amount?: number;
-  reward_duration_ms?: number;
   reward_policy?: string;
   reward_ratio?: number;
+  reward_magnitude?: number;
+  reward_unit?: string;
   reward_port?: string;
   reward_baud?: number;
   lsl?: boolean;
@@ -68,6 +68,10 @@ export interface StationState {
   reward_policy?: string | null;
   reward_count?: number | null;
   reward_total?: number | null;
+  reward_dispatched?: number | null;
+  reward_unit?: string | null;
+  reward_errors?: number | null;
+  reward_dropped?: number | null;
   error?: string | null;
   [key: string]: unknown;
 }
@@ -120,11 +124,9 @@ export interface LslStatus {
 }
 
 export interface RewardDeviceStatus {
-  connected: boolean;
+  session_owned: boolean;
   port: string;
   baud: number;
-  sent: number;
-  errors: number;
   error: string | null;
   ports: { device: string; description: string }[];
 }

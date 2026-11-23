@@ -27,14 +27,14 @@ def write(path: Path, text: str) -> Path:
 def test_device_config_file_overrides_defaults(tmp_path: Path) -> None:
     path = write(
         tmp_path / "reward.toml",
-        'reward = "test"\nreward_port = "COM7"\nreward_baud = 115200\n'
+        'reward_port = "COM7"\nreward_baud = 115200\n'
         "reward_amount = 3\n",
     )
     base = WebGridConfig()
     config = load_config(
         build_parser().parse_args(["--device-config", str(path)])
     )
-    assert config.reward == "test"
+    assert config.reward == base.reward == "serial"
     assert config.reward_port == "COM7"
     assert config.reward_baud == 115200
     assert config.reward_amount == 3
@@ -57,11 +57,11 @@ def test_reward_keys_belong_in_device_config(tmp_path: Path) -> None:
 def test_cli_device_config_and_precedence(tmp_path: Path) -> None:
     path = write(
         tmp_path / "reward.toml",
-        'reward = "test"\nreward_port = "COM5"\n',
+        'reward_port = "COM5"\n',
     )
     parser = build_parser()
     config = load_config(parser.parse_args(["--device-config", str(path)]))
-    assert (config.reward, config.reward_port) == ("test", "COM5")
+    assert (config.reward, config.reward_port) == ("serial", "COM5")
     # Command line still wins over the file.
     config = load_config(
         parser.parse_args(["--device-config", str(path), "--reward", "off"])
@@ -152,11 +152,14 @@ def test_reward_self_test_in_dry_run_mode(station: Station) -> None:
     status, payload = _post(
         station,
         "/api/reward/test",
-        {"reward": "test", "reward_amount": 2, "reward_duration_ms": 40},
+        {"reward": "test", "reward_magnitude": 40, "reward_unit": "pulse_ms"},
     )
     assert status == 200
-    assert payload["sink"] == "test"
-    assert payload["command"] == "R 2 40"
+    assert payload["backend"] == "test"
+    assert payload["command"] == "R 1 40"
+    assert payload["magnitude"] == 40.0
+    assert payload["unit"] == "pulse_ms"
+    assert payload["status"] == "dispatched"
 
 
 class FakePort:
@@ -184,7 +187,7 @@ class FakePort:
         self.closed = True
 
 
-def test_reward_connect_reports_a_closed_port(
+def test_reward_self_test_reports_a_closed_port(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     board = Station(
@@ -198,17 +201,15 @@ def test_reward_connect_reports_a_closed_port(
             raise OSError("port busy")
 
         monkeypatch.setattr("bci_mi_paradigm.reward.sink._open_serial", boom)
-        status, payload = _post(
-            board, "/api/reward/connect", {"port": "COM42", "baud": 9600}
-        )
+        status, payload = _post(board, "/api/reward/test", {"reward": "serial"})
         assert status == 400
         assert "COM42" in payload["error"]
-        assert board.reward_status()["connected"] is False
+        assert board.reward_status()["session_owned"] is True
     finally:
         board.close()
 
 
-def test_reward_connect_disconnect_and_self_test(
+def test_reward_configure_and_self_test(
     station: Station, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     port = FakePort()
@@ -218,26 +219,36 @@ def test_reward_connect_disconnect_and_self_test(
         station, "/api/reward/connect", {"port": "COM_TEST", "baud": 115200}
     )
     assert status == 200
-    assert payload["connected"] is True
+    assert payload["session_owned"] is True
     assert (payload["port"], payload["baud"]) == ("COM_TEST", 115200)
-    assert station.reward_device() is not None
 
-    # The self-test goes through the connected device with the built-in command.
+    # The self-test opens a temporary backend, sends, and closes it.
     status, payload = _post(
         station,
         "/api/reward/test",
-        {"reward": "serial", "reward_amount": 2, "reward_duration_ms": 40},
+        {"reward": "serial", "reward_magnitude": 40, "reward_unit": "pulse_ms"},
     )
     assert status == 200
     assert payload["port"] == "COM_TEST"
-    assert payload["command"] == "R 2 40"
-    assert port.wait_for(b"R 2 40\n") == [b"R 2 40\n"]
+    assert payload["command"] == "R 1 40"
+    assert payload["status"] in {"queued", "dispatched"}
+    assert port.wait_for(b"R 1 40\n") == [b"R 1 40\n"]
+    assert port.closed is True
 
     status, payload = _post(station, "/api/reward/disconnect", {})
     assert status == 200
-    assert payload["connected"] is False
-    assert port.closed is True
-    assert station.reward_device() is None
+    assert payload["session_owned"] is True
+    assert payload["port"] == "COM3"
+
+
+def test_panel_reward_port_applies_to_the_session(station: Station) -> None:
+    status, _ = _post(
+        station, "/api/reward/connect", {"port": "COM_TEST", "baud": 115200}
+    )
+    assert status == 200
+    config = station.start({})
+    assert config["reward_port"] == "COM_TEST"
+    assert config["reward_baud"] == 115200
 
 
 def test_reward_connect_rejects_a_bad_baud_rate(station: Station) -> None:
@@ -248,10 +259,16 @@ def test_reward_connect_rejects_a_bad_baud_rate(station: Station) -> None:
     assert "波特率" in payload["error"]
 
 
-def test_reward_self_test_needs_a_connection(station: Station) -> None:
+def test_reward_self_test_opens_the_configured_port(
+    station: Station, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def boom(*_a: object, **_k: object) -> None:
+        raise OSError("no such port")
+
+    monkeypatch.setattr("bci_mi_paradigm.reward.sink._open_serial", boom)
     status, payload = _post(station, "/api/reward/test", {"reward": "serial"})
     assert status == 400
-    assert "未连接" in payload["error"]
+    assert "无法打开串口" in payload["error"]
 
 
 def test_reward_panel_has_no_port_or_baud_fields(station: Station) -> None:
@@ -268,4 +285,4 @@ def test_reward_panel_has_no_port_or_baud_fields(station: Station) -> None:
 def test_reward_self_test_with_rewards_off(station: Station) -> None:
     status, payload = _post(station, "/api/reward/test", {"reward": "off"})
     assert status == 200
-    assert payload["sink"] == "off"
+    assert payload["backend"] == "off"

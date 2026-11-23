@@ -26,6 +26,10 @@ from .settings import (
     CONFIG_FILE_FIELDS,
     DEVICE_FIELDS,
     EXPERIMENT_FIELDS,
+    MAX_REWARD_MAGNITUDE,
+    MIN_REWARD_MAGNITUDE,
+    REWARD_MODES,
+    REWARD_UNITS,
     THEMES,
 )
 
@@ -91,15 +95,18 @@ class BaseConfig:
     lsl_state_rate: float = 10.0  # snapshots per second
 
     # --- reward -----------------------------------------------------------
-    # Two orthogonal strategies: reward_policy decides *when*, reward decides
-    # *how* the pulse reaches the hardware.
+    # Three orthogonal concerns: reward_policy decides *when*, reward decides
+    # *how* the reward reaches the hardware, and magnitude/unit describe *how
+    # much* in device-independent terms.  reward_amount is the firmware's
+    # encoding detail and lives in the device configuration.
     reward: str = "serial"  # serial | test | off
     reward_policy: str = "per_hit"  # per_hit | ratio | none
     reward_ratio: int = 2  # used by the "ratio" policy (FR-n)
+    reward_magnitude: float = 50.0  # physical quantity requested per payout
+    reward_unit: str = "pulse_ms"  # physical unit of reward_magnitude
     reward_port: str = "COM3"
     reward_baud: int = 9600
-    reward_amount: int = 1  # units handed out per hit
-    reward_duration_ms: int = 50  # pulse length passed to the Arduino
+    reward_amount: int = 1  # firmware encoding: units per pulse
 
     # --- live web dashboard -----------------------------------------------
     dashboard: bool = True
@@ -197,20 +204,25 @@ class BaseConfig:
             raise ValueError("dashboard_port must be between 0 and 65535")
         if not self.dashboard_host.strip():
             raise ValueError("dashboard_host must not be empty")
-        if self.reward not in ("serial", "test", "off"):
-            raise ValueError("reward must be one of ('serial', 'test', 'off')")
+        if self.reward not in REWARD_MODES:
+            raise ValueError(f"reward must be one of {REWARD_MODES}")
         if self.reward_policy not in ("per_hit", "ratio", "none"):
             raise ValueError("reward_policy must be one of ('per_hit', 'ratio', 'none')")
         if not 1 <= self.reward_ratio <= 100:
             raise ValueError("reward_ratio must be between 1 and 100")
+        if not MIN_REWARD_MAGNITUDE <= self.reward_magnitude <= MAX_REWARD_MAGNITUDE:
+            raise ValueError(
+                "reward_magnitude must be between "
+                f"{MIN_REWARD_MAGNITUDE:g} and {MAX_REWARD_MAGNITUDE:g}"
+            )
+        if self.reward_unit not in REWARD_UNITS:
+            raise ValueError(f"reward_unit must be one of {REWARD_UNITS}")
         if self.reward == "serial" and not self.reward_port.strip():
             raise ValueError("reward_port must not be empty in serial mode")
         if not 300 <= self.reward_baud <= 2_000_000:
             raise ValueError("reward_baud must be between 300 and 2000000")
-        if not 0 <= self.reward_amount <= 255:
-            raise ValueError("reward_amount must be between 0 and 255")
-        if not 0 <= self.reward_duration_ms <= 5000:
-            raise ValueError("reward_duration_ms must be between 0 and 5000")
+        if not 1 <= self.reward_amount <= 255:
+            raise ValueError("reward_amount must be between 1 and 255")
 
     # ------------------------------------------------------------------
     @property

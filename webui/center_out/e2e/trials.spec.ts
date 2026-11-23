@@ -36,11 +36,9 @@ const payload = {
   logs: [],
   lsl: { enabled: false, live: false, stream: "BcimiState", rate: 10, sent: 0, consumers: 0, error: null },
   reward_device: {
-    connected: false,
+    session_owned: true,
     port: "COM3",
     baud: 9600,
-    sent: 0,
-    errors: 0,
     error: null,
     ports: [],
   },

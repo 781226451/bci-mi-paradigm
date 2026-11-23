@@ -1,4 +1,4 @@
-"""Delivery strategies: serial / dry-run / off."""
+"""Reward backends: serial / dry-run / off."""
 
 from __future__ import annotations
 
@@ -10,10 +10,12 @@ import pytest
 
 from bci_mi_paradigm.paradigms.web_grid.config import WebGridConfig
 from bci_mi_paradigm.reward.sink import (
-    DryRunRewardSink,
-    NullRewardSink,
-    SerialRewardSink,
-    build_reward_sink,
+    DeliveryStatus,
+    DryRunRewardBackend,
+    OffRewardBackend,
+    RewardCommand,
+    SerialRewardBackend,
+    build_reward_backend,
     format_command,
 )
 
@@ -22,25 +24,82 @@ def test_format_command_default_protocol() -> None:
     assert format_command(2, 40) == "R 2 40\n"
 
 
-def test_build_reward_sink_selects_strategy(tmp_path: Path) -> None:
-    assert isinstance(
-        build_reward_sink(WebGridConfig(reward="off"), tmp_path), NullRewardSink
-    )
-    sink = build_reward_sink(WebGridConfig(reward="test"), tmp_path)
-    assert isinstance(sink, DryRunRewardSink)
+def test_build_reward_backend_selects_backend(tmp_path: Path) -> None:
+    off = build_reward_backend(WebGridConfig(reward="off"), tmp_path)
+    assert isinstance(off, OffRewardBackend)
+    assert off.active is False
+
+    test = build_reward_backend(WebGridConfig(reward="test"), tmp_path)
+    assert isinstance(test, DryRunRewardBackend)
+    assert test.unit == "pulse_ms"
+
     with pytest.raises(ValueError, match="unknown reward mode"):
-        build_reward_sink(WebGridConfig(reward="bogus"), tmp_path)
+        build_reward_backend(WebGridConfig(reward="bogus"), tmp_path)
 
 
-def test_dry_run_sink_records_exact_bytes(tmp_path: Path) -> None:
-    sink = build_reward_sink(WebGridConfig(reward="test"), tmp_path)
-    sink.deliver(1, 50, "hit")
-    sink.deliver(3, 20, "hit")
-    sink.close()
-    assert (tmp_path / "reward_out.txt").read_text(encoding="utf-8") == (
-        "R 1 50\nR 3 20\n"
+def test_dry_run_backend_records_exact_bytes(tmp_path: Path) -> None:
+    backend = build_reward_backend(
+        WebGridConfig(reward="test", reward_amount=3), tmp_path
     )
-    assert sink.sent == 2
+    backend.deliver(backend.encode(50))
+    backend.deliver(backend.encode(20))
+    backend.close()
+    assert (tmp_path / "reward_out.txt").read_text(encoding="utf-8") == (
+        "R 3 50\nR 3 20\n"
+    )
+    assert backend.dispatched == 2
+
+
+def test_backend_validates_unit_range_and_amount() -> None:
+    backend = DryRunRewardBackend(None, amount=1)
+    with pytest.raises(ValueError, match="outside"):
+        backend.validate(0)
+    with pytest.raises(ValueError, match="outside"):
+        backend.validate(5001)
+    with pytest.raises(ValueError, match="reward_amount"):
+        DryRunRewardBackend(None, amount=0)
+
+
+def test_serial_backend_writes_ascii_command(
+    fake_serial: "FakeSerial",
+) -> None:
+    backend = SerialRewardBackend("COM_TEST", 9600, amount=2)
+    command = backend.encode(30, reward_id=7)
+    assert backend.deliver(command) is DeliveryStatus.QUEUED
+    fake_serial.release.set()
+    deadline = time.time() + 5
+    while not fake_serial.written and time.time() < deadline:
+        time.sleep(0.01)
+    reports = backend.poll()
+    backend.close()
+    assert fake_serial.written == [b"R 2 30\n"]
+    assert fake_serial.closed is True
+    assert [(r.status, r.reward_id) for r in reports] == [
+        (DeliveryStatus.DISPATCHED, 7)
+    ]
+    assert reports[0].latency_ms is not None
+    assert reports[0].latency_ms >= 0
+    assert reports[0].utc.endswith("+00:00")
+    assert backend.dispatched == 1
+
+
+def test_serial_write_failure_is_reported(fake_serial: "FakeSerial") -> None:
+    fake_serial.fail = OSError("wire disconnected")
+    backend = SerialRewardBackend("COM_TEST", 9600, amount=1)
+    assert backend.deliver(backend.encode(30, reward_id=9)) is DeliveryStatus.QUEUED
+    fake_serial.release.set()
+    deadline = time.time() + 5
+    while backend.errors == 0 and time.time() < deadline:
+        time.sleep(0.01)
+    reports = backend.poll()
+    backend.close()
+    assert backend.errors == 1
+    assert len(reports) == 1
+    assert reports[0].status is DeliveryStatus.ERROR
+    assert reports[0].reward_id == 9
+    assert reports[0].latency_ms is not None
+    assert reports[0].utc
+    assert "wire disconnected" in (reports[0].error or "")
 
 
 class FakeSerial:
@@ -50,9 +109,14 @@ class FakeSerial:
         self.written: list[bytes] = []
         self.closed = False
         self.release = threading.Event()
+        self.started = threading.Event()
+        self.fail: Exception | None = None
 
     def write(self, data: bytes) -> int:
-        self.release.wait(2)
+        self.started.set()
+        self.release.wait(5)
+        if self.fail is not None:
+            raise self.fail
         self.written.append(data)
         return len(data)
 
@@ -72,26 +136,62 @@ def fake_serial(monkeypatch: pytest.MonkeyPatch) -> FakeSerial:
     return fake
 
 
-def test_serial_sink_writes_ascii_command(fake_serial: FakeSerial) -> None:
-    sink = SerialRewardSink("COM_TEST", 9600)
-    sink.deliver(2, 30, "hit")
-    fake_serial.release.set()
-    deadline = time.time() + 5
-    while not fake_serial.written and time.time() < deadline:
-        time.sleep(0.01)
-    sink.close()
-    assert fake_serial.written == [b"R 2 30\n"]
-    assert fake_serial.closed is True
-
-
-def test_serial_failure_falls_back_to_dry_run(
+def test_serial_open_failure_rejects_start(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     def boom(*_a: object, **_k: object) -> None:
         raise OSError("port busy")
 
     monkeypatch.setattr("bci_mi_paradigm.reward.sink._open_serial", boom)
-    sink = build_reward_sink(WebGridConfig(reward="serial"), tmp_path)
-    assert isinstance(sink, DryRunRewardSink)
-    sink.deliver(1, 50)
-    assert (tmp_path / "reward_out.txt").exists()
+    with pytest.raises(RuntimeError, match="无法打开奖励串口"):
+        build_reward_backend(
+            WebGridConfig(reward="serial", reward_amount=1), tmp_path
+        )
+    assert not (tmp_path / "reward_out.txt").exists()
+
+
+def test_close_timeout_marks_in_flight_as_error(
+    fake_serial: "FakeSerial",
+) -> None:
+    backend = SerialRewardBackend(
+        "COM_TEST", 9600, amount=1, close_timeout=0.05
+    )
+    assert backend.deliver(backend.encode(30, reward_id=11)) is DeliveryStatus.QUEUED
+    assert fake_serial.started.wait(1)
+    backend.close()
+    reports = backend.poll()
+    assert backend.errors == 1
+    assert len(reports) == 1
+    assert reports[0].status is DeliveryStatus.ERROR
+    assert reports[0].reward_id == 11
+    assert "close timeout" in (reports[0].error or "")
+    fake_serial.release.set()
+    time.sleep(0.05)
+    assert backend.poll() == []
+
+
+def test_each_session_builds_its_own_serial_backend(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ports = [FakeSerial(), FakeSerial()]
+    monkeypatch.setattr(
+        "bci_mi_paradigm.reward.sink._open_serial",
+        lambda *a, **k: ports.pop(0),
+        raising=True,
+    )
+    config = WebGridConfig(reward="serial", reward_port="COM_TEST")
+    first = build_reward_backend(config)
+    second = build_reward_backend(config)
+    try:
+        assert first is not second
+        assert isinstance(first, SerialRewardBackend)
+        assert isinstance(second, SerialRewardBackend)
+    finally:
+        first.close()
+        second.close()
+
+
+def test_off_backend_does_not_encode_or_send() -> None:
+    backend = OffRewardBackend()
+    assert backend.encode(50) == RewardCommand("", None, None)
+    backend.deliver(RewardCommand("", None, None))

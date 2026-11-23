@@ -18,7 +18,7 @@ from typing import Any
 
 from ..core.config import BaseConfig
 from ..core.paradigm import Paradigm
-from ..core.settings import THEMES
+from ..core.settings import REWARD_MODES, REWARD_UNITS, THEMES
 from ..paradigms import get_paradigm
 
 # ----------------------------------------------------------------------
@@ -74,21 +74,22 @@ _FORM: tuple[dict[str, Any], ...] = (
     {"name": "lsl", "label": "发布 LSL 标记", "type": "bool", "group": "标记"},
     {"name": "lsl_stream", "label": "标记流名称", "type": "text", "group": "标记"},
     # --- reward part 1: the external device -----------------------------
-    # Port, baud rate and command template are protocol details of the device,
-    # so they are asked for in the "连接…" dialog instead of the form.
+    # Port, baud rate and the firmware amount are protocol details of the
+    # device, so they are asked for in the "连接…" dialog / device TOML.
     {"name": "reward", "label": "交付方式", "type": "choice",
-     "options": ["serial", "test", "off"], "group": "奖励设备",
-     "hint": "serial = 用已连接的串口设备；test = 只写文件；off = 不发"},
-    # --- reward part 2: the schedule ------------------------------------
+     "options": list(REWARD_MODES), "group": "奖励设备",
+     "hint": "serial = 每个 session 打开串口；test = 只写文件；off = 不发"},
+    # --- reward part 2: the schedule and magnitude -----------------------
     {"name": "reward_policy", "label": "发放策略", "type": "choice",
      "options": ["per_hit", "ratio", "none"], "group": "奖励策略",
      "hint": "per_hit = 每次命中；ratio = 每 N 次命中；none = 不发"},
     {"name": "reward_ratio", "label": "每 N 次命中 (ratio)", "type": "int",
      "min": 1, "max": 100, "group": "奖励策略"},
-    {"name": "reward_amount", "label": "每次奖励量", "type": "int", "min": 0,
-     "max": 255, "group": "奖励策略", "hint": "0 = 不发奖励"},
-    {"name": "reward_duration_ms", "label": "奖励脉冲 (ms)", "type": "int",
-     "min": 0, "max": 5000, "group": "奖励策略"},
+    {"name": "reward_magnitude", "label": "奖励强度", "type": "float", "min": 1,
+     "max": 5000, "step": 1, "group": "奖励策略",
+     "hint": "物理量；单位由奖励设备决定"},
+    {"name": "reward_unit", "label": "强度单位", "type": "choice",
+     "options": list(REWARD_UNITS), "group": "奖励策略"},
 )
 
 # Group order after the paradigm's own groups.

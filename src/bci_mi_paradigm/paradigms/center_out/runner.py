@@ -23,7 +23,6 @@ from ...core.monitor import NullMonitor, SessionMonitor
 from ...presentation.themes import get_theme
 from ...presentation.window import create_window
 from ...recording.markers import MarkerSink, build_marker_sink
-from ...reward.policy import build_reward_policy
 from ...velocity_inputs.router import InputReader
 from .config import CenterOutConfig
 from .geometry import Field
@@ -104,21 +103,17 @@ class CenterOutApp:
         except BaseException:
             self.win.close()
             raise
-        panel_device = (
-            getattr(self.monitor, "reward_sink", None)
-            if config.reward == "serial"
-            else None
-        )
-        self.reporter = Reporter(
-            config,
-            self.field,
-            recorder=recorder,
-            marker_sink=marker_sink,
-            monitor=self.monitor,
-            reward_sink=panel_device,
-            own_reward_sink=False,
-        )
-        self.reward_policy = build_reward_policy(config)
+        try:
+            self.reporter = Reporter(
+                config,
+                self.field,
+                recorder=recorder,
+                marker_sink=marker_sink,
+                monitor=self.monitor,
+            )
+        except BaseException:
+            self.win.close()
+            raise
 
         self._rng = random.Random(config.seed)
         self.block = 1
@@ -443,17 +438,9 @@ class CenterOutApp:
         if outcome.trial is not None:
             self.reporter.trial(outcome.trial, block=self.block)
             self._maybe_recenter(outcome.trial)
-            decision = self.reward_policy.on_trial(
-                outcome.trial, block=self.block, config=self.cfg
+            self.reporter.reward_trial(
+                outcome.trial.offset, outcome.trial, block=self.block
             )
-            if decision is not None:
-                self.reporter.reward(
-                    outcome.trial.offset,
-                    amount=decision.amount,
-                    duration_ms=decision.duration_ms,
-                    reason=decision.reason,
-                    trial_index=outcome.trial.index,
-                )
             if (
                 self.cfg.iti > 0
                 and self.engine.phase is Phase.ITI

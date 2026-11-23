@@ -23,6 +23,8 @@ from ..core.config import BaseConfig, read_config_table
 from ..core.paradigm import Paradigm
 from ..core.settings import (
     DEFAULT_SOURCE,
+    REWARD_MODES,
+    REWARD_UNITS,
     SOURCE_CLI,
     SOURCE_CONFIG,
     SOURCE_DEVICE,
@@ -101,10 +103,11 @@ _BASE_OVERRIDES: dict[str, str] = {
     "reward": "reward",
     "reward_policy": "reward_policy",
     "reward_ratio": "reward_ratio",
+    "reward_magnitude": "reward_magnitude",
+    "reward_unit": "reward_unit",
     "reward_port": "reward_port",
     "reward_baud": "reward_baud",
     "reward_amount": "reward_amount",
-    "reward_duration_ms": "reward_duration_ms",
     "dashboard_port": "dashboard_port",
     "dashboard_host": "dashboard_host",
     "dashboard": "dashboard",
@@ -331,8 +334,8 @@ def build_parser(
     reward = parser.add_argument_group("reward")
     reward.add_argument(
         "--reward",
-        choices=("serial", "test", "off"),
-        help="reward strategy (default: serial); 'test' writes the bytes to "
+        choices=REWARD_MODES,
+        help="reward backend (default: serial); 'test' writes the bytes to "
         "reward_out.txt instead of a serial port",
     )
     reward.add_argument("--reward-port", help="serial port (default: COM3)")
@@ -345,12 +348,21 @@ def build_parser(
     reward.add_argument(
         "--reward-ratio", type=int, help="N for the 'ratio' policy (default: 2)"
     )
-    reward.add_argument("--reward-baud", type=int, help="serial baud rate (default 9600)")
     reward.add_argument(
-        "--reward-amount", type=int, help="reward units per hit (default: 1)"
+        "--reward-magnitude",
+        type=float,
+        help="physical reward magnitude per payout (default: 50)",
     )
     reward.add_argument(
-        "--reward-duration-ms", type=int, help="pulse length in ms (default: 50)"
+        "--reward-unit",
+        choices=REWARD_UNITS,
+        help="physical unit of --reward-magnitude (default: pulse_ms)",
+    )
+    reward.add_argument("--reward-baud", type=int, help="serial baud rate (default 9600)")
+    reward.add_argument(
+        "--reward-amount",
+        type=int,
+        help="firmware encoding: units per pulse (default: 1)",
     )
 
     dash = parser.add_argument_group("web dashboard")

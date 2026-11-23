@@ -1,14 +1,19 @@
-"""Reward subsystem — two independent modules.
+"""Reward subsystem.
 
-``policy``  *when* to reward: ``per_hit`` (default), ``ratio`` (FR-n), ``none``.
-``sink``    *how* to reward: ``serial`` (default, Arduino), ``test`` (dry run),
-            ``off``.
+Three roles, deliberately separate:
 
-They share no code: ``policy`` only produces a decision, ``sink`` only sends
-one, so either side can be replaced without touching the other.  They are
-combined in exactly one place, ``bci_mi_paradigm.paradigms.web_grid.runner`` /
-``reporting``.  Import the modules directly::
+``policy``  *when* to reward: ``per_hit`` (default), ``ratio`` (FR-n),
+            ``none``.  Returns a ``RewardDecision``; no hardware access.
+``sink``    *how* to reward: backends for ``serial`` (Arduino), ``test``
+            (dry run) and ``off``.  Owns the physical unit, range, encoding and
+            transport.
+``system``  the session-scoped facade: composes policy and backend, owns
+            counters, polls asynchronous ``queued -> dispatched/error/dropped``
+            reports, and forwards records to journal callbacks.
+
+Import the pieces directly::
 
     from bci_mi_paradigm.reward.policy import build_reward_policy
-    from bci_mi_paradigm.reward.sink import build_reward_sink
+    from bci_mi_paradigm.reward.sink import build_reward_backend
+    from bci_mi_paradigm.reward.system import RewardSystem
 """

@@ -30,7 +30,7 @@ from bci_mi_paradigm.paradigms.center_out.settings import (
 )
 from bci_mi_paradigm.recording import markers
 from bci_mi_paradigm.recording.recorder import SessionRecorder
-from bci_mi_paradigm.reward.sink import NullRewardSink
+from bci_mi_paradigm.reward.sink import OffRewardBackend
 
 
 def make_trial() -> TrialResult:
@@ -249,7 +249,9 @@ def test_paradigm_command_pins_center_out(capsys) -> None:
 def test_preview_builds_a_target_frame(tmp_path) -> None:
     """The visual-QC frame can be rendered without starting a session."""
     paradigm = get_paradigm("center_out")
-    path = paradigm.preview(CenterOutConfig(), tmp_path / "preview.png")
+    path = paradigm.preview(
+        CenterOutConfig(reward="off"), tmp_path / "preview.png"
+    )
     assert path.is_file() and path.stat().st_size > 1000
 
 
@@ -316,7 +318,7 @@ def test_dwell_clicks_are_not_misclicks() -> None:
         start_radius=config.start_radius,
     )
     reporter = Reporter(
-        config, field, reward_sink=NullRewardSink(), own_reward_sink=False
+        config, field, reward_backend=OffRewardBackend()
     )
     try:
         target = Target(
@@ -382,8 +384,7 @@ def test_cue_and_go_are_published_as_markers() -> None:
         config,
         field,
         marker_sink=sink,
-        reward_sink=NullRewardSink(),
-        own_reward_sink=False,
+        reward_backend=OffRewardBackend(),
     )
     try:
         target = Target(

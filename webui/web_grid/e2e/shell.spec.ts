@@ -160,7 +160,7 @@ test.describe("control panel shell", () => {
     // The device line follows the delivery mode; switch back to serial so the
     // assertion does not depend on the previous test.
     await choose(page, "reward", "serial");
-    await expect(page.locator(".device[data-device=reward] .status")).toHaveText("未连接");
+    await expect(page.locator(".device[data-device=reward] .status")).toContainText("运行时打开");
     await expect(page.getByRole("button", { name: "启动实验" })).toBeEnabled();
     await expect(page.getByRole("button", { name: "中止" })).toBeDisabled();
   });
