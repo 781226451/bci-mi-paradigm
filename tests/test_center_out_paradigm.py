@@ -316,7 +316,7 @@ def test_dwell_clicks_are_not_misclicks() -> None:
         start_radius=config.start_radius,
     )
     reporter = Reporter(
-        config, field, reward_backend=OffRewardBackend(), own_reward_backend=False
+        config, field, reward_backend=OffRewardBackend()
     )
     try:
         target = Target(
@@ -383,7 +383,6 @@ def test_cue_and_go_are_published_as_markers() -> None:
         field,
         marker_sink=sink,
         reward_backend=OffRewardBackend(),
-        own_reward_backend=False,
     )
     try:
         target = Target(

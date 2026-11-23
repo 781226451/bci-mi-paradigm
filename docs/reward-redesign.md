@@ -249,7 +249,6 @@ class RewardSystem:
         journal: RewardJournal | None = None,
         delivery_journal: Callable[[DeliveryReport], None] | None = None,
         on_state: Callable[[RewardState], None] | None = None,
-        owns_backend: bool = True,
     ) -> None: ...
 
     def on_trial(
@@ -274,7 +273,7 @@ class RewardSystem:
 - 后端 `deliver` 抛异常时：记录 `status="error"`、`error` 文本，`errors += 1`，不抛给 trial 循环。
 - `journal`：由 reporter 提供，内部转发到 `SessionRecorder.reward` 和 `events.csv`；`delivery_journal` 转发到 `reward_delivery.csv`。
 - `on_state`：由 reporter 提供，用于更新 monitor；`reward/` 包不依赖面板。
-- `close`：幂等；只有 `owns_backend=True` 才关闭后端（面板共享串口时传 False）；关闭后仍会 `poll()` 一次，收集已排空的报告。
+- `close`：幂等；每个 session 独占 backend，session 结束时关闭；关闭后仍会 `poll()` 一次，收集已排空的报告。
 - 构造时校验 magnitude/unit/range；会话开始前失败，避免跑到一半才发现。
 
 `web_grid/reporting.py` 与 `center_out/reporting.py`：
@@ -341,19 +340,19 @@ subject, session_id, block, reward_id, status, error, latency_ms, utc
 
 - 新增 `--reward-magnitude`（float）、`--reward-unit`（choices）。
 - 保留 `--reward-amount`（device override）、`--reward-policy`、`--reward-ratio`、`--reward-port`、`--reward-baud`。
-- `--reward-duration-ms` 保留为 deprecated 别名，映射到 `--reward-magnitude`，打印 warning；下个版本移除。
+- `--reward-duration-ms` 已移除，使用 `--reward-magnitude` + `--reward-unit`。
 - 更新 `_BASE_OVERRIDES`、帮助文本、README CLI 表。
 
 ### 8.3 WebUI
 
 - `panel/schema.py` 奖励策略组：
   - 删除“每次奖励量 / 奖励脉冲 (ms)”；
-  - 新增“奖励强度”（float，min 0.1，step 1）和“强度单位”（choice，首期只有 `pulse_ms`）；
+  - 新增“奖励强度”（float，min 1，step 1）和“强度单位”（choice，首期只有 `pulse_ms`）；
   - `reward_policy/reward_ratio` 保留。
 - `panel/state.py`：
   - `_REWARD_TEST_KEYS` 改为 magnitude/unit 等；
-  - `reward_self_test()` 通过后端 `encode()` 生成指令，返回 `{command, unit, ...}`；
-  - 不再直接使用 `reward_amount/duration` 拼指令。
+  - `reward_self_test()` 临时打开 backend、发送并关闭，返回 `{command, unit, status, latency_ms}`；
+  - 面板不持有长期 backend，每个 session 自己打开/关闭串口。
 - 两个前端的 `RewardDevice.vue` 自检 payload 改为 `{reward, reward_magnitude, reward_unit}`；`types.ts` 更新；KPI 显示单位。
 - 重新构建 `webui/web_grid` 与 `webui/center_out` 的静态资源，并更新 e2e。
 - e2e 内联字段数：删除 2 个（amount/duration）+ 新增 2 个（magnitude/unit），总数不变，但选择器/自检 payload 要改。
@@ -430,7 +429,7 @@ subject, session_id, block, reward_id, status, error, latency_ms, utc
 | --- | --- |
 | 策略 | per_hit/ratio/none 返回 `RewardDecision`；不读取 amount/duration；自适应 magnitude 覆盖 |
 | 后端 | 编码字符串；单位/范围校验；serial 假串口；test 文件字节；off 不发送 |
-| 系统 | 构造时单位/范围校验；`on_trial` 组合策略；journal/on_state 回调；off 不写行；`owns_backend`；close 幂等；deliver 异常记录为 error；serial queued → dispatched/error/dropped；shared backend 关闭前排空 |
+| 系统 | 构造时单位/范围校验；`on_trial` 组合策略；journal/on_state 回调；off 不写行；每个 session 独占 backend；close 幂等；deliver 异常记录为 error；serial queued → dispatched/error/dropped |
 | 记录 | `rewards.csv` 新列；`reward_delivery.csv` 异步结果；events detail；summary reward 计数 |
 | 配置 | 作用域划分；`default.toml` 全覆盖；旧键迁移错误；CLI 覆盖/弃用别名 |
 | 面板 | 表单字段；`/api/reward/test` payload；自检返回 command/unit/status |

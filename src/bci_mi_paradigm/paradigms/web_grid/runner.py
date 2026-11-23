@@ -99,21 +99,12 @@ class WebGridApp:
         except BaseException:
             self.win.close()
             raise
-        # A device connected from the web panel is shared by every session; it
-        # is only used in serial mode (test/off keep their own behaviour).
-        panel_device = (
-            getattr(self.monitor, "reward_backend", None)
-            if config.reward == "serial"
-            else None
-        )
         self.reporter = Reporter(
             config,
             self.layout,
             recorder=recorder,
             marker_sink=marker_sink,
             monitor=self.monitor,
-            reward_backend=panel_device,
-            own_reward_backend=False,
         )
 
         # One engine per block; the shared RNG keeps blocks reproducible but

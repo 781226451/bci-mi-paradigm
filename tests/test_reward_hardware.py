@@ -187,7 +187,7 @@ class FakePort:
         self.closed = True
 
 
-def test_reward_connect_reports_a_closed_port(
+def test_reward_self_test_reports_a_closed_port(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     board = Station(
@@ -201,9 +201,7 @@ def test_reward_connect_reports_a_closed_port(
             raise OSError("port busy")
 
         monkeypatch.setattr("bci_mi_paradigm.reward.sink._open_serial", boom)
-        status, payload = _post(
-            board, "/api/reward/connect", {"port": "COM42", "baud": 9600}
-        )
+        status, payload = _post(board, "/api/reward/test", {"reward": "serial"})
         assert status == 400
         assert "COM42" in payload["error"]
         assert board.reward_status()["connected"] is False
@@ -211,7 +209,7 @@ def test_reward_connect_reports_a_closed_port(
         board.close()
 
 
-def test_reward_connect_disconnect_and_self_test(
+def test_reward_configure_and_self_test(
     station: Station, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     port = FakePort()
@@ -221,11 +219,11 @@ def test_reward_connect_disconnect_and_self_test(
         station, "/api/reward/connect", {"port": "COM_TEST", "baud": 115200}
     )
     assert status == 200
-    assert payload["connected"] is True
+    assert payload["connected"] is False
+    assert payload["session_owned"] is True
     assert (payload["port"], payload["baud"]) == ("COM_TEST", 115200)
-    assert station.reward_device() is not None
 
-    # The self-test goes through the connected device with the built-in command.
+    # The self-test opens a temporary backend, sends, and closes it.
     status, payload = _post(
         station,
         "/api/reward/test",
@@ -234,14 +232,14 @@ def test_reward_connect_disconnect_and_self_test(
     assert status == 200
     assert payload["port"] == "COM_TEST"
     assert payload["command"] == "R 1 40"
-    assert payload["status"] == "queued"
+    assert payload["status"] in {"queued", "dispatched"}
     assert port.wait_for(b"R 1 40\n") == [b"R 1 40\n"]
+    assert port.closed is True
 
     status, payload = _post(station, "/api/reward/disconnect", {})
     assert status == 200
     assert payload["connected"] is False
-    assert port.closed is True
-    assert station.reward_device() is None
+    assert payload["port"] == "COM3"
 
 
 def test_reward_connect_rejects_a_bad_baud_rate(station: Station) -> None:
@@ -252,10 +250,16 @@ def test_reward_connect_rejects_a_bad_baud_rate(station: Station) -> None:
     assert "波特率" in payload["error"]
 
 
-def test_reward_self_test_needs_a_connection(station: Station) -> None:
+def test_reward_self_test_opens_the_configured_port(
+    station: Station, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def boom(*_a: object, **_k: object) -> None:
+        raise OSError("no such port")
+
+    monkeypatch.setattr("bci_mi_paradigm.reward.sink._open_serial", boom)
     status, payload = _post(station, "/api/reward/test", {"reward": "serial"})
     assert status == 400
-    assert "未连接" in payload["error"]
+    assert "无法打开串口" in payload["error"]
 
 
 def test_reward_panel_has_no_port_or_baud_fields(station: Station) -> None:

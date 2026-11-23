@@ -151,14 +151,25 @@ def test_serial_failure_falls_back_to_dry_run(
     assert (tmp_path / "reward_out.txt").exists()
 
 
-def test_shared_backend_is_reused_by_the_factory(
-    fake_serial: FakeSerial,
+def test_each_session_builds_its_own_serial_backend(
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    device = SerialRewardBackend("COM_TEST", 9600, amount=1)
-    config = WebGridConfig(reward="serial", reward_amount=4)
-    backend = build_reward_backend(config, None, device=device)
-    assert backend is device
-    assert backend.amount == 4
+    ports = [FakeSerial(), FakeSerial()]
+    monkeypatch.setattr(
+        "bci_mi_paradigm.reward.sink._open_serial",
+        lambda *a, **k: ports.pop(0),
+        raising=True,
+    )
+    config = WebGridConfig(reward="serial", reward_port="COM_TEST")
+    first = build_reward_backend(config)
+    second = build_reward_backend(config)
+    try:
+        assert first is not second
+        assert isinstance(first, SerialRewardBackend)
+        assert isinstance(second, SerialRewardBackend)
+    finally:
+        first.close()
+        second.close()
 
 
 def test_off_backend_does_not_encode_or_send() -> None:

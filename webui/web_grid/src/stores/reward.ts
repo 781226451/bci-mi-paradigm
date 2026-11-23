@@ -4,12 +4,9 @@ import { station } from "@/stores/station";
 
 export interface DeviceStatus {
   connected: boolean;
+  session_owned: boolean;
   port: string;
   baud: number;
-  queued: number;
-  dispatched: number;
-  errors: number;
-  dropped: number;
   error: string | null;
   ports: { device: string; description: string }[];
 }
@@ -18,12 +15,9 @@ export function device(): DeviceStatus {
   return (
     station.rewardDevice ?? {
       connected: false,
+      session_owned: true,
       port: "",
       baud: 9600,
-      queued: 0,
-      dispatched: 0,
-      errors: 0,
-      dropped: 0,
       error: null,
       ports: [],
     }

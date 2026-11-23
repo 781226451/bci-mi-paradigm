@@ -103,19 +103,12 @@ class CenterOutApp:
         except BaseException:
             self.win.close()
             raise
-        panel_device = (
-            getattr(self.monitor, "reward_backend", None)
-            if config.reward == "serial"
-            else None
-        )
         self.reporter = Reporter(
             config,
             self.field,
             recorder=recorder,
             marker_sink=marker_sink,
             monitor=self.monitor,
-            reward_backend=panel_device,
-            own_reward_backend=False,
         )
 
         self._rng = random.Random(config.seed)

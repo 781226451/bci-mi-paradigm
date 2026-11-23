@@ -147,7 +147,6 @@ def test_failed_delivery_is_recorded_as_error(tmp_path: Path) -> None:
         Layout.create(800, 600, 4, 4),
         recorder=recorder,
         reward_backend=BrokenBackend(),
-        own_reward_backend=False,
     )
     record = reporter.reward_system.deliver(
         1.0, RewardDecision(reason="hit"), trial_index=7
@@ -164,55 +163,6 @@ def test_failed_delivery_is_recorded_as_error(tmp_path: Path) -> None:
     assert reporter.reward_system.errors == 1
     reporter.close()
     recorder.close()
-
-
-def test_shared_backend_is_not_closed_by_the_session(tmp_path: Path) -> None:
-    """A backend connected from the panel survives the session that used it."""
-
-    class Device:
-        name = "serial"
-        unit = "pulse_ms"
-        min_magnitude = 1.0
-        max_magnitude = 5000.0
-        active = True
-        records = True
-
-        def __init__(self) -> None:
-            self.closed = False
-            self.delivered = 0
-
-        def validate(self, magnitude: float) -> None:
-            return None
-
-        def encode(
-            self, magnitude: float, *, reward_id: int = 0
-        ) -> RewardCommand:
-            return RewardCommand(
-                f"R 1 {int(magnitude)}", 1, int(magnitude), reward_id
-            )
-
-        def deliver(self, command: RewardCommand) -> DeliveryStatus:
-            self.delivered += 1
-            return DeliveryStatus.DISPATCHED
-
-        def poll(self) -> list[DeliveryReport]:
-            return []
-
-        def close(self) -> None:
-            self.closed = True
-
-    device = Device()
-    reporter = Reporter(
-        WebGridConfig(reward="test", reward_magnitude=50.0),
-        Layout.create(800, 600, 4, 4),
-        recorder=None,
-        reward_backend=device,  # type: ignore[arg-type]
-        own_reward_backend=False,
-    )
-    reporter.reward_system.deliver(1.0, RewardDecision(reason="hit"))
-    reporter.close()
-    assert device.delivered == 1
-    assert device.closed is False
 
 
 def test_reward_system_polls_queued_delivery_reports() -> None:
@@ -304,7 +254,6 @@ def test_async_delivery_outcome_is_logged(tmp_path: Path) -> None:
         Layout.create(800, 600, 4, 4),
         recorder=recorder,
         reward_backend=backend,  # type: ignore[arg-type]
-        own_reward_backend=False,
     )
     reporter.reward_system.deliver(1.0, RewardDecision(reason="hit"))
     backend.reports = [

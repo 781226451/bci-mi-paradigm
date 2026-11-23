@@ -14,7 +14,6 @@ does not import the recording or panel layers; callers pass callbacks.
 
 from __future__ import annotations
 
-import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, Protocol
@@ -113,7 +112,6 @@ class RewardSystem:
         journal: RewardJournal | None = None,
         delivery_journal: DeliveryJournal | None = None,
         on_state: StateCallback | None = None,
-        owns_backend: bool = True,
     ) -> None:
         self.config = config
         self.backend = backend
@@ -121,7 +119,6 @@ class RewardSystem:
         self.journal = journal
         self.delivery_journal = delivery_journal
         self.on_state = on_state
-        self.owns_backend = bool(owns_backend)
         self.unit = backend.unit
         self.accepted = 0
         self.total = 0.0
@@ -268,22 +265,13 @@ class RewardSystem:
         return reports
 
     def close(self) -> None:
-        """Flush asynchronous results; close the backend if this session owns it."""
+        """Close the session-owned backend and flush its remaining reports."""
         if self._closed:
             return
-        if self.owns_backend:
-            try:
-                self.backend.close()
-            except Exception:  # noqa: BLE001 - teardown must not fail
-                logger.exception("could not close the reward backend")
-        else:
-            # A panel-owned backend keeps running; wait briefly for this
-            # session's queued commands so its delivery log is complete.
-            deadline = time.monotonic() + 2.0
-            while self._pending and time.monotonic() < deadline:
-                self.poll()
-                if self._pending:
-                    time.sleep(0.01)
+        try:
+            self.backend.close()
+        except Exception:  # noqa: BLE001 - teardown must not fail
+            logger.exception("could not close the reward backend")
         self._closed = False  # poll must still see reports after close
         self.poll()
         self._closed = True

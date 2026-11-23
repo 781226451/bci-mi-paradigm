@@ -78,7 +78,7 @@ _FORM: tuple[dict[str, Any], ...] = (
     # device, so they are asked for in the "连接…" dialog / device TOML.
     {"name": "reward", "label": "交付方式", "type": "choice",
      "options": list(REWARD_MODES), "group": "奖励设备",
-     "hint": "serial = 用已连接的串口设备；test = 只写文件；off = 不发"},
+     "hint": "serial = 每个 session 打开串口；test = 只写文件；off = 不发"},
     # --- reward part 2: the schedule and magnitude -----------------------
     {"name": "reward_policy", "label": "发放策略", "type": "choice",
      "options": ["per_hit", "ratio", "none"], "group": "奖励策略",

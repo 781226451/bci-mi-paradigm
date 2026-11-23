@@ -403,13 +403,11 @@ def serial_ports() -> list[dict[str, str]]:
 def build_reward_backend(
     config: Any,
     directory: Path | None = None,
-    *,
-    device: SerialRewardBackend | None = None,
 ) -> RewardBackend:
-    """Pick and build the backend named in the configuration.
+    """Build a session-owned backend from the configuration.
 
-    ``device`` is a serial backend already connected from the panel; sessions
-    reuse it instead of opening the port again.
+    The serial port is opened per session so no queue, report or counter can
+    leak into the next session.
     """
     mode = getattr(config, "reward", "off")
     if mode not in REWARD_MODES:
@@ -422,9 +420,6 @@ def build_reward_backend(
         return DryRunRewardBackend(
             directory, amount=getattr(config, "reward_amount", 1)
         )
-    if device is not None:
-        device.amount = _validate_amount(getattr(config, "reward_amount", 1))
-        return device
     port = getattr(config, "reward_port", "COM3")
     baud = getattr(config, "reward_baud", DEFAULT_BAUD)
     try:

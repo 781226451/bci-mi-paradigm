@@ -91,14 +91,12 @@ class Reporter:
         marker_sink: MarkerSink | None = None,
         monitor: SessionMonitor | None = None,
         reward_backend: RewardBackend | None = None,
-        own_reward_backend: bool = True,
     ) -> None:
         self.cfg = config
         self.field = field_geometry
         self.rec = recorder
         self.markers = marker_sink or NullMarkerSink()
         self.monitor = monitor or NullMonitor()
-        self._owns_reward_backend = reward_backend is None or own_reward_backend
         backend = reward_backend or build_reward_backend(
             config, recorder.dir if recorder is not None else None
         )
@@ -108,7 +106,6 @@ class Reporter:
             journal=self._reward_record,
             delivery_journal=self._reward_delivery,
             on_state=self._reward_state,
-            owns_backend=self._owns_reward_backend,
         )
         self.monitor.update(
             reward_mode=backend.name,

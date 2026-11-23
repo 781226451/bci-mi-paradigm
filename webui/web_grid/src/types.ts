@@ -125,12 +125,9 @@ export interface LslStatus {
 
 export interface RewardDeviceStatus {
   connected: boolean;
+  session_owned: boolean;
   port: string;
   baud: number;
-  queued: number;
-  dispatched: number;
-  errors: number;
-  dropped: number;
   error: string | null;
   ports: { device: string; description: string }[];
 }
