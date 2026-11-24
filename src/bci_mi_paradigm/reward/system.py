@@ -62,14 +62,13 @@ DeliveryJournal = Callable[[DeliveryReport], None]
 class RewardRecord:
     """One reward attempt, successful or not."""
 
+    reward_id: int
+    device_id: str
     magnitude: float
     unit: str
-    amount: int | None
-    duration_ms: int | None
-    backend: str
-    command: str
+    payload: object
+    description: str
     reason: str
-    reward_id: int = 0
     status: str = "queued"  # queued | dispatched | error | dropped
     error: str | None = None
 
@@ -77,12 +76,11 @@ class RewardRecord:
         """Payload used in ``events.csv`` and the live panel."""
         return {
             "reward_id": self.reward_id,
+            "device_id": self.device_id,
             "magnitude": self.magnitude,
             "unit": self.unit,
-            "amount": self.amount,
-            "duration_ms": self.duration_ms,
-            "backend": self.backend,
-            "command": self.command,
+            "payload": self.payload,
+            "description": self.description,
             "reason": self.reason,
             "status": self.status,
             "error": self.error,
@@ -120,7 +118,9 @@ class RewardSystem:
         self.journal = journal
         self.delivery_journal = delivery_journal
         self.on_state = on_state
-        self.unit = backend.unit
+        self.device_id = backend.device_id
+        self.capabilities = backend.capabilities
+        self.unit = backend.capabilities.unit
         self.accepted = 0
         self.total = 0.0
         self.dispatched = 0
@@ -130,10 +130,10 @@ class RewardSystem:
         self._next_id = 0
         self._pending: dict[int, float] = {}
         self._closed = False
-        if str(config.reward_unit) != backend.unit:
+        if str(config.reward_unit) != self.unit:
             raise ValueError(
                 f"reward_unit {config.reward_unit!r} is not supported by "
-                f"backend {backend.name!r} (unit {backend.unit!r})"
+                f"device {backend.device_id!r} (unit {self.unit!r})"
             )
         # Fail before the session starts if the configured default is invalid.
         backend.validate(float(config.reward_magnitude))
@@ -206,14 +206,13 @@ class RewardSystem:
             logger.error("reward delivery failed: {}", error)
 
         record = RewardRecord(
+            reward_id=reward_id,
+            device_id=self.device_id,
             magnitude=magnitude,
             unit=self.unit,
-            amount=command.amount if command is not None else None,
-            duration_ms=command.duration_ms if command is not None else None,
-            backend=self.backend.name,
-            command=command.text.rstrip("\n") if command is not None else "",
+            payload=command.payload if command is not None else None,
+            description=command.description if command is not None else "",
             reason=decision.reason,
-            reward_id=reward_id,
             status=status.value,
             error=error,
         )

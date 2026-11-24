@@ -23,8 +23,6 @@ from ..core.config import BaseConfig, read_config_table
 from ..core.paradigm import Paradigm
 from ..core.settings import (
     DEFAULT_SOURCE,
-    REWARD_MODES,
-    REWARD_UNITS,
     SOURCE_CLI,
     SOURCE_CONFIG,
     SOURCE_DEVICE,
@@ -36,6 +34,7 @@ from ..paradigms import (
     get_paradigm,
     paradigm_names,
 )
+from ..reward.sink import reward_devices, reward_units
 
 DESCRIPTION = """\
 BCI MI: a PsychoPy framework for BCI experimental paradigms.
@@ -334,8 +333,8 @@ def build_parser(
     reward = parser.add_argument_group("reward")
     reward.add_argument(
         "--reward",
-        choices=REWARD_MODES,
-        help="reward backend (default: serial); 'test' writes the bytes to "
+        choices=reward_devices(),
+        help="reward device (default: serial); 'test' writes the bytes to "
         "reward_out.txt instead of a serial port",
     )
     reward.add_argument("--reward-port", help="serial port (default: COM3)")
@@ -355,7 +354,7 @@ def build_parser(
     )
     reward.add_argument(
         "--reward-unit",
-        choices=REWARD_UNITS,
+        choices=reward_units(),
         help="physical unit of --reward-magnitude (default: pulse_ms)",
     )
     reward.add_argument("--reward-baud", type=int, help="serial baud rate (default 9600)")

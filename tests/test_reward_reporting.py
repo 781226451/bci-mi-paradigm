@@ -21,6 +21,7 @@ from bci_mi_paradigm.reward.sink import (
     DeliveryStatus,
     DryRunRewardBackend,
     OffRewardBackend,
+    RewardCapabilities,
     RewardCommand,
 )
 from bci_mi_paradigm.reward.system import RewardSystem
@@ -57,10 +58,13 @@ def test_reward_system_writes_csv_event_and_counters(tmp_path: Path) -> None:
     assert len(rows) == 2
     assert rows[0]["magnitude"] == "40.0"
     assert rows[0]["unit"] == "pulse_ms"
-    assert rows[0]["amount"] == "2"
-    assert rows[0]["duration_ms"] == "40"
-    assert rows[0]["backend"] == "test"
-    assert rows[0]["command"] == "R 2 40"
+    assert rows[0]["device_id"] == "test"
+    assert json.loads(rows[0]["payload"]) == {
+        "text": "R 2 40\n",
+        "amount": 2,
+        "duration_ms": 40,
+    }
+    assert rows[0]["description"] == "R 2 40"
     assert rows[0]["status"] == "dispatched"
     assert rows[0]["error"] == ""
     assert rows[0]["reason"] == "hit"
@@ -74,7 +78,8 @@ def test_reward_system_writes_csv_event_and_counters(tmp_path: Path) -> None:
     assert len(rewards) == 2
     detail = json.loads(rewards[0]["detail"])
     assert detail["magnitude"] == 40.0
-    assert detail["command"] == "R 2 40"
+    assert detail["device_id"] == "test"
+    assert detail["description"] == "R 2 40"
     assert detail["status"] == "dispatched"
     assert detail["reward_id"] == 1
 
@@ -122,7 +127,8 @@ def test_off_backend_records_nothing(tmp_path: Path) -> None:
 
 def test_failed_delivery_is_recorded_as_error(tmp_path: Path) -> None:
     class BrokenBackend(OffRewardBackend):
-        name = "test"
+        device_id = "test"
+        capabilities = RewardCapabilities("test", "pulse_ms", 1.0, 5000.0)
         active = True
 
         def validate(self, magnitude: float) -> None:
@@ -156,7 +162,7 @@ def test_failed_delivery_is_recorded_as_error(tmp_path: Path) -> None:
     with recorder.rewards_path.open(encoding="utf-8-sig", newline="") as handle:
         rows = list(csv.DictReader(handle))
     assert len(rows) == 1
-    assert rows[0]["backend"] == "test"
+    assert rows[0]["device_id"] == "test"
     assert rows[0]["status"] == "error"
     assert "wire disconnected" in rows[0]["error"]
     assert reporter.reward_system.errors == 1
@@ -166,16 +172,16 @@ def test_failed_delivery_is_recorded_as_error(tmp_path: Path) -> None:
 
 def test_reward_system_polls_queued_delivery_reports() -> None:
     class AsyncBackend:
-        name = "serial"
-        unit = "pulse_ms"
-        min_magnitude = 1.0
-        max_magnitude = 5000.0
+        device_id = "serial"
+        capabilities = RewardCapabilities("serial", "pulse_ms", 1.0, 5000.0)
         active = True
 
         def __init__(self) -> None:
             self.reports = [
                 DeliveryReport(
-                    status=DeliveryStatus.DISPATCHED, reward_id=1
+                    status=DeliveryStatus.DISPATCHED,
+                    device_id="serial",
+                    reward_id=1,
                 )
             ]
 
@@ -185,7 +191,13 @@ def test_reward_system_polls_queued_delivery_reports() -> None:
         def encode(
             self, magnitude: float, *, reward_id: int = 0
         ) -> RewardCommand:
-            return RewardCommand("R 1 50", 1, 50, reward_id)
+            return RewardCommand(
+                reward_id,
+                float(magnitude),
+                "pulse_ms",
+                payload={"text": "R 1 50\n"},
+                description="R 1 50",
+            )
 
         def deliver(self, command: RewardCommand) -> DeliveryStatus:
             return DeliveryStatus.QUEUED
@@ -213,10 +225,8 @@ def test_reward_system_polls_queued_delivery_reports() -> None:
 
 def test_async_delivery_outcome_is_logged(tmp_path: Path) -> None:
     class AsyncBackend:
-        name = "serial"
-        unit = "pulse_ms"
-        min_magnitude = 1.0
-        max_magnitude = 5000.0
+        device_id = "serial"
+        capabilities = RewardCapabilities("serial", "pulse_ms", 1.0, 5000.0)
         active = True
 
         def __init__(self) -> None:
@@ -228,7 +238,13 @@ def test_async_delivery_outcome_is_logged(tmp_path: Path) -> None:
         def encode(
             self, magnitude: float, *, reward_id: int = 0
         ) -> RewardCommand:
-            return RewardCommand("R 1 50", 1, 50, reward_id)
+            return RewardCommand(
+                reward_id,
+                float(magnitude),
+                "pulse_ms",
+                payload={"text": "R 1 50\n"},
+                description="R 1 50",
+            )
 
         def deliver(self, command: RewardCommand) -> DeliveryStatus:
             return DeliveryStatus.QUEUED
@@ -256,6 +272,7 @@ def test_async_delivery_outcome_is_logged(tmp_path: Path) -> None:
     backend.reports = [
         DeliveryReport(
             status=DeliveryStatus.DISPATCHED,
+            device_id="serial",
             reward_id=1,
             latency_ms=2.5,
             utc="2026-11-23T15:14:54.764+00:00",
@@ -267,6 +284,7 @@ def test_async_delivery_outcome_is_logged(tmp_path: Path) -> None:
     ) as handle:
         rows = list(csv.DictReader(handle))
     assert rows[0]["reward_id"] == "1"
+    assert rows[0]["device_id"] == "serial"
     assert rows[0]["status"] == "dispatched"
     assert rows[0]["error"] == ""
     assert rows[0]["latency_ms"] == "2.500"
@@ -278,7 +296,9 @@ def test_async_delivery_outcome_is_logged(tmp_path: Path) -> None:
 
 def test_reward_system_rejects_a_unit_the_backend_does_not_support() -> None:
     class VolumeBackend(DryRunRewardBackend):
-        unit = "volume_ul"
+        capabilities = RewardCapabilities(
+            "volume", "volume_ul", 1.0, 100.0
+        )
 
     with pytest.raises(ValueError, match="reward_unit"):
         RewardSystem(
@@ -290,18 +310,18 @@ def test_reward_system_rejects_a_unit_the_backend_does_not_support() -> None:
 # ---------------------------------------------------------------- wiring
 def test_reward_config_validation() -> None:
     WebGridConfig(reward="test").validate()
-    with pytest.raises(ValueError, match="reward must be"):
-        WebGridConfig(reward="magic").validate()
+    # Device kind/unit/range are validated by the selected backend capabilities.
+    WebGridConfig(reward="magic").validate()
+    WebGridConfig(reward="test", reward_magnitude=5001).validate()
+    WebGridConfig(reward="test", reward_unit="volts").validate()
+    with pytest.raises(ValueError, match="reward device"):
+        WebGridConfig(reward=" ").validate()
     with pytest.raises(ValueError, match="reward_amount"):
         WebGridConfig(reward="test", reward_amount=999).validate()
     with pytest.raises(ValueError, match="reward_magnitude"):
         WebGridConfig(reward="test", reward_magnitude=0).validate()
-    with pytest.raises(ValueError, match="reward_magnitude"):
-        WebGridConfig(reward="test", reward_magnitude=0.5).validate()
-    with pytest.raises(ValueError, match="reward_magnitude"):
-        WebGridConfig(reward="test", reward_magnitude=5001).validate()
     with pytest.raises(ValueError, match="reward_unit"):
-        WebGridConfig(reward="test", reward_unit="volts").validate()
+        WebGridConfig(reward="test", reward_unit="").validate()
     with pytest.raises(ValueError, match="reward_port"):
         WebGridConfig(reward="serial", reward_port="  ").validate()
 

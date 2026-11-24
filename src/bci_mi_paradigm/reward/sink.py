@@ -1,17 +1,14 @@
 """Reward backends — the *how* module.
 
-A backend owns one device's supported physical unit, its valid range, the
-wire/record encoding and the transport.  It knows nothing about trial results,
-schedules, counters or the recorder.
+A backend owns one device's capabilities, wire/record encoding and transport.
+It knows nothing about trial results, schedules, counters or the recorder.
 
-``serial``  one ASCII command line per reward over a serial port, written by a
-            background thread so the render loop never blocks on UART timing.
-``test``    no hardware: the exact bytes that would be sent are appended to
-            ``reward_out.txt`` in the session directory and logged.
-``off``     inactive backend; neither sends nor records rewards.
+The generic layer only depends on ``device_id``, ``capabilities``, an opaque
+``payload`` and the delivery methods.  Serial text, pulse counts, pump volumes
+and similar details stay inside the device backend.
 
-If the serial port cannot be opened the factory falls back to ``test`` and
-logs an error, so a missing Arduino never kills a session.
+The serial port is opened by the session that owns the backend; a missing port
+rejects the session instead of silently falling back to a dry run.
 """
 
 from __future__ import annotations
@@ -19,6 +16,7 @@ from __future__ import annotations
 import math
 import threading
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from enum import Enum
@@ -28,14 +26,10 @@ from typing import Any, Protocol
 
 from loguru import logger
 
-from ..core.settings import (
-    MAX_REWARD_MAGNITUDE,
-    MIN_REWARD_MAGNITUDE,
-    REWARD_MODES,
-)
+from ..core.settings import MAX_REWARD_MAGNITUDE, MIN_REWARD_MAGNITUDE
 
-# Wire protocol of the reward device.  Built in and fixed: the Arduino sketch
-# parses one ASCII line "R <amount> <duration_ms>" per reward.
+# Wire protocol of the serial-pulse device.  Built in and fixed: the Arduino
+# sketch parses one ASCII line "R <amount> <duration_ms>" per reward.
 WIRE_COMMAND = "R {amount} {duration_ms}\n"
 DEFAULT_BAUD = 9600
 UNIT = "pulse_ms"
@@ -44,27 +38,35 @@ MAX_MAGNITUDE = MAX_REWARD_MAGNITUDE
 QUEUE_MAXSIZE = 64
 
 
-def format_command(amount: int, duration_ms: int) -> str:
-    """Render the wire command for one reward."""
-    return WIRE_COMMAND.format(amount=int(amount), duration_ms=int(duration_ms))
+@dataclass(frozen=True, slots=True)
+class RewardCapabilities:
+    """Semantics shared by every device of one kind."""
+
+    kind: str
+    unit: str
+    min_magnitude: float
+    max_magnitude: float
+    supports_ack: bool = False
+    async_delivery: bool = False
 
 
 @dataclass(frozen=True, slots=True)
 class RewardCommand:
-    """One encoded reward, ready for the transport and for the audit trail."""
+    """One encoded reward: generic identity plus device-specific payload."""
 
-    text: str
-    amount: int | None
-    duration_ms: int | None
-    reward_id: int = 0
+    reward_id: int
+    magnitude: float
+    unit: str
+    payload: object = None
+    description: str = ""
     enqueued_at: float = 0.0
 
 
 class DeliveryStatus(str, Enum):
     """Where one reward is in the host-side delivery pipeline."""
 
-    QUEUED = "queued"        # accepted by the backend queue
-    DISPATCHED = "dispatched"  # written to the transport (no ACK yet)
+    QUEUED = "queued"
+    DISPATCHED = "dispatched"
     ERROR = "error"
     DROPPED = "dropped"
 
@@ -74,6 +76,7 @@ class DeliveryReport:
     """Asynchronous outcome produced by a backend thread."""
 
     status: DeliveryStatus
+    device_id: str = ""
     error: str | None = None
     latency_ms: float | None = None
     utc: str = ""
@@ -83,10 +86,8 @@ class DeliveryReport:
 class RewardBackend(Protocol):
     """Strategy interface for *how* a reward reaches its device."""
 
-    name: str
-    unit: str
-    min_magnitude: float
-    max_magnitude: float
+    device_id: str
+    capabilities: RewardCapabilities
     active: bool
 
     def validate(self, magnitude: float) -> None: ...
@@ -100,13 +101,20 @@ class RewardBackend(Protocol):
     def close(self) -> None: ...
 
 
-def _validate_magnitude(magnitude: float, minimum: float, maximum: float) -> None:
+def format_command(amount: int, duration_ms: int) -> str:
+    """Render the wire command for one serial-pulse reward."""
+    return WIRE_COMMAND.format(amount=int(amount), duration_ms=int(duration_ms))
+
+
+def _validate_magnitude(
+    magnitude: float, minimum: float, maximum: float, unit: str = UNIT
+) -> None:
     value = float(magnitude)
     if not math.isfinite(value):
         raise ValueError("reward magnitude must be finite")
     if not minimum <= value <= maximum:
         raise ValueError(
-            f"reward magnitude {value:g} {UNIT} is outside "
+            f"reward magnitude {value:g} {unit} is outside "
             f"[{minimum:g}, {maximum:g}]"
         )
 
@@ -118,20 +126,28 @@ def _validate_amount(amount: int) -> int:
     return value
 
 
+def _utc_now() -> str:
+    return datetime.now(UTC).isoformat(timespec="milliseconds")
+
+
+def _elapsed_ms(start: float) -> float | None:
+    if start <= 0:
+        return None
+    return max(0.0, (time.perf_counter() - start) * 1000.0)
+
+
 class OffRewardBackend:
     """Rewards disabled: nothing is sent and nothing is recorded."""
 
-    name = "off"
-    unit = UNIT
-    min_magnitude = MIN_MAGNITUDE
-    max_magnitude = MAX_MAGNITUDE
+    device_id = "off"
+    capabilities = RewardCapabilities("off", UNIT, 0.0, 0.0)
     active = False
 
     def validate(self, magnitude: float) -> None:
         return None
 
     def encode(self, magnitude: float, *, reward_id: int = 0) -> RewardCommand:
-        return RewardCommand("", None, None, reward_id)
+        return RewardCommand(reward_id, float(magnitude), UNIT)
 
     def deliver(self, command: RewardCommand) -> DeliveryStatus:
         return DeliveryStatus.DROPPED
@@ -146,10 +162,8 @@ class OffRewardBackend:
 class DryRunRewardBackend:
     """Dry run: records the serial bytes instead of sending them."""
 
-    name = "test"
-    unit = UNIT
-    min_magnitude = MIN_MAGNITUDE
-    max_magnitude = MAX_MAGNITUDE
+    device_id = "test"
+    capabilities = RewardCapabilities("test", UNIT, MIN_MAGNITUDE, MAX_MAGNITUDE)
     active = True
 
     def __init__(self, directory: Path | None = None, *, amount: int = 1) -> None:
@@ -163,28 +177,36 @@ class DryRunRewardBackend:
         self.dropped = 0
 
     def validate(self, magnitude: float) -> None:
-        _validate_magnitude(magnitude, self.min_magnitude, self.max_magnitude)
+        _validate_magnitude(
+            magnitude,
+            self.capabilities.min_magnitude,
+            self.capabilities.max_magnitude,
+            self.capabilities.unit,
+        )
 
     def encode(self, magnitude: float, *, reward_id: int = 0) -> RewardCommand:
         self.validate(magnitude)
         duration_ms = max(1, int(round(float(magnitude))))
+        text = format_command(self.amount, duration_ms)
         return RewardCommand(
-            text=format_command(self.amount, duration_ms),
-            amount=self.amount,
-            duration_ms=duration_ms,
             reward_id=reward_id,
+            magnitude=float(magnitude),
+            unit=self.capabilities.unit,
+            payload={
+                "text": text,
+                "amount": self.amount,
+                "duration_ms": duration_ms,
+            },
+            description=text.rstrip("\n"),
         )
 
     def deliver(self, command: RewardCommand) -> DeliveryStatus:
-        logger.info(
-            "[reward:test] {} <- amount={} duration={}ms",
-            command.text.rstrip("\n"),
-            command.amount,
-            command.duration_ms,
-        )
+        payload = command.payload
+        text = str(payload.get("text", "")) if isinstance(payload, dict) else str(payload)
+        logger.info("[reward:test] {}", command.description or text.rstrip("\n"))
         if self.path is not None:
             with self.path.open("a", encoding="utf-8") as handle:
-                handle.write(command.text)
+                handle.write(text)
                 handle.flush()
         self.dispatched += 1
         return DeliveryStatus.DISPATCHED
@@ -197,16 +219,16 @@ class DryRunRewardBackend:
 
 
 class SerialRewardBackend:
-    """Serial (UART) backend, default target: an Arduino sketch.
+    """Serial (UART) pulse backend.
 
     ``deliver`` only enqueues the command; a writer thread owns the port, so a
     slow or stalled serial link cannot stretch a video frame.
     """
 
-    name = "serial"
-    unit = UNIT
-    min_magnitude = MIN_MAGNITUDE
-    max_magnitude = MAX_MAGNITUDE
+    device_id = "serial"
+    capabilities = RewardCapabilities(
+        "serial", UNIT, MIN_MAGNITUDE, MAX_MAGNITUDE, async_delivery=True
+    )
     active = True
 
     def __init__(
@@ -242,16 +264,27 @@ class SerialRewardBackend:
         logger.info("reward serial port {} open at {} baud", port, self.baud)
 
     def validate(self, magnitude: float) -> None:
-        _validate_magnitude(magnitude, self.min_magnitude, self.max_magnitude)
+        _validate_magnitude(
+            magnitude,
+            self.capabilities.min_magnitude,
+            self.capabilities.max_magnitude,
+            self.capabilities.unit,
+        )
 
     def encode(self, magnitude: float, *, reward_id: int = 0) -> RewardCommand:
         self.validate(magnitude)
         duration_ms = max(1, int(round(float(magnitude))))
+        text = format_command(self.amount, duration_ms)
         return RewardCommand(
-            text=format_command(self.amount, duration_ms),
-            amount=self.amount,
-            duration_ms=duration_ms,
             reward_id=reward_id,
+            magnitude=float(magnitude),
+            unit=self.capabilities.unit,
+            payload={
+                "text": text,
+                "amount": self.amount,
+                "duration_ms": duration_ms,
+            },
+            description=text.rstrip("\n"),
         )
 
     def deliver(self, command: RewardCommand) -> DeliveryStatus:
@@ -264,16 +297,12 @@ class SerialRewardBackend:
             with self._lock:
                 self.dropped += 1
             logger.error(
-                "reward queue is full; dropped {!r}", command.text.rstrip()
+                "reward queue is full; dropped {!r}", command.description
             )
             return DeliveryStatus.DROPPED
         with self._lock:
             self.queued += 1
-        logger.debug(
-            "[reward:serial] queued {!r} (amount={})",
-            command.text.rstrip("\n"),
-            command.amount,
-        )
+        logger.debug("[reward:serial] queued {!r}", command.description)
         return DeliveryStatus.QUEUED
 
     def poll(self) -> list[DeliveryReport]:
@@ -296,16 +325,15 @@ class SerialRewardBackend:
         self._reports.put(
             DeliveryReport(
                 status=status,
+                device_id=self.device_id,
                 error=error,
                 latency_ms=latency_ms,
-                utc=datetime.now(UTC).isoformat(timespec="milliseconds"),
+                utc=_utc_now(),
                 reward_id=reward_id,
             )
         )
 
     def _write_loop(self) -> None:
-        # Keep draining after stop so a session close does not silently lose
-        # commands that were accepted while the UART was busy.
         while True:
             try:
                 command = self._queue.get(timeout=0.1)
@@ -315,8 +343,13 @@ class SerialRewardBackend:
                 continue
             with self._lock:
                 self._in_flight = command
+            text = (
+                str(command.payload.get("text", ""))
+                if isinstance(command.payload, dict)
+                else str(command.payload)
+            )
             try:
-                self._serial.write(command.text.encode("ascii", "replace"))
+                self._serial.write(text.encode("ascii", "replace"))
                 self._serial.flush()
             except Exception as exc:  # noqa: BLE001 - never kill the session
                 latency_ms = _elapsed_ms(command.enqueued_at)
@@ -346,7 +379,7 @@ class SerialRewardBackend:
                     )
                     logger.error(
                         "could not send reward {!r}: {}",
-                        command.text.rstrip(),
+                        command.description,
                         exc,
                     )
             else:
@@ -403,7 +436,10 @@ class SerialRewardBackend:
             with self._lock:
                 self._timed_out = True
                 in_flight = self._in_flight
-                if in_flight is not None and in_flight.reward_id not in self._timed_out_reported:
+                if (
+                    in_flight is not None
+                    and in_flight.reward_id not in self._timed_out_reported
+                ):
                     self._timed_out_reported.add(in_flight.reward_id)
                     self.errors += 1
                     report_timeout = True
@@ -421,10 +457,76 @@ class SerialRewardBackend:
             logger.debug("could not close the reward port: {}", exc)
 
 
-def _elapsed_ms(start: float) -> float | None:
-    if start <= 0:
-        return None
-    return max(0.0, (time.perf_counter() - start) * 1000.0)
+BackendFactory = Callable[[Any, Path | None], RewardBackend]
+_REGISTRY: dict[str, tuple[RewardCapabilities, BackendFactory]] = {}
+
+
+def register_backend(
+    kind: str,
+    capabilities: RewardCapabilities,
+    factory: BackendFactory,
+) -> None:
+    _REGISTRY[kind] = (capabilities, factory)
+
+
+def reward_devices() -> tuple[str, ...]:
+    return tuple(_REGISTRY)
+
+
+def reward_units() -> tuple[str, ...]:
+    seen: list[str] = []
+    for capabilities, _factory in _REGISTRY.values():
+        if capabilities.unit not in seen:
+            seen.append(capabilities.unit)
+    return tuple(seen)
+
+
+def reward_capabilities(kind: str) -> RewardCapabilities:
+    try:
+        return _REGISTRY[kind][0]
+    except KeyError:
+        raise ValueError(f"unknown reward device: {kind!r}") from None
+
+
+def _build_serial(config: Any, directory: Path | None) -> RewardBackend:
+    port = getattr(config, "reward_port", "COM3")
+    try:
+        return SerialRewardBackend(
+            port,
+            getattr(config, "reward_baud", DEFAULT_BAUD),
+            amount=getattr(config, "reward_amount", 1),
+        )
+    except Exception as exc:  # noqa: BLE001 - report, but never silently degrade
+        logger.error("reward serial port {} unavailable: {}", port, exc)
+        raise RuntimeError(f"无法打开奖励串口 {port}: {exc}") from exc
+
+
+def _build_test(config: Any, directory: Path | None) -> RewardBackend:
+    return DryRunRewardBackend(
+        directory, amount=getattr(config, "reward_amount", 1)
+    )
+
+
+def _build_off(config: Any, directory: Path | None) -> RewardBackend:
+    return OffRewardBackend()
+
+
+register_backend("serial", SerialRewardBackend.capabilities, _build_serial)
+register_backend("test", DryRunRewardBackend.capabilities, _build_test)
+register_backend("off", OffRewardBackend.capabilities, _build_off)
+
+
+def build_reward_backend(
+    config: Any,
+    directory: Path | None = None,
+) -> RewardBackend:
+    """Build the one session-owned backend selected by the configuration."""
+    kind = getattr(config, "reward", "off")
+    entry = _REGISTRY.get(kind)
+    if entry is None:
+        raise ValueError(f"unknown reward device: {kind!r}")
+    _, factory = entry
+    return factory(config, directory)
 
 
 def _open_serial(port: str, baud: int, write_timeout: float) -> Any:
@@ -449,36 +551,3 @@ def serial_ports() -> list[dict[str, str]]:
         ]
     except Exception:  # noqa: BLE001 - driver quirk
         return []
-
-
-def build_reward_backend(
-    config: Any,
-    directory: Path | None = None,
-) -> RewardBackend:
-    """Build a session-owned backend from the configuration.
-
-    The serial port is opened per session so no queue, report or counter can
-    leak into the next session.
-    """
-    mode = getattr(config, "reward", "off")
-    if mode not in REWARD_MODES:
-        raise ValueError(f"unknown reward mode: {mode!r}")
-    if mode == "off":
-        logger.info("rewards disabled")
-        return OffRewardBackend()
-    if mode == "test":
-        logger.info("reward backend: test (no hardware)")
-        return DryRunRewardBackend(
-            directory, amount=getattr(config, "reward_amount", 1)
-        )
-    port = getattr(config, "reward_port", "COM3")
-    baud = getattr(config, "reward_baud", DEFAULT_BAUD)
-    try:
-        return SerialRewardBackend(
-            port, baud, amount=getattr(config, "reward_amount", 1)
-        )
-    except Exception as exc:  # noqa: BLE001 - report, but never silently degrade
-        logger.error("reward serial port {} unavailable: {}", port, exc)
-        raise RuntimeError(
-            f"无法打开奖励串口 {port}: {exc}"
-        ) from exc

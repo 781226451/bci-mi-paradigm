@@ -330,9 +330,16 @@ MATLAB（`lsl_loadlib`）、Unity、C#、C++ 等任何 LSL 客户端都能同样
 | --- | --- | --- |
 | **发放策略** | `reward_policy`、`reward_ratio` / [reward/policy.py](<src/bci_mi_paradigm/reward/policy.py>) | **何时发**：`per_hit` / `ratio` / `none` |
 | **奖励强度** | `reward_magnitude`、`reward_unit` | **发多少**：物理量 + 单位（首期 `pulse_ms`） |
-| **交付后端** | `reward` / [reward/sink.py](<src/bci_mi_paradigm/reward/sink.py>) | **怎么发**：`serial` / `test` / `off` |
+| **奖励设备** | `reward` / [reward/sink.py](<src/bci_mi_paradigm/reward/sink.py>) | **怎么发**：设备类型；内置 `serial` / `test` / `off` |
 
 `reward/policy.py` 只返回 `RewardDecision(reason, magnitude?)`，不碰硬件；`reward/sink.py` 只负责单位/范围校验、编码和发送；`reward/system.py` 的 `RewardSystem` 把两者组合起来，并统一计数和记录。
+
+不同设备通过 `RewardBackend` 的统一接口接入：
+
+- 设备只暴露 `device_id`、`RewardCapabilities(unit/min/max/ack)`、`validate/encode/deliver/poll/close`；
+- 串口文本、颗粒数、体积、TTL 通道等差异放在 `RewardCommand.payload`，通用层不解析；
+- 设备在 `reward/sink.py` 的 registry 注册，配置里的 `reward` 选择设备类型；
+- 当前最多连接一台设备，每个 session 独占一个 backend。
 
 ```python
 from bci_mi_paradigm.reward.policy import build_reward_policy
@@ -357,15 +364,27 @@ uv run webgrid --reward test --reward-policy ratio --reward-ratio 3 `
 
 **奖励强度**：
 
-- `reward_magnitude` 是正的物理量，`reward_unit` 是单位；首期只支持 `pulse_ms`。
-- `serial` / `test` 后端把 `pulse_ms` 四舍五入成整数毫秒；范围 1–5000 ms，非法值在会话开始前报错。
-- `reward_amount` **不是**实验强度，而是固件编码细节（每次脉冲的 unit 数），放在设备配置里。
+- `reward_magnitude` 是正的物理量，`reward_unit` 必须匹配所选设备的 `RewardCapabilities.unit`。
+- 范围由设备的 capabilities 决定（串口脉冲当前为 1–5000 ms）；非法值在 session 打开 backend 时报错。
+- `reward_amount` **不是**实验强度，而是串口固件编码细节（每次脉冲的 unit 数），放在设备配置里；它属于 serial backend 的 payload。
 
 | 交付后端 | 说明 |
 | --- | --- |
-| `serial`（默认） | 每次奖励通过串口给 Arduino 发一行 ASCII 指令 |
+| `serial`（默认） | 串口脉冲设备：每次奖励发一行 ASCII 指令 |
 | `test` | 不接硬件，把**将要发送的原始字节**写入会话目录的 `reward_out.txt` 并打日志 |
 | `off` | 丢弃奖励，同时不写 `rewards.csv`（不虚报奖励） |
+
+新增设备时实现 `RewardBackend` 并注册：
+
+```python
+from bci_mi_paradigm.reward.sink import (
+    RewardBackend, RewardCapabilities, register_backend,
+)
+
+register_backend("pellet", PELLET_CAPABILITIES, build_pellet_backend)
+```
+
+配置里的 `reward` 改成对应 kind；`payload` 由该 backend 自己解释。
 
 默认串口参数：`COM3`、9600 波特；串口打不开时**直接拒绝启动并报错**，不会静默降级为 `test`。
 
@@ -490,7 +509,7 @@ void loop() {
 
 - 奖励在 trial 命中时由**发放策略**决定是否触发，再由**交付后端**编码送出；关闭奖励用 `reward_policy = "none"` 或 `reward = "off"`，不再用 `reward_amount = 0`。
 - 串口写入在**独立线程**里完成，渲染循环不会因为 UART 阻塞而掉帧。
-- 每次奖励尝试都会写 `rewards.csv` 和 `events.csv`（事件名 `reward`），包含 `reward_id/magnitude/unit/status/error`；异步的 `dispatched/error/dropped` 结果写入 `reward_delivery.csv`，包含 `latency_ms`（入队到写完成）和写出时的 `utc`，用 `reward_id` 关联；`test` 模式还多一份 `reward_out.txt` 保存原始字节。
+- 每次奖励尝试都会写 `rewards.csv` 和 `events.csv`（事件名 `reward`），包含 `reward_id/device_id/magnitude/unit/payload/description/status/error`；异步的 `dispatched/error/dropped` 结果写入 `reward_delivery.csv`，包含 `device_id`、`latency_ms`（入队到写完成）和写出时的 `utc`，用 `reward_id` 关联；`test` 模式还多一份 `reward_out.txt` 保存原始字节。
 - 串口没有设备 ACK：`dispatched` 只表示“已写入串口”，不保证 Arduino 执行；不要把它当成“奖励已送达”。
 - 网页控制台分“奖励设备”（交付后端 + 奖励串口配置里的端口/波特率）与“奖励策略”（策略、N、强度、单位）两组，实时面板显示**奖励请求 / 已下发 / 累计请求（带单位）/ 奖励错误 / 奖励丢弃 / 当前通道与策略**。
 - 新增发放策略只需实现 `on_trial()` 并返回 `RewardDecision`；新增交付后端只需实现 `RewardBackend` 的 `validate/encode/deliver/close` 并注册工厂。
@@ -504,8 +523,8 @@ data/
         ├── config.json      # 全部参数、参数来源与文件、Python/PsychoPy 版本、平台
         ├── events.csv       # 事件日志：session/target/click/hit/reward/timeout...
         ├── trials.csv       # 每个目标一行（命中或超时）
-        ├── rewards.csv      # 每次奖励尝试一行（初始 queued/dispatched/error）
-        ├── reward_delivery.csv # 异步结果：status/error/latency_ms/utc（按 reward_id 关联）
+        ├── rewards.csv      # 每次奖励尝试一行（device/payload/status...）
+        ├── reward_delivery.csv # 异步结果：device/status/error/latency_ms/utc
         ├── reward_out.txt   # 仅 reward=test：原始的串口字节
         ├── summary.json     # 汇总指标 + 配置快照 + 版本
         ├── code_version.json # 分支、完整 commit、dirty 状态、变更列表
@@ -625,7 +644,7 @@ uv run webgrid --require-clean-git
 | `--lsl-state` / `--no-lsl-state` | 关 | 控制台启动时是否自动推送 LSL 状态流 |
 | `--lsl-state-stream` | `BcimiState` | 状态流名称 |
 | `--lsl-state-rate` | 10 | 状态流推送频率（Hz，0.5–100） |
-| `--reward` | `serial` | 交付后端：`serial` / `test` / `off` |
+| `--reward` | `serial` | 奖励设备：内置 `serial` / `test` / `off`，可注册新设备 |
 | `--reward-policy` | `per_hit` | 发放策略：`per_hit` / `ratio` / `none` |
 | `--reward-ratio` | 2 | `ratio` 策略的 N（每 N 次命中给一次） |
 | `--reward-magnitude` | 50 | 物理奖励强度 |

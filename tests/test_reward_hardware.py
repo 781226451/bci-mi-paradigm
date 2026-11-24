@@ -268,7 +268,7 @@ def test_reward_self_test_opens_the_configured_port(
     monkeypatch.setattr("bci_mi_paradigm.reward.sink._open_serial", boom)
     status, payload = _post(station, "/api/reward/test", {"reward": "serial"})
     assert status == 400
-    assert "无法打开串口" in payload["error"]
+    assert "无法打开奖励串口" in payload["error"]
 
 
 def test_reward_panel_has_no_port_or_baud_fields(station: Station) -> None:

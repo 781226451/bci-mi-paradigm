@@ -28,12 +28,7 @@ from ..core.settings import (
     SOURCE_WEBUI,
 )
 from ..paradigms import get_paradigm
-from ..reward.sink import (
-    DryRunRewardBackend,
-    RewardBackend,
-    SerialRewardBackend,
-    serial_ports,
-)
+from ..reward.sink import build_reward_backend, serial_ports
 from .lsl_state import LslStatePublisher
 from .schema import coerce_params, fields_by_name, form_groups, form_schema
 from .server import _make_handler, _Server
@@ -359,24 +354,21 @@ class Station:
                 "backend": "off",
                 "detail": "奖励已关闭，未发送",
             }
-        port = ""
-        if config.reward == "test":
-            backend: RewardBackend = DryRunRewardBackend(
-                None, amount=config.reward_amount
-            )
-        else:
+        if config.reward == "serial":
             with self._cond:
                 port = self._reward_port or config.reward_port
                 baud = self._reward_baud or config.reward_baud
-            try:
-                backend = SerialRewardBackend(
-                    port, baud, amount=config.reward_amount
-                )
-            except Exception as exc:
-                with self._cond:
-                    self._reward_error = str(exc)
-                    self._bump()
-                raise ValueError(f"无法打开串口 {port}: {exc}") from exc
+            config = replace(config, reward_port=port, reward_baud=baud)
+        else:
+            port = ""
+        try:
+            backend = build_reward_backend(config)
+        except Exception as exc:
+            with self._cond:
+                self._reward_error = str(exc)
+                self._bump()
+            raise ValueError(str(exc)) from exc
+
         magnitude = float(config.reward_magnitude)
         latency_ms: float | None = None
         utc = ""
@@ -384,7 +376,7 @@ class Station:
             backend.validate(magnitude)
             command = backend.encode(magnitude)
             status = backend.deliver(command)
-            if backend.name == "serial":
+            if backend.capabilities.async_delivery:
                 deadline = time.monotonic() + 1.0
                 while time.monotonic() < deadline:
                     reports = backend.poll()
@@ -396,17 +388,17 @@ class Station:
                     time.sleep(0.01)
         finally:
             backend.close()
-        if backend.name == "serial":
+        if backend.capabilities.async_delivery:
             for report in backend.poll():
                 status = report.status
                 latency_ms = report.latency_ms
                 utc = report.utc
         logger.info(
             "reward self-test: {} via {} ({} {}, {})",
-            command.text.rstrip("\n"),
-            backend.name,
+            command.description,
+            backend.device_id,
             magnitude,
-            backend.unit,
+            backend.capabilities.unit,
             status.value,
         )
         with self._cond:
@@ -414,11 +406,11 @@ class Station:
             self._bump()
         return {
             "ok": True,
-            "backend": backend.name,
+            "backend": backend.device_id,
             "port": port,
-            "command": command.text.rstrip("\n"),
+            "command": command.description,
             "magnitude": magnitude,
-            "unit": backend.unit,
+            "unit": backend.capabilities.unit,
             "status": status.value,
             "latency_ms": latency_ms,
             "utc": utc,

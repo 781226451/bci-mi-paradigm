@@ -97,12 +97,12 @@ class Reporter:
             on_state=self._reward_state,
         )
         self.monitor.update(
-            reward_mode=backend.name,
+            reward_mode=backend.device_id,
             reward_policy=config.reward_policy,
             reward_count=0,
             reward_total=0,
             reward_dispatched=0,
-            reward_unit=backend.unit,
+            reward_unit=backend.capabilities.unit,
             reward_errors=0,
             reward_dropped=0,
         )
@@ -355,10 +355,9 @@ class Reporter:
                 now,
                 magnitude=record.magnitude,
                 unit=record.unit,
-                amount=record.amount,
-                duration_ms=record.duration_ms,
-                backend=record.backend,
-                command=record.command,
+                device_id=record.device_id,
+                payload=record.payload,
+                description=record.description,
                 status=record.status,
                 error=record.error,
                 reason=record.reason,
@@ -375,6 +374,7 @@ class Reporter:
     def _reward_delivery(self, report: DeliveryReport) -> None:
         if self.rec is not None:
             self.rec.reward_delivery(
+                device_id=report.device_id,
                 reward_id=report.reward_id,
                 status=report.status.value,
                 error=report.error,
@@ -384,7 +384,7 @@ class Reporter:
 
     def _reward_state(self, state: RewardState) -> None:
         self.monitor.update(
-            reward_mode=self.reward_system.backend.name,
+            reward_mode=self.reward_system.device_id,
             reward_count=state.accepted,
             reward_total=state.total,
             reward_dispatched=state.dispatched,

@@ -13,10 +13,14 @@ from bci_mi_paradigm.reward.sink import (
     DeliveryStatus,
     DryRunRewardBackend,
     OffRewardBackend,
+    RewardCapabilities,
     RewardCommand,
     SerialRewardBackend,
     build_reward_backend,
     format_command,
+    register_backend,
+    reward_capabilities,
+    reward_devices,
 )
 
 
@@ -31,9 +35,9 @@ def test_build_reward_backend_selects_backend(tmp_path: Path) -> None:
 
     test = build_reward_backend(WebGridConfig(reward="test"), tmp_path)
     assert isinstance(test, DryRunRewardBackend)
-    assert test.unit == "pulse_ms"
+    assert test.capabilities.unit == "pulse_ms"
 
-    with pytest.raises(ValueError, match="unknown reward mode"):
+    with pytest.raises(ValueError, match="unknown reward device"):
         build_reward_backend(WebGridConfig(reward="bogus"), tmp_path)
 
 
@@ -191,7 +195,53 @@ def test_each_session_builds_its_own_serial_backend(
         second.close()
 
 
+def test_registry_can_add_a_new_device() -> None:
+    class DummyBackend:
+        device_id = "dummy_volume"
+        capabilities = RewardCapabilities(
+            "dummy_volume", "uL", 0.1, 100.0, async_delivery=True
+        )
+        active = True
+
+        def validate(self, magnitude: float) -> None:
+            return None
+
+        def encode(
+            self, magnitude: float, *, reward_id: int = 0
+        ) -> RewardCommand:
+            return RewardCommand(
+                reward_id,
+                float(magnitude),
+                "uL",
+                payload={"volume_ul": float(magnitude)},
+                description=f"{magnitude:g} uL",
+            )
+
+        def deliver(self, command: RewardCommand) -> DeliveryStatus:
+            return DeliveryStatus.DISPATCHED
+
+        def poll(self) -> list:
+            return []
+
+        def close(self) -> None:
+            return None
+
+    register_backend(
+        "dummy_volume", DummyBackend.capabilities, lambda _cfg, _dir: DummyBackend()
+    )
+    assert "dummy_volume" in reward_devices()
+    assert reward_capabilities("dummy_volume").unit == "uL"
+
+    config = WebGridConfig(
+        reward="dummy_volume", reward_unit="uL", reward_magnitude=5.0
+    )
+    backend = build_reward_backend(config)
+    assert isinstance(backend, DummyBackend)
+    assert backend.encode(5.0, reward_id=3).payload == {"volume_ul": 5.0}
+
+
 def test_off_backend_does_not_encode_or_send() -> None:
     backend = OffRewardBackend()
-    assert backend.encode(50) == RewardCommand("", None, None)
-    backend.deliver(RewardCommand("", None, None))
+    command = backend.encode(50)
+    assert command.payload is None
+    assert backend.deliver(command) is DeliveryStatus.DROPPED

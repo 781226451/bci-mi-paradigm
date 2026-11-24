@@ -20,6 +20,7 @@ from ..core.config import BaseConfig
 from ..core.paradigm import Paradigm
 from ..core.settings import REWARD_MODES, REWARD_UNITS, THEMES
 from ..paradigms import get_paradigm
+from ..reward.sink import reward_devices, reward_units
 
 # ----------------------------------------------------------------------
 # Framework-owned part of the parameter form
@@ -76,9 +77,9 @@ _FORM: tuple[dict[str, Any], ...] = (
     # --- reward part 1: the external device -----------------------------
     # Port, baud rate and the firmware amount are protocol details of the
     # device, so they are asked for in the "连接…" dialog / device TOML.
-    {"name": "reward", "label": "交付方式", "type": "choice",
-     "options": list(REWARD_MODES), "group": "奖励设备",
-     "hint": "serial = 每个 session 打开串口；test = 只写文件；off = 不发"},
+    {"name": "reward", "label": "奖励设备", "type": "choice",
+     "options": list(reward_devices()) or list(REWARD_MODES), "group": "奖励设备",
+     "hint": "选择当前 session 使用的 reward backend"},
     # --- reward part 2: the schedule and magnitude -----------------------
     {"name": "reward_policy", "label": "发放策略", "type": "choice",
      "options": ["per_hit", "ratio", "none"], "group": "奖励策略",
@@ -89,7 +90,7 @@ _FORM: tuple[dict[str, Any], ...] = (
      "max": 5000, "step": 1, "group": "奖励策略",
      "hint": "物理量；单位由奖励设备决定"},
     {"name": "reward_unit", "label": "强度单位", "type": "choice",
-     "options": list(REWARD_UNITS), "group": "奖励策略"},
+     "options": list(reward_units()) or list(REWARD_UNITS), "group": "奖励策略"},
 )
 
 # Group order after the paradigm's own groups.

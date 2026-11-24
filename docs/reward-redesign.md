@@ -163,31 +163,42 @@ class RewardPolicy(Protocol):
 
 ```python
 class DeliveryStatus(str, Enum):
-    QUEUED = "queued"        # accepted by the backend queue
-    DISPATCHED = "dispatched"  # written to the transport (no ACK)
+    QUEUED = "queued"
+    DISPATCHED = "dispatched"
     ERROR = "error"
     DROPPED = "dropped"
 
 @dataclass(frozen=True)
+class RewardCapabilities:
+    kind: str
+    unit: str
+    min_magnitude: float
+    max_magnitude: float
+    supports_ack: bool = False
+    async_delivery: bool = False
+
+@dataclass(frozen=True)
 class RewardCommand:
-    text: str
-    amount: int | None
-    duration_ms: int | None
-    reward_id: int = 0
+    reward_id: int
+    magnitude: float
+    unit: str
+    payload: object = None
+    description: str = ""
+    enqueued_at: float = 0.0
 
 @dataclass(frozen=True)
 class DeliveryReport:
     status: DeliveryStatus
+    device_id: str = ""
     error: str | None = None
-    at: float = 0.0
+    latency_ms: float | None = None
+    utc: str = ""
     reward_id: int = 0
 
 class RewardBackend(Protocol):
-    name: str
-    unit: str
-    min_magnitude: float
-    max_magnitude: float
-    active: bool      # off = False；test/serial = True
+    device_id: str
+    capabilities: RewardCapabilities
+    active: bool
 
     def validate(self, magnitude: float) -> None: ...
     def encode(self, magnitude: float, *, reward_id: int = 0) -> RewardCommand: ...
@@ -196,13 +207,13 @@ class RewardBackend(Protocol):
     def close(self) -> None: ...
 ```
 
-- `SerialRewardBackend`：`deliver` 只把 `RewardCommand` 放进有界队列并返回 `QUEUED`；writer 线程写串口成功后报告 `DISPATCHED`，失败报告 `ERROR`；队列满返回 `DROPPED`；`close` 先排空队列，未写出的命令报告 `DROPPED`。若 close 超时后 writer 仍在写，in-flight 命令报告 `ERROR`（`backend close timeout; delivery unknown`），不留下 pending。
+- `SerialRewardBackend`（`device_id="serial"`）：payload 是 `{"text", "amount", "duration_ms"}`；`deliver` 只入队并返回 `QUEUED`；writer 线程写串口成功后报告 `DISPATCHED`，失败报告 `ERROR`；队列满返回 `DROPPED`；close 超时后 in-flight 报告 `ERROR`（`backend close timeout; delivery unknown`）。
 - `DryRunRewardBackend`（`test`）：同步写 `reward_out.txt`，返回 `DISPATCHED`。
 - `OffRewardBackend`（`off`）：`active=False`；不发送、不记录。
-- 工厂 `build_reward_backend(config, output_dir)`；不保留旧名 `build_reward_sink`。
-- `RewardSystem` 构造时调用 `backend.validate(config.reward_magnitude)`，单位/范围错误在会话开始前抛出。
-- `deliver` 只处理“已经验证过的命令”；即时异常（test 写文件失败等）由 `RewardSystem` 捕获，记为 `status="error"` 并继续 session，不让一次奖励失败终止实验。
-- 串口是异步的：`status="queued"` 只表示已入队；`dispatched` 只表示已写入串口，仍不代表 Arduino 执行。当前没有 ACK。
+- registry：`register_backend(kind, capabilities, factory)`；`build_reward_backend` 按 `config.reward` 选择设备；新增设备只需注册，不改 `RewardSystem`。
+- `RewardSystem` 构造时用 `backend.capabilities` 校验 unit/范围；当前最多一台设备。
+- `deliver` 即时异常由 `RewardSystem` 捕获为 `status="error"`，不让一次奖励失败终止实验。
+- serial 异步：`queued` 只表示已入队；`dispatched` 只表示已写入串口；当前没有 ACK。
 
 ### 6.3 会话外观（新增 `reward/system.py`）
 
@@ -222,14 +233,13 @@ class RewardState:
 
 @dataclass(frozen=True)
 class RewardRecord:
+    reward_id: int
+    device_id: str
     magnitude: float
     unit: str
-    amount: int | None
-    duration_ms: int | None
-    backend: str
-    command: str
+    payload: object
+    description: str
     reason: str
-    reward_id: int = 0
     status: str = "queued"  # queued | dispatched | error | dropped
     error: str | None = None
 
@@ -286,39 +296,40 @@ class RewardSystem:
 
 ### 7.1 `rewards.csv`
 
-新表头（不保留旧的 amount/duration/sink 列）：
+新表头：
 
 ```
 subject, session_id, block, trial_index, reward_id, utc, monotonic_s,
-magnitude, unit, amount, duration_ms, backend, command, reason, status, error
+magnitude, unit, device_id, payload, description, status, error, reason
 ```
 
 - `reward_id`：会话内递增，关联 `reward_delivery.csv`；
 - `magnitude/unit`：实验请求的物理量；
-- `amount/duration_ms`：后端实际编码出的值（test/off 可为空）；
-- `backend`：后端名称；
-- `command`：编码后的 ASCII 指令（去掉换行）；
-- `status`：`queued`（serial 已入队）、`dispatched`（test 同步写出）、`error`（即时失败）、`dropped`（队列满/关闭）；
+- `device_id`：设备类型/实例；
+- `payload`：设备专用编码，JSON 或文本，通用层不解析；
+- `description`：人可读命令；
+- `status`：`queued`（serial 已入队）、`dispatched`（同步写出）、`error`（即时失败）、`dropped`（队列满/关闭）；
 - `error`：失败原因，正常为空；
-- 串口是异步队列：`queued` 不代表已写到 Arduino；最终 `dispatched/error/dropped` 追加到 `reward_delivery.csv`。
+- 串口是异步队列：`queued` 不代表已写到 Arduino；最终 `dispatched/error/dropped` 追加到 `reward_delivery.csv`；
 - `off` 仍然不写奖励行；`reward_total` 累计已接受的 magnitude，`reward_dispatched` 单独统计已写出次数。
 
 ### 7.2 `reward_delivery.csv`
 
 ```
-subject, session_id, block, reward_id, status, error, latency_ms, utc
+subject, session_id, block, device_id, reward_id, status, error, latency_ms, utc
 ```
 
 - 每个异步 `DeliveryReport` 一行，`reward_id` 关联 `rewards.csv`；
+- `device_id`：报告所属设备；
 - `status`：`dispatched`（写串口成功）或 `error` / `dropped`；
 - `latency_ms`：从入队到写完成的时间（只用于差值，不受时钟原点影响）；
 - `utc`：writer 写完成/丢弃时的 UTC，只用于排查，不参与 session 时间轴；
-- 不记录 `monotonic_s`，避免把 `perf_counter` 误当成 `core.getTime`。
+- 不记录 `monotonic_s`，避免把 `perf_counter` 误当成 `core.getTime`；
 - 没有 ACK 时 `dispatched` 只代表 host 侧写出，不代表 Arduino 执行。
 
 ### 7.3 `events.csv` 与 summary
 
-- `reward` 事件 detail 包含 `reward_id/magnitude/unit/amount/duration/backend/command/status/error/reason`；
+- `reward` 事件 detail 包含 `reward_id/device_id/magnitude/unit/payload/description/status/error/reason`；
 - `summary.json` 的 `results.reward` 包含 `accepted/total/dispatched/dispatched_total/errors/dropped/pending/unit`；
 - `reward_count` = accepted；`reward_dispatched` = dispatched；`reward_errors` / `reward_dropped` 分别统计失败与丢弃；
 - WebUI KPI 显示“奖励请求 / 已下发 / 累计请求（单位）/ 奖励错误 / 奖励丢弃”。
