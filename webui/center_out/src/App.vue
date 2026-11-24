@@ -80,7 +80,9 @@ const info = computed(() => {
         ? "test（不占用串口）"
         : config.reward === "off"
           ? "关闭"
-          : "–";
+          : config.reward
+            ? `${config.reward}（设备后端初始化）`
+            : "–";
   return [
     ["目标数", String(config.target_count ?? "–")],
     ["目标环半径", fmt(config.ring_radius, 2)],

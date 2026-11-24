@@ -22,24 +22,23 @@ const portOptions = computed(() =>
 );
 
 const statusText = computed(() => {
+  const current = status.value;
   if (mode.value === "off") {
     return "奖励已关闭，不发送";
   }
   if (mode.value === "test") {
     return "test 模式：只写入 reward_out.txt，不使用串口";
   }
-  const current = status.value;
   if (current.error !== null) {
-    return `串口配置失败：${current.error}`;
+    return `${mode.value} 初始化失败：${current.error}`;
+  }
+  if (mode.value !== "serial") {
+    return `${mode.value}：实验启动时由该设备后端初始化`;
   }
   return `运行时打开 ${current.port} @ ${current.baud} baud（实验结束关闭）`;
 });
 
-const statusClass = computed(() => {
-  if (mode.value !== "serial") return "";
-  if (status.value.error !== null) return "err";
-  return "";
-});
+const statusClass = computed(() => (status.value.error !== null ? "err" : ""));
 
 function open(): void {
   port.value = status.value.port || "";
@@ -78,7 +77,13 @@ async function selfTest(): Promise<void> {
   <div class="device" data-device="reward">
     <div class="row">
       <span class="status" :class="statusClass" :title="statusText">{{ statusText }}</span>
-      <n-button size="tiny" :disabled="mode !== 'serial'" @click="open">奖励串口…</n-button>
+      <n-button
+        v-if="mode === 'serial'"
+        size="tiny"
+        @click="open"
+      >
+        奖励串口…
+      </n-button>
       <n-button size="tiny" :disabled="mode === 'off'" @click="selfTest">测试一次</n-button>
     </div>
     <div class="msg">{{ message }}</div>

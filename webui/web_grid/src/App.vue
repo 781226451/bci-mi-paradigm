@@ -80,7 +80,9 @@ const info = computed(() => {
         ? "test（不占用串口）"
         : config.reward === "off"
           ? "关闭"
-          : "–";
+          : config.reward
+            ? `${config.reward}（设备后端初始化）`
+            : "–";
   return [
     ["Grid", station.state.grid ? `${station.state.grid.rows} × ${station.state.grid.cols}` : "–"],
     ["Block × Trial", `${config.blocks ?? 1} × ${config.targets ?? 0}`],

@@ -165,4 +165,24 @@ test.describe("control panel shell", () => {
     await expect(page.getByRole("button", { name: "中止" })).toBeDisabled();
   });
 
+  test("a non-serial reward device has no serial controls", async ({ page }) => {
+    await page.route("**/api/config", async (route) => {
+      const response = await route.fetch();
+      const json = await response.json();
+      const field = (json.schema as { name: string; options?: string[] }[]).find(
+        (item) => item.name === "reward",
+      );
+      if (field) {
+        field.options = Array.from(new Set([...(field.options ?? []), "pellet"]));
+      }
+      await route.fulfill({ response, json });
+    });
+    await page.goto("/");
+    await choose(page, "reward", "pellet");
+    await expect(
+      page.locator(".device[data-device=reward] .status"),
+    ).toContainText("pellet");
+    await expect(page.getByRole("button", { name: "奖励串口…" })).toHaveCount(0);
+  });
+
 });
