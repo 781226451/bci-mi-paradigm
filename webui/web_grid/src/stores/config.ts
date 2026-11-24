@@ -135,7 +135,11 @@ export function setRewardDeviceConfig(values: Record<string, unknown>): void {
 }
 
 /** Apply the server-resolved capability schema to the experiment values. */
-export function applyRewardForm(kind: string): void {
+export function applyRewardForm(
+  kind: string,
+  options: { resetMagnitude?: boolean } = {},
+): void {
+  const resetMagnitude = options.resetMagnitude ?? false;
   const schema = form.rewardForms[kind];
   if (!schema) return;
   if (form.values.reward_unit !== schema.unit) {
@@ -145,6 +149,7 @@ export function applyRewardForm(kind: string): void {
   }
   const magnitude = Number(form.values.reward_magnitude);
   if (
+    resetMagnitude ||
     !Number.isFinite(magnitude) ||
     magnitude < schema.magnitude.min ||
     magnitude > schema.magnitude.max
@@ -161,7 +166,9 @@ export function setValue(name: string, value: string | number | boolean): void {
   delete form.sourceFiles[name];
   if (name === "reward") {
     form.rewardDeviceConfig = defaultDeviceConfig(String(value));
-    applyRewardForm(String(value));
+    // A device change also changes the physical unit, so keep the old number
+    // would silently reinterpret it (1 pellet != 1 pulse_ms).
+    applyRewardForm(String(value), { resetMagnitude: true });
   }
 }
 

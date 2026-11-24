@@ -251,6 +251,14 @@ test.describe("control panel shell", () => {
     await expect
       .poll(() => startBody?.reward_device_config)
       .toMatchObject({ pellet_port: "COM9", pellet_timeout_ms: 1500 });
+
+    // Switching back to serial resets the physical magnitude to the serial
+    // default instead of reinterpreting "1 pellet" as "1 ms".
+    await choose(page, "reward", "serial");
+    await expect(page.locator("[data-field=reward_unit]")).toContainText("pulse_ms");
+    await expect(
+      page.locator("[data-field=reward_magnitude] input"),
+    ).toHaveValue("50.00");
   });
 
 });
