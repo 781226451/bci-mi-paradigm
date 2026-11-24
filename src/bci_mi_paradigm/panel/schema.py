@@ -108,7 +108,14 @@ def form_schema(paradigm: Paradigm | None = None) -> list[dict[str, Any]]:
     resolved = _paradigm(paradigm)
     session = [dict(field) for field in _FORM if field["group"] == _SESSION_GROUP]
     rest = [dict(field) for field in _FORM if field["group"] != _SESSION_GROUP]
-    return session + [dict(field) for field in resolved.form_fields] + rest
+    fields = session + [dict(field) for field in resolved.form_fields] + rest
+    # The registry can grow after this module is imported (device plugins).
+    for field in fields:
+        if field["name"] == "reward":
+            field["options"] = list(reward_devices())
+        elif field["name"] == "reward_unit":
+            field["options"] = list(reward_units())
+    return fields
 
 
 def form_groups(paradigm: Paradigm | None = None) -> list[str]:

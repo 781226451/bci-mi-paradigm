@@ -16,7 +16,7 @@ from __future__ import annotations
 import math
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from enum import Enum
@@ -39,6 +39,34 @@ QUEUE_MAXSIZE = 64
 
 
 @dataclass(frozen=True, slots=True)
+class DeviceConfigField:
+    """One device-owned setting rendered by the panel's device dialog."""
+
+    name: str
+    label: str
+    type: str = "text"  # text | int | float | bool | choice | serial_port
+    default: object = ""
+    min: float | None = None
+    max: float | None = None
+    step: float | None = None
+    options: tuple[str, ...] = ()
+    hint: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "name": self.name,
+            "label": self.label,
+            "type": self.type,
+            "default": self.default,
+            "min": self.min,
+            "max": self.max,
+            "step": self.step,
+            "options": list(self.options),
+            "hint": self.hint,
+        }
+
+
+@dataclass(frozen=True, slots=True)
 class RewardCapabilities:
     """Semantics shared by every device of one kind."""
 
@@ -48,6 +76,18 @@ class RewardCapabilities:
     max_magnitude: float
     supports_ack: bool = False
     async_delivery: bool = False
+    config_fields: tuple[DeviceConfigField, ...] = ()
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "kind": self.kind,
+            "unit": self.unit,
+            "min_magnitude": self.min_magnitude,
+            "max_magnitude": self.max_magnitude,
+            "supports_ack": self.supports_ack,
+            "async_delivery": self.async_delivery,
+            "config_fields": [field.to_dict() for field in self.config_fields],
+        }
 
 
 @dataclass(frozen=True, slots=True)
@@ -457,7 +497,7 @@ class SerialRewardBackend:
             logger.debug("could not close the reward port: {}", exc)
 
 
-BackendFactory = Callable[[Any, Path | None], RewardBackend]
+BackendFactory = Callable[[Any, dict[str, Any], Path | None], RewardBackend]
 _REGISTRY: dict[str, tuple[RewardCapabilities, BackendFactory]] = {}
 
 
@@ -488,7 +528,74 @@ def reward_capabilities(kind: str) -> RewardCapabilities:
         raise ValueError(f"unknown reward device: {kind!r}") from None
 
 
-def _build_serial(config: Any, directory: Path | None) -> RewardBackend:
+def reward_config_fields(kind: str) -> tuple[DeviceConfigField, ...]:
+    return reward_capabilities(kind).config_fields
+
+
+def reward_device_schemas() -> dict[str, dict[str, Any]]:
+    """Capabilities and device-config form fields for the web panel."""
+    return {
+        kind: capabilities.to_dict()
+        for kind, (capabilities, _factory) in _REGISTRY.items()
+    }
+
+
+def _coerce_field(field: DeviceConfigField, value: object) -> object:
+    if field.type == "int":
+        try:
+            result: object = int(value)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"{field.name} must be an integer") from exc
+    elif field.type == "float":
+        try:
+            result = float(value)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"{field.name} must be a number") from exc
+    elif field.type == "bool":
+        if isinstance(value, bool):
+            result = value
+        elif isinstance(value, str):
+            result = value.strip().lower() in ("1", "true", "yes", "on")
+        else:
+            result = bool(value)
+    else:
+        result = str(value)
+        if field.type == "choice" and field.options and result not in field.options:
+            raise ValueError(
+                f"{field.name} must be one of {field.options}; got {result!r}"
+            )
+    if isinstance(result, (int, float)) and not isinstance(result, bool):
+        if field.min is not None and result < field.min:
+            raise ValueError(f"{field.name} must be >= {field.min:g}")
+        if field.max is not None and result > field.max:
+            raise ValueError(f"{field.name} must be <= {field.max:g}")
+    return result
+
+
+def validate_device_config(kind: str, values: Mapping[str, Any] | None) -> dict[str, Any]:
+    """Validate and fill defaults for one selected device's private settings."""
+    fields = reward_config_fields(kind)
+    supplied = dict(values or {})
+    known = {field.name for field in fields}
+    unknown = sorted(set(supplied) - known)
+    if unknown:
+        raise ValueError(
+            f"reward device {kind!r} does not accept configuration key(s): "
+            f"{', '.join(unknown)}"
+        )
+    result: dict[str, Any] = {}
+    for field in fields:
+        if field.name in supplied:
+            value = supplied[field.name]
+        elif field.default is not None:
+            value = field.default
+        else:
+            raise ValueError(f"reward device {kind!r} requires {field.name!r}")
+        result[field.name] = _coerce_field(field, value)
+    return result
+
+
+def _build_serial(config: Any, device_config: dict[str, Any], directory: Path | None) -> RewardBackend:
     port = getattr(config, "reward_port", "COM3")
     try:
         return SerialRewardBackend(
@@ -501,13 +608,13 @@ def _build_serial(config: Any, directory: Path | None) -> RewardBackend:
         raise RuntimeError(f"无法打开奖励串口 {port}: {exc}") from exc
 
 
-def _build_test(config: Any, directory: Path | None) -> RewardBackend:
+def _build_test(config: Any, device_config: dict[str, Any], directory: Path | None) -> RewardBackend:
     return DryRunRewardBackend(
         directory, amount=getattr(config, "reward_amount", 1)
     )
 
 
-def _build_off(config: Any, directory: Path | None) -> RewardBackend:
+def _build_off(config: Any, device_config: dict[str, Any], directory: Path | None) -> RewardBackend:
     return OffRewardBackend()
 
 
@@ -526,7 +633,9 @@ def build_reward_backend(
     if entry is None:
         raise ValueError(f"unknown reward device: {kind!r}")
     _, factory = entry
-    return factory(config, directory)
+    raw = getattr(config, "reward_device_config", None) or {}
+    device_config = validate_device_config(kind, raw)
+    return factory(config, device_config, directory)
 
 
 def _open_serial(port: str, baud: int, write_timeout: float) -> Any:

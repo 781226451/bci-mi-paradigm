@@ -374,17 +374,36 @@ uv run webgrid --reward test --reward-policy ratio --reward-ratio 3 `
 | `test` | 不接硬件，把**将要发送的原始字节**写入会话目录的 `reward_out.txt` 并打日志 |
 | `off` | 丢弃奖励，同时不写 `rewards.csv`（不虚报奖励） |
 
-新增设备时实现 `RewardBackend` 并注册：
+新增设备时实现 `RewardBackend` 并注册；设备私有参数通过 `config_fields` 声明：
 
 ```python
 from bci_mi_paradigm.reward.sink import (
-    RewardBackend, RewardCapabilities, register_backend,
+    DeviceConfigField, RewardBackend, RewardCapabilities, register_backend,
 )
 
-register_backend("pellet", PELLET_CAPABILITIES, build_pellet_backend)
+register_backend(
+    "pellet",
+    RewardCapabilities(
+        "pellet", "pellet", 1, 10,
+        config_fields=(
+            DeviceConfigField("pellet_port", "颗粒机串口", "serial_port", "COM3"),
+            DeviceConfigField("pellet_timeout_ms", "ACK 超时", "int", 1000, min=100),
+        ),
+    ),
+    build_pellet_backend,
+)
 ```
 
-配置里的 `reward` 改成对应 kind；`payload` 由该 backend 自己解释。
+`--device-config` 里用 inline table 保存这些私有参数：
+
+```toml
+reward = "pellet"
+reward_unit = "pellet"
+reward_magnitude = 2
+reward_device_config = { pellet_port = "COM5", pellet_timeout_ms = 1500 }
+```
+
+配置里的 `reward` 改成对应 kind；`payload` 由该 backend 自己解释。WebUI 会根据 `config_fields` 自动显示“设备配置…”弹窗。
 
 默认串口参数：`COM3`、9600 波特；串口打不开时**直接拒绝启动并报错**，不会静默降级为 `test`。
 

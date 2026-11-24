@@ -95,6 +95,7 @@ DEVICE_FIELDS = frozenset(
         "reward_port",
         "reward_baud",
         "reward_amount",
+        "reward_device_config",
     }
 )
 

@@ -15,7 +15,13 @@ from bci_mi_paradigm.app.cli_args import (
 )
 from bci_mi_paradigm.panel import Station
 from bci_mi_paradigm.paradigms.web_grid.config import WebGridConfig
-from bci_mi_paradigm.reward.sink import serial_ports
+from bci_mi_paradigm.reward.sink import (
+    DeviceConfigField,
+    OffRewardBackend,
+    RewardCapabilities,
+    register_backend,
+    serial_ports,
+)
 
 
 def write(path: Path, text: str) -> Path:
@@ -257,6 +263,50 @@ def test_reward_connect_rejects_a_bad_baud_rate(station: Station) -> None:
     )
     assert status == 400
     assert "波特率" in payload["error"]
+
+
+def test_panel_start_carries_device_config(station: Station) -> None:
+    capabilities = RewardCapabilities(
+        "demo",
+        "pulse_ms",
+        1.0,
+        5000.0,
+        config_fields=(
+            DeviceConfigField("demo_port", "设备口", "text", "COM1"),
+            DeviceConfigField("demo_gain", "增益", "int", 2, min=1, max=9),
+        ),
+    )
+    register_backend(
+        "demo", capabilities, lambda _cfg, _device, _dir: OffRewardBackend()
+    )
+    status, payload = _post(
+        station,
+        "/api/start",
+        {
+            "reward": "demo",
+            "reward_unit": "pulse_ms",
+            "reward_magnitude": 5,
+            "reward_device_config": {"demo_port": "COM9"},
+        },
+    )
+    assert status == 200
+    assert payload["config"]["reward_device_config"] == {
+        "demo_port": "COM9",
+        "demo_gain": 2,
+    }
+
+
+def test_panel_rejects_unknown_device_config(station: Station) -> None:
+    status, payload = _post(
+        station,
+        "/api/start",
+        {
+            "reward": "test",
+            "reward_device_config": {"bogus": 1},
+        },
+    )
+    assert status == 400
+    assert "does not accept" in payload["error"]
 
 
 def test_reward_self_test_opens_the_configured_port(

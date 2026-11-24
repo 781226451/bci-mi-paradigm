@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+from bci_mi_paradigm.core.config import read_config_table
 from bci_mi_paradigm.paradigms.web_grid.config import WebGridConfig
 from bci_mi_paradigm.paradigms.web_grid.settings import (
     BOOTSTRAP_FIELDS,
@@ -76,6 +77,25 @@ def test_device_example_modules_partition_device_fields() -> None:
         assert not (set(data) & seen), f"{name} overlaps another module"
         seen |= set(data)
     assert seen == set(DEVICE_FIELDS)
+
+
+def test_reward_device_config_inline_table_round_trip(tmp_path: Path) -> None:
+    path = tmp_path / "device.toml"
+    config = WebGridConfig(
+        reward="pellet",
+        reward_unit="pellet",
+        reward_magnitude=2,
+        reward_device_config={
+            "pellet_port": "COM5",
+            "pellet_baud": 115200,
+            "pellet_timeout_ms": 1500,
+        },
+    )
+    config.save_toml(path, role="device")
+    table = read_config_table(path, WebGridConfig)
+    assert table["reward_device_config"] == config.reward_device_config
+    loaded = WebGridConfig.from_dict({**WebGridConfig().to_dict(), **table})
+    assert loaded.reward_device_config == config.reward_device_config
 
 
 def test_to_toml_all_writes_every_field() -> None:

@@ -28,7 +28,12 @@ from ..core.settings import (
     SOURCE_WEBUI,
 )
 from ..paradigms import get_paradigm
-from ..reward.sink import build_reward_backend, serial_ports
+from ..reward.sink import (
+    build_reward_backend,
+    reward_device_schemas,
+    serial_ports,
+    validate_device_config,
+)
 from .lsl_state import LslStatePublisher
 from .schema import coerce_params, fields_by_name, form_groups, form_schema
 from .server import _make_handler, _Server
@@ -284,6 +289,8 @@ class Station:
             "busy": busy,
             "control": self.control,
             "base_config": self.base_config.to_dict(),
+            "reward_device_config": dict(self.base_config.reward_device_config),
+            "reward_devices": reward_device_schemas(),
             "options": {"reward_port": serial_ports()},
         }
 
@@ -346,8 +353,21 @@ class Station:
         This is deliberately not a long-lived connection: the same session-owned
         lifecycle is used by real runs.
         """
+        raw_device_config = payload.get("reward_device_config")
         keys = {k: v for k, v in payload.items() if k in _REWARD_TEST_KEYS}
         config = coerce_params(keys, self.base_config, self.paradigm)
+        if not isinstance(raw_device_config, dict):
+            raw_device_config = (
+                self.base_config.reward_device_config
+                if config.reward == self.base_config.reward
+                else {}
+            )
+        config = replace(
+            config,
+            reward_device_config=validate_device_config(
+                config.reward, raw_device_config
+            ),
+        )
         if config.reward == "off":
             return {
                 "ok": True,
@@ -807,7 +827,25 @@ class Station:
         )
         if blocked:
             raise ValueError(f"启动参数不能在面板中修改: {', '.join(blocked)}")
-        config = coerce_params(payload, self.base_config, self.paradigm)
+        raw_device_config = payload.get("reward_device_config")
+        form_payload = {
+            key: value
+            for key, value in payload.items()
+            if key != "reward_device_config"
+        }
+        config = coerce_params(form_payload, self.base_config, self.paradigm)
+        if not isinstance(raw_device_config, dict):
+            raw_device_config = (
+                self.base_config.reward_device_config
+                if config.reward == self.base_config.reward
+                else {}
+            )
+        config = replace(
+            config,
+            reward_device_config=validate_device_config(
+                config.reward, raw_device_config
+            ),
+        )
         with self._cond:
             reward_port = self._reward_port
             reward_baud = self._reward_baud
@@ -823,6 +861,8 @@ class Station:
             if name in self._fields
             and getattr(config, name) != getattr(self.base_config, name)
         }
+        if config.reward_device_config != self.base_config.reward_device_config:
+            sources["reward_device_config"] = SOURCE_WEBUI
         if config.reward == "serial":
             if reward_port != self.base_config.reward_port:
                 sources["reward_port"] = SOURCE_WEBUI

@@ -18,6 +18,28 @@ export interface FieldSchema {
   dialog?: string;
 }
 
+export interface DeviceConfigField {
+  name: string;
+  label: string;
+  type: "text" | "int" | "float" | "bool" | "choice" | "serial_port";
+  default: unknown;
+  min?: number | null;
+  max?: number | null;
+  step?: number | null;
+  options?: string[];
+  hint?: string;
+}
+
+export interface RewardDeviceSchema {
+  kind: string;
+  unit: string;
+  min_magnitude: number;
+  max_magnitude: number;
+  supports_ack: boolean;
+  async_delivery: boolean;
+  config_fields: DeviceConfigField[];
+}
+
 interface ConfigStore {
   loaded: boolean;
   schema: FieldSchema[];
@@ -30,6 +52,9 @@ interface ConfigStore {
   baseSourceFiles: Record<string, string | null>;
   scopes: Record<string, string>;
   editable: Record<string, boolean>;
+  rewardDevices: Record<string, RewardDeviceSchema>;
+  rewardDeviceConfig: Record<string, unknown>;
+  baseRewardDeviceConfig: Record<string, unknown>;
   control: boolean;
   busy: boolean;
   error: string;
@@ -49,6 +74,9 @@ export const form = reactive<ConfigStore>({
   baseSourceFiles: {},
   scopes: {},
   editable: {},
+  rewardDevices: {},
+  rewardDeviceConfig: {},
+  baseRewardDeviceConfig: {},
   control: true,
   busy: false,
   error: "",
@@ -76,16 +104,29 @@ export function sourceTitle(name: string): string {
   return file ? `当前值来源：${label}（${file}）` : `当前值来源：${label}`;
 }
 
+export function defaultDeviceConfig(kind: string): Record<string, unknown> {
+  const fields = form.rewardDevices[kind]?.config_fields ?? [];
+  return Object.fromEntries(fields.map((field) => [field.name, field.default]));
+}
+
+export function setRewardDeviceConfig(values: Record<string, unknown>): void {
+  form.rewardDeviceConfig = { ...values };
+}
+
 export function setValue(name: string, value: string | number | boolean): void {
   form.values[name] = value;
   form.sources[name] = "webui";
   delete form.sourceFiles[name];
+  if (name === "reward") {
+    form.rewardDeviceConfig = defaultDeviceConfig(String(value));
+  }
 }
 
 export function resetConfig(): void {
   form.values = { ...form.baseValues };
   form.sources = { ...form.baseSources };
   form.sourceFiles = { ...form.baseSourceFiles };
+  form.rewardDeviceConfig = { ...form.baseRewardDeviceConfig };
   form.error = "";
   form.message = "";
 }
@@ -111,6 +152,8 @@ export async function loadConfig(): Promise<void> {
       base_source_files?: Record<string, string | null>;
       scopes?: Record<string, string>;
       editable?: Record<string, boolean>;
+      reward_devices?: Record<string, RewardDeviceSchema>;
+      reward_device_config?: Record<string, unknown>;
       control: boolean;
     };
     form.schema = data.schema;
@@ -125,6 +168,9 @@ export async function loadConfig(): Promise<void> {
     };
     form.scopes = { ...(data.scopes ?? {}) };
     form.editable = { ...(data.editable ?? {}) };
+    form.rewardDevices = { ...(data.reward_devices ?? {}) };
+    form.rewardDeviceConfig = { ...(data.reward_device_config ?? {}) };
+    form.baseRewardDeviceConfig = { ...(data.reward_device_config ?? {}) };
     form.control = data.control;
     form.loaded = true;
     form.error = "";
@@ -133,14 +179,15 @@ export async function loadConfig(): Promise<void> {
   }
 }
 
-function payload(): Record<string, string | number | boolean> {
-  const body: Record<string, string | number | boolean> = {};
+function payload(): Record<string, unknown> {
+  const body: Record<string, unknown> = {};
   for (const field of form.schema) {
     const value = form.values[field.name];
     if (value !== undefined) {
       body[field.name] = value;
     }
   }
+  body.reward_device_config = { ...form.rewardDeviceConfig };
   return body;
 }
 

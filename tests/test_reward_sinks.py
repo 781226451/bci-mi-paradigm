@@ -11,6 +11,7 @@ import pytest
 from bci_mi_paradigm.paradigms.web_grid.config import WebGridConfig
 from bci_mi_paradigm.reward.sink import (
     DeliveryStatus,
+    DeviceConfigField,
     DryRunRewardBackend,
     OffRewardBackend,
     RewardCapabilities,
@@ -20,7 +21,9 @@ from bci_mi_paradigm.reward.sink import (
     format_command,
     register_backend,
     reward_capabilities,
+    reward_device_schemas,
     reward_devices,
+    validate_device_config,
 )
 
 
@@ -199,7 +202,19 @@ def test_registry_can_add_a_new_device() -> None:
     class DummyBackend:
         device_id = "dummy_volume"
         capabilities = RewardCapabilities(
-            "dummy_volume", "uL", 0.1, 100.0, async_delivery=True
+            "dummy_volume",
+            "uL",
+            0.1,
+            100.0,
+            async_delivery=True,
+            config_fields=(
+                DeviceConfigField(
+                    "dummy_port", "连接", "serial_port", "COM1"
+                ),
+                DeviceConfigField(
+                    "dummy_timeout", "超时", "int", 100, min=10, max=1000
+                ),
+            ),
         )
         active = True
 
@@ -227,14 +242,26 @@ def test_registry_can_add_a_new_device() -> None:
             return None
 
     register_backend(
-        "dummy_volume", DummyBackend.capabilities, lambda _cfg, _dir: DummyBackend()
+        "dummy_volume",
+        DummyBackend.capabilities,
+        lambda _cfg, _device, _dir: DummyBackend(),
     )
     assert "dummy_volume" in reward_devices()
     assert reward_capabilities("dummy_volume").unit == "uL"
+    assert reward_device_schemas()["dummy_volume"]["config_fields"][1]["name"] == (
+        "dummy_timeout"
+    )
 
     config = WebGridConfig(
-        reward="dummy_volume", reward_unit="uL", reward_magnitude=5.0
+        reward="dummy_volume",
+        reward_unit="uL",
+        reward_magnitude=5.0,
+        reward_device_config={"dummy_port": "COM9"},
     )
+    normalized = validate_device_config("dummy_volume", config.reward_device_config)
+    assert normalized == {"dummy_port": "COM9", "dummy_timeout": 100}
+    with pytest.raises(ValueError, match="does not accept"):
+        validate_device_config("dummy_volume", {"bogus": 1})
     backend = build_reward_backend(config)
     assert isinstance(backend, DummyBackend)
     assert backend.encode(5.0, reward_id=3).payload == {"volume_ul": 5.0}

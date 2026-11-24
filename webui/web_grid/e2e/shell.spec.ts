@@ -175,6 +175,33 @@ test.describe("control panel shell", () => {
       if (field) {
         field.options = Array.from(new Set([...(field.options ?? []), "pellet"]));
       }
+      json.reward_devices = {
+        ...(json.reward_devices ?? {}),
+        pellet: {
+          kind: "pellet",
+          unit: "pellet",
+          min_magnitude: 1,
+          max_magnitude: 10,
+          supports_ack: true,
+          async_delivery: false,
+          config_fields: [
+            {
+              name: "pellet_port",
+              label: "颗粒机串口",
+              type: "text",
+              default: "COM3",
+            },
+            {
+              name: "pellet_timeout_ms",
+              label: "ACK 超时",
+              type: "int",
+              default: 1000,
+              min: 100,
+              max: 5000,
+            },
+          ],
+        },
+      };
       await route.fulfill({ response, json });
     });
     await page.goto("/");
@@ -183,6 +210,27 @@ test.describe("control panel shell", () => {
       page.locator(".device[data-device=reward] .status"),
     ).toContainText("pellet");
     await expect(page.getByRole("button", { name: "奖励串口…" })).toHaveCount(0);
+    await page.getByRole("button", { name: "设备配置…" }).click();
+    const dialog = page.locator(".n-dialog").filter({ hasText: "pellet 设备配置" });
+    await expect(dialog.getByText("颗粒机串口")).toBeVisible();
+    await expect(dialog.getByText("ACK 超时")).toBeVisible();
+    await dialog.locator("input").nth(0).fill("COM9");
+    await dialog.locator("input").nth(1).fill("1500");
+    await dialog.getByRole("button", { name: "保存" }).click();
+    await expect(page.getByText("pellet 设备配置已保存")).toBeVisible();
+
+    let startBody: Record<string, unknown> | null = null;
+    await page.route("**/api/start", async (route) => {
+      startBody = JSON.parse(route.request().postData() ?? "{}") as Record<
+        string,
+        unknown
+      >;
+      await route.fulfill({ json: { ok: true, config: {} } });
+    });
+    await page.getByRole("button", { name: "启动实验" }).click();
+    await expect
+      .poll(() => startBody?.reward_device_config)
+      .toMatchObject({ pellet_port: "COM9", pellet_timeout_ms: 1500 });
   });
 
 });

@@ -1,7 +1,8 @@
 # Device module: reward hardware.
 #
 # Copy to configs/reward.toml (gitignored) and edit per machine.
-# It is flat: every key is a WebGridConfig field.
+# Top-level keys are WebGridConfig fields; reward_device_config is an inline
+# table for the selected backend's private settings.
 #
 #   uv run webgrid --config configs/default.toml \
 #       --device-config configs/reward.toml
@@ -18,3 +19,7 @@ reward_baud = 9600
 # Firmware encoding: units handed to the Arduino per pulse.  This is a device
 # detail, not the experiment's physical reward magnitude.
 reward_amount = 1
+
+# Private settings for non-serial reward backends.  The selected backend
+# declares its fields; the panel renders them in the device dialog.
+reward_device_config = {}

@@ -103,6 +103,7 @@ class BaseConfig:
     reward_port: str = "COM3"
     reward_baud: int = 9600
     reward_amount: int = 1  # firmware encoding: units per pulse
+    reward_device_config: dict[str, Any] = field(default_factory=dict)
 
     # --- live web dashboard -----------------------------------------------
     dashboard: bool = True
@@ -216,6 +217,8 @@ class BaseConfig:
             raise ValueError("reward_baud must be between 300 and 2000000")
         if not 1 <= self.reward_amount <= 255:
             raise ValueError("reward_amount must be between 1 and 255")
+        if not isinstance(self.reward_device_config, Mapping):
+            raise ValueError("reward_device_config must be a table")
 
     # ------------------------------------------------------------------
     @property
@@ -274,12 +277,15 @@ def read_config_table(
 
     Nested tables (``[web_grid]``, ``[reward]``, ``[device]`` ...) and unknown
     keys are rejected: a file must use exactly one shape, and every key must
-    be a real setting of the selected paradigm.
+    be a real setting of the selected paradigm.  ``reward_device_config`` is
+    the single allowed inline table; it carries private backend settings.
     """
     path = Path(path)
     data = tomllib.loads(path.read_text(encoding="utf-8-sig"))
     nested = sorted(
-        name for name, value in data.items() if isinstance(value, Mapping)
+        name
+        for name, value in data.items()
+        if isinstance(value, Mapping) and name != "reward_device_config"
     )
     if nested:
         labels = ", ".join(f"[{name}]" for name in nested)
@@ -300,5 +306,10 @@ def _toml_value(value: Any) -> str:
         return str(value)
     if isinstance(value, float):
         return repr(value)
+    if isinstance(value, Mapping):
+        items = ", ".join(
+            f"{key} = {_toml_value(item)}" for key, item in value.items()
+        )
+        return "{ " + items + " }"
     text = str(value).replace("\\", "\\\\").replace('"', '\\"')
     return f'"{text}"'
