@@ -22,7 +22,13 @@ from typing import Any, Protocol
 from loguru import logger
 
 from .policy import RewardDecision, RewardPolicy, build_reward_policy
-from .sink import DeliveryReport, DeliveryStatus, RewardBackend, RewardCommand
+from .sink import (
+    DeliveryReport,
+    DeliveryStatus,
+    EncodedReward,
+    JsonValue,
+    RewardBackend,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -66,8 +72,10 @@ class RewardRecord:
     device_id: str
     magnitude: float
     unit: str
-    payload: object
+    payload: dict[str, JsonValue]
+    wire: str
     description: str
+    payload_schema: str
     reason: str
     status: str = "queued"  # queued | dispatched | error | dropped
     error: str | None = None
@@ -80,7 +88,9 @@ class RewardRecord:
             "magnitude": self.magnitude,
             "unit": self.unit,
             "payload": self.payload,
+            "wire": self.wire,
             "description": self.description,
+            "payload_schema": self.payload_schema,
             "reason": self.reason,
             "status": self.status,
             "error": self.error,
@@ -194,25 +204,28 @@ class RewardSystem:
         )
         self._next_id += 1
         reward_id = self._next_id
-        command: RewardCommand | None = None
+        command: EncodedReward | None = None
         error: str | None = None
         status = DeliveryStatus.ERROR
         try:
             self.backend.validate(magnitude)
             command = self.backend.encode(magnitude, reward_id=reward_id)
-            status = self.backend.deliver(command)
+            status = self.backend.deliver(command.transport)
         except Exception as exc:  # noqa: BLE001 - reward failure must not end a trial
             status = DeliveryStatus.ERROR
             error = f"{type(exc).__name__}: {exc}"
             logger.error("reward delivery failed: {}", error)
 
+        audit = command.audit if command is not None else None
         record = RewardRecord(
             reward_id=reward_id,
             device_id=self.device_id,
             magnitude=magnitude,
             unit=self.unit,
-            payload=command.payload if command is not None else None,
-            description=command.description if command is not None else "",
+            payload=audit.payload if audit is not None else {},
+            wire=audit.wire if audit is not None else "",
+            description=audit.description if audit is not None else "",
+            payload_schema=audit.schema if audit is not None else "",
             reason=decision.reason,
             status=status.value,
             error=error,

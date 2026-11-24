@@ -14,8 +14,9 @@ from bci_mi_paradigm.reward.sink import (
     DeviceConfigField,
     DryRunRewardBackend,
     OffRewardBackend,
+    RewardAudit,
     RewardCapabilities,
-    RewardCommand,
+    EncodedReward,
     SerialRewardBackend,
     build_reward_backend,
     format_command,
@@ -50,8 +51,8 @@ def test_dry_run_backend_records_exact_bytes(tmp_path: Path) -> None:
     backend = build_reward_backend(
         WebGridConfig(reward="test", reward_amount=3), tmp_path
     )
-    backend.deliver(backend.encode(50))
-    backend.deliver(backend.encode(20))
+    backend.deliver(backend.encode(50).transport)
+    backend.deliver(backend.encode(20).transport)
     backend.close()
     assert (tmp_path / "reward_out.txt").read_text(encoding="utf-8") == (
         "R 3 50\nR 3 20\n"
@@ -74,7 +75,7 @@ def test_serial_backend_writes_ascii_command(
 ) -> None:
     backend = SerialRewardBackend("COM_TEST", 9600, amount=2)
     command = backend.encode(30, reward_id=7)
-    assert backend.deliver(command) is DeliveryStatus.QUEUED
+    assert backend.deliver(command.transport) is DeliveryStatus.QUEUED
     fake_serial.release.set()
     deadline = time.time() + 5
     while not fake_serial.written and time.time() < deadline:
@@ -95,7 +96,7 @@ def test_serial_backend_writes_ascii_command(
 def test_serial_write_failure_is_reported(fake_serial: "FakeSerial") -> None:
     fake_serial.fail = OSError("wire disconnected")
     backend = SerialRewardBackend("COM_TEST", 9600, amount=1)
-    assert backend.deliver(backend.encode(30, reward_id=9)) is DeliveryStatus.QUEUED
+    assert backend.deliver(backend.encode(30, reward_id=9).transport) is DeliveryStatus.QUEUED
     fake_serial.release.set()
     deadline = time.time() + 5
     while backend.errors == 0 and time.time() < deadline:
@@ -165,7 +166,7 @@ def test_close_timeout_marks_in_flight_as_error(
     backend = SerialRewardBackend(
         "COM_TEST", 9600, amount=1, close_timeout=0.05
     )
-    assert backend.deliver(backend.encode(30, reward_id=11)) is DeliveryStatus.QUEUED
+    assert backend.deliver(backend.encode(30, reward_id=11).transport) is DeliveryStatus.QUEUED
     assert fake_serial.started.wait(1)
     backend.close()
     reports = backend.poll()
@@ -214,6 +215,11 @@ def test_reward_form_schemas_are_capability_driven() -> None:
         validate_reward_selection("serial", "pellet", 50)
 
 
+def test_reward_audit_rejects_non_json_payload() -> None:
+    with pytest.raises(ValueError, match="JSON-safe"):
+        RewardAudit(payload={"bad": object()})  # type: ignore[arg-type]
+
+
 def test_registry_can_add_a_new_device() -> None:
     class DummyBackend:
         device_id = "dummy_volume"
@@ -225,10 +231,10 @@ def test_registry_can_add_a_new_device() -> None:
             async_delivery=True,
             config_fields=(
                 DeviceConfigField(
-                    "dummy_port", "连接", "serial_port", "COM1"
+                    "dummy_port", "杩炴帴", "serial_port", "COM1"
                 ),
                 DeviceConfigField(
-                    "dummy_timeout", "超时", "int", 100, min=10, max=1000
+                    "dummy_timeout", "瓒呮椂", "int", 100, min=10, max=1000
                 ),
             ),
         )
@@ -239,16 +245,18 @@ def test_registry_can_add_a_new_device() -> None:
 
         def encode(
             self, magnitude: float, *, reward_id: int = 0
-        ) -> RewardCommand:
-            return RewardCommand(
-                reward_id,
-                float(magnitude),
-                "uL",
-                payload={"volume_ul": float(magnitude)},
-                description=f"{magnitude:g} uL",
+        ) -> EncodedReward:
+            return EncodedReward(
+                transport={"reward_id": reward_id},
+                audit=RewardAudit(
+                    payload={"volume_ul": float(magnitude)},
+                    wire=f"VOL {magnitude:g}",
+                    description=f"{magnitude:g} uL",
+                    schema="dummy_volume/v1",
+                ),
             )
 
-        def deliver(self, command: RewardCommand) -> DeliveryStatus:
+        def deliver(self, transport: object) -> DeliveryStatus:
             return DeliveryStatus.DISPATCHED
 
         def poll(self) -> list:
@@ -280,11 +288,13 @@ def test_registry_can_add_a_new_device() -> None:
         validate_device_config("dummy_volume", {"bogus": 1})
     backend = build_reward_backend(config)
     assert isinstance(backend, DummyBackend)
-    assert backend.encode(5.0, reward_id=3).payload == {"volume_ul": 5.0}
+    assert backend.encode(5.0, reward_id=3).audit.payload == {"volume_ul": 5.0}
 
 
 def test_off_backend_does_not_encode_or_send() -> None:
     backend = OffRewardBackend()
     command = backend.encode(50)
-    assert command.payload is None
-    assert backend.deliver(command) is DeliveryStatus.DROPPED
+    assert command.audit.payload == {}
+    assert command.transport is None
+    assert backend.deliver(command.transport) is DeliveryStatus.DROPPED
+

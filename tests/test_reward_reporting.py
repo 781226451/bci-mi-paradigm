@@ -20,9 +20,10 @@ from bci_mi_paradigm.reward.sink import (
     DeliveryReport,
     DeliveryStatus,
     DryRunRewardBackend,
+    EncodedReward,
     OffRewardBackend,
+    RewardAudit,
     RewardCapabilities,
-    RewardCommand,
 )
 from bci_mi_paradigm.reward.system import RewardSystem
 
@@ -60,10 +61,11 @@ def test_reward_system_writes_csv_event_and_counters(tmp_path: Path) -> None:
     assert rows[0]["unit"] == "pulse_ms"
     assert rows[0]["device_id"] == "test"
     assert json.loads(rows[0]["payload"]) == {
-        "text": "R 2 40\n",
         "amount": 2,
         "duration_ms": 40,
     }
+    assert rows[0]["wire"] == "R 2 40"
+    assert rows[0]["payload_schema"] == "test/v1"
     assert rows[0]["description"] == "R 2 40"
     assert rows[0]["status"] == "dispatched"
     assert rows[0]["error"] == ""
@@ -79,6 +81,8 @@ def test_reward_system_writes_csv_event_and_counters(tmp_path: Path) -> None:
     detail = json.loads(rewards[0]["detail"])
     assert detail["magnitude"] == 40.0
     assert detail["device_id"] == "test"
+    assert detail["wire"] == "R 2 40"
+    assert detail["payload_schema"] == "test/v1"
     assert detail["description"] == "R 2 40"
     assert detail["status"] == "dispatched"
     assert detail["reward_id"] == 1
@@ -136,7 +140,7 @@ def test_failed_delivery_is_recorded_as_error(tmp_path: Path) -> None:
 
         def encode(
             self, magnitude: float, *, reward_id: int = 0
-        ) -> RewardCommand:
+        ) -> EncodedReward:
             raise OSError("wire disconnected")
 
         def poll(self) -> list[DeliveryReport]:
@@ -200,16 +204,18 @@ def test_reward_system_polls_queued_delivery_reports() -> None:
 
         def encode(
             self, magnitude: float, *, reward_id: int = 0
-        ) -> RewardCommand:
-            return RewardCommand(
-                reward_id,
-                float(magnitude),
-                "pulse_ms",
-                payload={"text": "R 1 50\n"},
-                description="R 1 50",
+        ) -> EncodedReward:
+            return EncodedReward(
+                transport={"reward_id": reward_id},
+                audit=RewardAudit(
+                    payload={"amount": 1, "duration_ms": 50},
+                    wire="R 1 50",
+                    description="R 1 50",
+                    schema="serial_pulse/v1",
+                ),
             )
 
-        def deliver(self, command: RewardCommand) -> DeliveryStatus:
+        def deliver(self, transport: object) -> DeliveryStatus:
             return DeliveryStatus.QUEUED
 
         def poll(self) -> list[DeliveryReport]:
@@ -247,16 +253,18 @@ def test_async_delivery_outcome_is_logged(tmp_path: Path) -> None:
 
         def encode(
             self, magnitude: float, *, reward_id: int = 0
-        ) -> RewardCommand:
-            return RewardCommand(
-                reward_id,
-                float(magnitude),
-                "pulse_ms",
-                payload={"text": "R 1 50\n"},
-                description="R 1 50",
+        ) -> EncodedReward:
+            return EncodedReward(
+                transport={"reward_id": reward_id},
+                audit=RewardAudit(
+                    payload={"amount": 1, "duration_ms": 50},
+                    wire="R 1 50",
+                    description="R 1 50",
+                    schema="serial_pulse/v1",
+                ),
             )
 
-        def deliver(self, command: RewardCommand) -> DeliveryStatus:
+        def deliver(self, transport: object) -> DeliveryStatus:
             return DeliveryStatus.QUEUED
 
         def poll(self) -> list[DeliveryReport]:

@@ -403,7 +403,7 @@ class Station:
         try:
             backend.validate(magnitude)
             command = backend.encode(magnitude)
-            status = backend.deliver(command)
+            status = backend.deliver(command.transport)
             if backend.capabilities.async_delivery:
                 deadline = time.monotonic() + 1.0
                 while time.monotonic() < deadline:
@@ -423,7 +423,7 @@ class Station:
                 utc = report.utc
         logger.info(
             "reward self-test: {} via {} ({} {}, {})",
-            command.description,
+            command.audit.description,
             backend.device_id,
             magnitude,
             backend.capabilities.unit,
@@ -436,7 +436,7 @@ class Station:
             "ok": True,
             "backend": backend.device_id,
             "port": port,
-            "command": command.description,
+            "command": command.audit.description,
             "magnitude": magnitude,
             "unit": backend.capabilities.unit,
             "status": status.value,

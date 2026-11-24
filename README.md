@@ -337,7 +337,7 @@ MATLAB（`lsl_loadlib`）、Unity、C#、C++ 等任何 LSL 客户端都能同样
 不同设备通过 `RewardBackend` 的统一接口接入：
 
 - 设备只暴露 `device_id`、`RewardCapabilities(unit/min/max/ack)`、`validate/encode/deliver/poll/close`；
-- 串口文本、颗粒数、体积、TTL 通道等差异放在 `RewardCommand.payload`，通用层不解析；
+- 设备差异分成两部分：`transport` 是 backend 私有对象（可为 bytes/句柄），`RewardAudit` 是 JSON-safe 记录（`payload/wire/description/schema`）；通用层只接触 audit；
 - 设备在 `reward/sink.py` 的 registry 注册，配置里的 `reward` 选择设备类型；
 - 当前最多连接一台设备，每个 session 独占一个 backend。
 
@@ -403,7 +403,7 @@ reward_magnitude = 2
 reward_device_config = { pellet_port = "COM5", pellet_timeout_ms = 1500 }
 ```
 
-配置里的 `reward` 改成对应 kind；`payload` 由该 backend 自己解释。WebUI 会根据 `config_fields` 自动显示“设备配置…”弹窗。
+配置里的 `reward` 改成对应 kind；transport 由 backend 自己处理，audit 由记录层保存。WebUI 会根据 `config_fields` 自动显示“设备配置…”弹窗。
 
 实验层的单位/强度也由后端生成：`/api/config` 返回每个设备的 `reward_forms`（`unit`、`magnitude.min/max/step/default`、`config_fields`）。页面选中设备后会锁定单位、按设备范围限制强度，不再使用全局 1–5000。
 
@@ -530,7 +530,7 @@ void loop() {
 
 - 奖励在 trial 命中时由**发放策略**决定是否触发，再由**交付后端**编码送出；关闭奖励用 `reward_policy = "none"` 或 `reward = "off"`，不再用 `reward_amount = 0`。
 - 串口写入在**独立线程**里完成，渲染循环不会因为 UART 阻塞而掉帧。
-- 每次奖励尝试都会写 `rewards.csv` 和 `events.csv`（事件名 `reward`），包含 `reward_id/device_id/magnitude/unit/payload/description/status/error`；异步的 `dispatched/error/dropped` 结果写入 `reward_delivery.csv`，包含 `device_id`、`latency_ms`（入队到写完成）和写出时的 `utc`，用 `reward_id` 关联；`test` 模式还多一份 `reward_out.txt` 保存原始字节。
+- 每次奖励尝试都会写 `rewards.csv` 和 `events.csv`（事件名 `reward`），包含 `reward_id/device_id/magnitude/unit/payload/wire/description/payload_schema/status/error`；异步的 `dispatched/error/dropped` 结果写入 `reward_delivery.csv`，包含 `device_id`、`latency_ms`（入队到写完成）和写出时的 `utc`，用 `reward_id` 关联；`test` 模式还多一份 `reward_out.txt` 保存原始字节。
 - 串口没有设备 ACK：`dispatched` 只表示“已写入串口”，不保证 Arduino 执行；不要把它当成“奖励已送达”。
 - 网页控制台分“奖励设备”（交付后端 + 奖励串口配置里的端口/波特率）与“奖励策略”（策略、N、强度、单位）两组，实时面板显示**奖励请求 / 已下发 / 累计请求（带单位）/ 奖励错误 / 奖励丢弃 / 当前通道与策略**。
 - 新增发放策略只需实现 `on_trial()` 并返回 `RewardDecision`；新增交付后端只需实现 `RewardBackend` 的 `validate/encode/deliver/close` 并注册工厂。
@@ -544,7 +544,7 @@ data/
         ├── config.json      # 全部参数、参数来源与文件、Python/PsychoPy 版本、平台
         ├── events.csv       # 事件日志：session/target/click/hit/reward/timeout...
         ├── trials.csv       # 每个目标一行（命中或超时）
-        ├── rewards.csv      # 每次奖励尝试一行（device/payload/status...）
+        ├── rewards.csv      # 每次奖励尝试一行（device/payload/wire/status...）
         ├── reward_delivery.csv # 异步结果：device/status/error/latency_ms/utc
         ├── reward_out.txt   # 仅 reward=test：原始的串口字节
         ├── summary.json     # 汇总指标 + 配置快照 + 版本

@@ -191,13 +191,16 @@ class RewardCapabilities:
     config_fields: tuple[DeviceConfigField, ...] = ()
 
 @dataclass(frozen=True)
-class RewardCommand:
-    reward_id: int
-    magnitude: float
-    unit: str
-    payload: object = None
+class RewardAudit:
+    payload: dict[str, JsonValue] = field(default_factory=dict)
+    wire: str = ""
     description: str = ""
-    enqueued_at: float = 0.0
+    schema: str = ""
+
+@dataclass(frozen=True)
+class EncodedReward:
+    transport: object = field(repr=False, compare=False)
+    audit: RewardAudit = field(default_factory=RewardAudit)
 
 @dataclass(frozen=True)
 class DeliveryReport:
@@ -214,13 +217,14 @@ class RewardBackend(Protocol):
     active: bool
 
     def validate(self, magnitude: float) -> None: ...
-    def encode(self, magnitude: float, *, reward_id: int = 0) -> RewardCommand: ...
-    def deliver(self, command: RewardCommand) -> DeliveryStatus: ...
+    def encode(self, magnitude: float, *, reward_id: int = 0) -> EncodedReward: ...
+    def deliver(self, transport: object) -> DeliveryStatus: ...
     def poll(self) -> list[DeliveryReport]: ...
     def close(self) -> None: ...
 ```
 
-- `SerialRewardBackend`（`device_id="serial"`）：payload 是 `{"text", "amount", "duration_ms"}`；`deliver` 只入队并返回 `QUEUED`；writer 线程写串口成功后报告 `DISPATCHED`，失败报告 `ERROR`；队列满返回 `DROPPED`；close 超时后 in-flight 报告 `ERROR`（`backend close timeout; delivery unknown`）。
+- `EncodedReward` 把 backend 私有 `transport`（可为 bytes/serial 句柄/厂商对象）和 JSON-safe `audit` 分开；记录层永远看不到 transport。
+- `SerialRewardBackend`（`device_id="serial"`）：transport 是 `SerialPulseTransport(reward_id, text)`；audit payload 是 `{"amount", "duration_ms"}`，`wire` 是 `"R 1 50"`，`schema="serial_pulse/v1"`；`deliver` 只入队并返回 `QUEUED`；writer 线程写串口成功后报告 `DISPATCHED`，失败报告 `ERROR`；队列满返回 `DROPPED`；close 超时后 in-flight 报告 `ERROR`（`backend close timeout; delivery unknown`）。
 - `DryRunRewardBackend`（`test`）：同步写 `reward_out.txt`，返回 `DISPATCHED`。
 - `OffRewardBackend`（`off`）：`active=False`；不发送、不记录。
 - registry：`register_backend(kind, capabilities, factory)`；`build_reward_backend` 按 `config.reward` 选择设备；新增设备只需注册，不改 `RewardSystem`。
@@ -252,8 +256,10 @@ class RewardRecord:
     device_id: str
     magnitude: float
     unit: str
-    payload: object
+    payload: dict[str, JsonValue]
+    wire: str
     description: str
+    payload_schema: str
     reason: str
     status: str = "queued"  # queued | dispatched | error | dropped
     error: str | None = None
@@ -315,14 +321,17 @@ class RewardSystem:
 
 ```
 subject, session_id, block, trial_index, reward_id, utc, monotonic_s,
-magnitude, unit, device_id, payload, description, status, error, reason
+magnitude, unit, device_id, payload, wire, description, payload_schema,
+status, error, reason
 ```
 
 - `reward_id`：会话内递增，关联 `reward_delivery.csv`；
 - `magnitude/unit`：实验请求的物理量；
 - `device_id`：设备类型/实例；
-- `payload`：设备专用编码，JSON 或文本，通用层不解析；
+- `payload`：设备语义数据，JSON-safe；
+- `wire`：实际发送的协议文本；
 - `description`：人可读命令；
+- `payload_schema`：payload 版本，例如 `serial_pulse/v1`；
 - `status`：`queued`（serial 已入队）、`dispatched`（同步写出）、`error`（即时失败）、`dropped`（队列满/关闭）；
 - `error`：失败原因，正常为空；
 - 串口是异步队列：`queued` 不代表已写到 Arduino；最终 `dispatched/error/dropped` 追加到 `reward_delivery.csv`；
@@ -344,7 +353,7 @@ subject, session_id, block, device_id, reward_id, status, error, latency_ms, utc
 
 ### 7.3 `events.csv` 与 summary
 
-- `reward` 事件 detail 包含 `reward_id/device_id/magnitude/unit/payload/description/status/error/reason`；
+- `reward` 事件 detail 包含 `reward_id/device_id/magnitude/unit/payload/wire/description/payload_schema/status/error/reason`；
 - `summary.json` 的 `results.reward` 包含 `accepted/total/dispatched/dispatched_total/errors/dropped/pending/unit`；
 - `reward_count` = accepted；`reward_dispatched` = dispatched；`reward_errors` / `reward_dropped` 分别统计失败与丢弃；
 - WebUI KPI 显示“奖励请求 / 已下发 / 累计请求（单位）/ 奖励错误 / 奖励丢弃”。
@@ -423,7 +432,7 @@ subject, session_id, block, device_id, reward_id, status, error, latency_ms, utc
 ### Phase 2：奖励核心
 
 - `reward/policy.py`：`RewardDecision`；
-- `reward/sink.py`：`RewardBackend`/`RewardCommand`/三个后端；
+- `reward/sink.py`：`RewardBackend`/`EncodedReward`/`RewardAudit`/三个后端；
 - 新增 `reward/system.py`（`RewardSystem`）；
 - 单元测试与模块独立性测试。
 

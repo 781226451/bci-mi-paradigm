@@ -13,16 +13,17 @@ rejects the session instead of silently falling back to a dry run.
 
 from __future__ import annotations
 
+import json
 import math
 import threading
 import time
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from enum import Enum
 from pathlib import Path
 from queue import Empty, Full, Queue
-from typing import Any, Protocol
+from typing import Any, Protocol, TypeAlias
 
 from loguru import logger
 
@@ -36,6 +37,16 @@ UNIT = "pulse_ms"
 MIN_MAGNITUDE = MIN_REWARD_MAGNITUDE
 MAX_MAGNITUDE = MAX_REWARD_MAGNITUDE
 QUEUE_MAXSIZE = 64
+
+JsonValue: TypeAlias = (
+    str
+    | int
+    | float
+    | bool
+    | None
+    | list["JsonValue"]
+    | dict[str, "JsonValue"]
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -95,15 +106,54 @@ class RewardCapabilities:
 
 
 @dataclass(frozen=True, slots=True)
-class RewardCommand:
-    """One encoded reward: generic identity plus device-specific payload."""
+class RewardAudit:
+    """JSON-safe record of what the backend encoded and sent.
+
+    This is deliberately separate from the transport object: a backend may use
+    bytes, a serial handle or a vendor command to deliver the reward, while the
+    recorder only sees this audit payload.
+    """
+
+    payload: dict[str, JsonValue] = field(default_factory=dict)
+    wire: str = ""
+    description: str = ""
+    schema: str = ""
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.payload, dict):
+            raise TypeError("reward audit payload must be a JSON object")
+        try:
+            json.dumps(self.payload, allow_nan=False)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"reward audit payload is not JSON-safe: {exc}") from exc
+        for name in ("wire", "description", "schema"):
+            if not isinstance(getattr(self, name), str):
+                raise TypeError(f"reward audit {name} must be a string")
+
+
+@dataclass(frozen=True, slots=True)
+class EncodedReward:
+    """One reward split into transport details and a JSON-safe audit record."""
+
+    transport: object = field(repr=False, compare=False)
+    audit: RewardAudit = field(default_factory=RewardAudit)
+
+
+@dataclass(frozen=True, slots=True)
+class SerialPulseTransport:
+    """Transport object owned by the serial backend (never recorded)."""
 
     reward_id: int
-    magnitude: float
-    unit: str
-    payload: object = None
-    description: str = ""
+    text: str
     enqueued_at: float = 0.0
+
+
+@dataclass(frozen=True, slots=True)
+class TestTransport:
+    """Transport object owned by the dry-run backend."""
+
+    reward_id: int
+    text: str
 
 
 class DeliveryStatus(str, Enum):
@@ -136,9 +186,9 @@ class RewardBackend(Protocol):
 
     def validate(self, magnitude: float) -> None: ...
 
-    def encode(self, magnitude: float, *, reward_id: int = 0) -> RewardCommand: ...
+    def encode(self, magnitude: float, *, reward_id: int = 0) -> EncodedReward: ...
 
-    def deliver(self, command: RewardCommand) -> DeliveryStatus: ...
+    def deliver(self, transport: object) -> DeliveryStatus: ...
 
     def poll(self) -> list[DeliveryReport]: ...
 
@@ -192,10 +242,13 @@ class OffRewardBackend:
     def validate(self, magnitude: float) -> None:
         return None
 
-    def encode(self, magnitude: float, *, reward_id: int = 0) -> RewardCommand:
-        return RewardCommand(reward_id, float(magnitude), UNIT)
+    def encode(self, magnitude: float, *, reward_id: int = 0) -> EncodedReward:
+        return EncodedReward(
+            transport=None,
+            audit=RewardAudit(schema="off/v1"),
+        )
 
-    def deliver(self, command: RewardCommand) -> DeliveryStatus:
+    def deliver(self, transport: object) -> DeliveryStatus:
         return DeliveryStatus.DROPPED
 
     def poll(self) -> list[DeliveryReport]:
@@ -232,29 +285,30 @@ class DryRunRewardBackend:
             self.capabilities.unit,
         )
 
-    def encode(self, magnitude: float, *, reward_id: int = 0) -> RewardCommand:
+    def encode(self, magnitude: float, *, reward_id: int = 0) -> EncodedReward:
         self.validate(magnitude)
         duration_ms = max(1, int(round(float(magnitude))))
         text = format_command(self.amount, duration_ms)
-        return RewardCommand(
-            reward_id=reward_id,
-            magnitude=float(magnitude),
-            unit=self.capabilities.unit,
-            payload={
-                "text": text,
-                "amount": self.amount,
-                "duration_ms": duration_ms,
-            },
-            description=text.rstrip("\n"),
+        return EncodedReward(
+            transport=TestTransport(reward_id=reward_id, text=text),
+            audit=RewardAudit(
+                payload={
+                    "amount": self.amount,
+                    "duration_ms": duration_ms,
+                },
+                wire=text.rstrip("\n"),
+                description=text.rstrip("\n"),
+                schema="test/v1",
+            ),
         )
 
-    def deliver(self, command: RewardCommand) -> DeliveryStatus:
-        payload = command.payload
-        text = str(payload.get("text", "")) if isinstance(payload, dict) else str(payload)
-        logger.info("[reward:test] {}", command.description or text.rstrip("\n"))
+    def deliver(self, transport: object) -> DeliveryStatus:
+        if not isinstance(transport, TestTransport):
+            raise TypeError("test backend received an invalid transport")
+        logger.info("[reward:test] {}", transport.text.rstrip("\n"))
         if self.path is not None:
             with self.path.open("a", encoding="utf-8") as handle:
-                handle.write(text)
+                handle.write(transport.text)
                 handle.flush()
         self.dispatched += 1
         return DeliveryStatus.DISPATCHED
@@ -302,12 +356,12 @@ class SerialRewardBackend:
         self.dropped = 0
         self._closed = False
         self._close_timeout = float(close_timeout)
-        self._in_flight: RewardCommand | None = None
+        self._in_flight: SerialPulseTransport | None = None
         self._timed_out = False
         self._timed_out_reported: set[int] = set()
         self._lock = threading.Lock()
         self._serial = _open_serial(port, self.baud, write_timeout)
-        self._queue: Queue[RewardCommand] = Queue(maxsize=QUEUE_MAXSIZE)
+        self._queue: Queue[SerialPulseTransport] = Queue(maxsize=QUEUE_MAXSIZE)
         self._reports: Queue[DeliveryReport] = Queue()
         self._stop = threading.Event()
         self._thread = threading.Thread(
@@ -324,38 +378,39 @@ class SerialRewardBackend:
             self.capabilities.unit,
         )
 
-    def encode(self, magnitude: float, *, reward_id: int = 0) -> RewardCommand:
+    def encode(self, magnitude: float, *, reward_id: int = 0) -> EncodedReward:
         self.validate(magnitude)
         duration_ms = max(1, int(round(float(magnitude))))
         text = format_command(self.amount, duration_ms)
-        return RewardCommand(
-            reward_id=reward_id,
-            magnitude=float(magnitude),
-            unit=self.capabilities.unit,
-            payload={
-                "text": text,
-                "amount": self.amount,
-                "duration_ms": duration_ms,
-            },
-            description=text.rstrip("\n"),
+        return EncodedReward(
+            transport=SerialPulseTransport(reward_id=reward_id, text=text),
+            audit=RewardAudit(
+                payload={
+                    "amount": self.amount,
+                    "duration_ms": duration_ms,
+                },
+                wire=text.rstrip("\n"),
+                description=text.rstrip("\n"),
+                schema="serial_pulse/v1",
+            ),
         )
 
-    def deliver(self, command: RewardCommand) -> DeliveryStatus:
+    def deliver(self, transport: object) -> DeliveryStatus:
+        if not isinstance(transport, SerialPulseTransport):
+            raise TypeError("serial backend received an invalid transport")
         if self._closed:
             raise RuntimeError("reward serial backend is closed")
-        queued = replace(command, enqueued_at=time.perf_counter())
+        queued = replace(transport, enqueued_at=time.perf_counter())
         try:
             self._queue.put_nowait(queued)
         except Full:
             with self._lock:
                 self.dropped += 1
-            logger.error(
-                "reward queue is full; dropped {!r}", command.description
-            )
+            logger.error("reward queue is full; dropped {!r}", transport.text)
             return DeliveryStatus.DROPPED
         with self._lock:
             self.queued += 1
-        logger.debug("[reward:serial] queued {!r}", command.description)
+        logger.debug("[reward:serial] queued {!r}", transport.text.rstrip())
         return DeliveryStatus.QUEUED
 
     def poll(self) -> list[DeliveryReport]:
@@ -396,13 +451,8 @@ class SerialRewardBackend:
                 continue
             with self._lock:
                 self._in_flight = command
-            text = (
-                str(command.payload.get("text", ""))
-                if isinstance(command.payload, dict)
-                else str(command.payload)
-            )
             try:
-                self._serial.write(text.encode("ascii", "replace"))
+                self._serial.write(command.text.encode("ascii", "replace"))
                 self._serial.flush()
             except Exception as exc:  # noqa: BLE001 - never kill the session
                 latency_ms = _elapsed_ms(command.enqueued_at)
@@ -432,7 +482,7 @@ class SerialRewardBackend:
                     )
                     logger.error(
                         "could not send reward {!r}: {}",
-                        command.description,
+                        command.text.rstrip(),
                         exc,
                     )
             else:
@@ -483,7 +533,7 @@ class SerialRewardBackend:
         if self._thread.is_alive():
             self._thread.join(timeout=self._close_timeout)
         timed_out = self._thread.is_alive()
-        in_flight: RewardCommand | None = None
+        in_flight: SerialPulseTransport | None = None
         report_timeout = False
         if timed_out:
             with self._lock:
