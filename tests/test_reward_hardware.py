@@ -142,7 +142,18 @@ def test_config_endpoint_exposes_serial_ports(
     assert payload["options"]["reward_port"][0]["device"] == "COM4"
     assert payload["reward_forms"]["serial"]["unit"] == "pulse_ms"
     assert payload["reward_forms"]["serial"]["magnitude"]["max"] == 5000
-    assert payload["reward_forms"]["serial"]["config_fields"] == []
+    serial_fields = payload["reward_forms"]["serial"]["config_fields"]
+    assert [field["name"] for field in serial_fields] == [
+        "reward_port",
+        "reward_baud",
+        "reward_amount",
+    ]
+    assert [field["type"] for field in serial_fields] == [
+        "serial_port",
+        "int",
+        "int",
+    ]
+    assert serial_fields[1]["default"] == 9600
 
 
 def _post(station: Station, path: str, payload: dict) -> tuple[int, dict]:
@@ -224,18 +235,19 @@ def test_reward_configure_and_self_test(
     port = FakePort()
     monkeypatch.setattr("bci_mi_paradigm.reward.sink._open_serial", lambda *a, **k: port)
 
-    status, payload = _post(
-        station, "/api/reward/connect", {"port": "COM_TEST", "baud": 115200}
-    )
-    assert status == 200
-    assert payload["session_owned"] is True
-    assert (payload["port"], payload["baud"]) == ("COM_TEST", 115200)
-
     # The self-test opens a temporary backend, sends, and closes it.
     status, payload = _post(
         station,
         "/api/reward/test",
-        {"reward": "serial", "reward_magnitude": 40, "reward_unit": "pulse_ms"},
+        {
+            "reward": "serial",
+            "reward_magnitude": 40,
+            "reward_unit": "pulse_ms",
+            "reward_device_config": {
+                "reward_port": "COM_TEST",
+                "reward_baud": 115200,
+            },
+        },
     )
     assert status == 200
     assert payload["port"] == "COM_TEST"
@@ -244,20 +256,22 @@ def test_reward_configure_and_self_test(
     assert port.wait_for(b"R 1 40\n") == [b"R 1 40\n"]
     assert port.closed is True
 
-    status, payload = _post(station, "/api/reward/disconnect", {})
-    assert status == 200
-    assert payload["session_owned"] is True
-    assert payload["port"] == "COM3"
-
 
 def test_panel_reward_port_applies_to_the_session(station: Station) -> None:
-    status, _ = _post(
-        station, "/api/reward/connect", {"port": "COM_TEST", "baud": 115200}
+    config = station.start(
+        {
+            "reward": "serial",
+            "reward_device_config": {
+                "reward_port": "COM_TEST",
+                "reward_baud": 115200,
+            },
+        }
     )
-    assert status == 200
-    config = station.start({})
-    assert config["reward_port"] == "COM_TEST"
-    assert config["reward_baud"] == 115200
+    assert config["reward_device_config"] == {
+        "reward_port": "COM_TEST",
+        "reward_baud": 115200,
+        "reward_amount": 1,
+    }
 
 
 def test_reward_connect_rejects_a_bad_baud_rate(station: Station) -> None:

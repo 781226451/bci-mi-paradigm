@@ -340,6 +340,32 @@ class SerialRewardBackend:
         MAX_MAGNITUDE,
         async_delivery=True,
         default_magnitude=50.0,
+        config_fields=(
+            DeviceConfigField(
+                "reward_port",
+                "串口",
+                "serial_port",
+                "COM3",
+                hint="运行时打开，实验结束关闭",
+            ),
+            DeviceConfigField(
+                "reward_baud",
+                "波特率",
+                "int",
+                DEFAULT_BAUD,
+                min=300,
+                max=2_000_000,
+            ),
+            DeviceConfigField(
+                "reward_amount",
+                "每脉冲 unit 数",
+                "int",
+                1,
+                min=1,
+                max=255,
+                hint="固件编码细节，不是实验强度",
+            ),
+        ),
     )
     active = True
 
@@ -715,13 +741,11 @@ def validate_device_config(kind: str, values: Mapping[str, Any] | None) -> dict[
 
 
 def _build_serial(config: Any, device_config: dict[str, Any], directory: Path | None) -> RewardBackend:
-    port = getattr(config, "reward_port", "COM3")
+    port = str(device_config["reward_port"])
+    baud = int(device_config["reward_baud"])
+    amount = int(device_config["reward_amount"])
     try:
-        return SerialRewardBackend(
-            port,
-            getattr(config, "reward_baud", DEFAULT_BAUD),
-            amount=getattr(config, "reward_amount", 1),
-        )
+        return SerialRewardBackend(port, baud, amount=amount)
     except Exception as exc:  # noqa: BLE001 - report, but never silently degrade
         logger.error("reward serial port {} unavailable: {}", port, exc)
         raise RuntimeError(f"无法打开奖励串口 {port}: {exc}") from exc
@@ -742,6 +766,19 @@ register_backend("test", DryRunRewardBackend.capabilities, _build_test)
 register_backend("off", OffRewardBackend.capabilities, _build_off)
 
 
+def device_config_defaults(config: Any) -> dict[str, Any]:
+    """Resolve legacy serial fields into the generic device-config mapping."""
+    raw = dict(getattr(config, "reward_device_config", None) or {})
+    if getattr(config, "reward", None) == "serial":
+        raw = {
+            "reward_port": getattr(config, "reward_port", "COM3"),
+            "reward_baud": getattr(config, "reward_baud", DEFAULT_BAUD),
+            "reward_amount": getattr(config, "reward_amount", 1),
+            **raw,
+        }
+    return raw
+
+
 def build_reward_backend(
     config: Any,
     directory: Path | None = None,
@@ -752,8 +789,7 @@ def build_reward_backend(
     if entry is None:
         raise ValueError(f"unknown reward device: {kind!r}")
     _, factory = entry
-    raw = getattr(config, "reward_device_config", None) or {}
-    device_config = validate_device_config(kind, raw)
+    device_config = validate_device_config(kind, device_config_defaults(config))
     return factory(config, device_config, directory)
 
 

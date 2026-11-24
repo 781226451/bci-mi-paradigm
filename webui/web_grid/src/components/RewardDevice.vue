@@ -15,14 +15,10 @@ import {
   form,
   setRewardDeviceConfig,
 } from "@/stores/config";
-import { connectReward, device, testReward } from "@/stores/reward";
+import { device, testReward } from "@/stores/reward";
 
-const show = ref(false);
 const genericShow = ref(false);
-const port = ref("");
-const baud = ref(9600);
 const message = ref("");
-const busy = ref(false);
 const draft = reactive<Record<string, any>>({});
 
 const mode = computed(() => String(form.values.reward ?? "serial"));
@@ -32,13 +28,6 @@ const schema = computed(
     form.rewardForms[mode.value]?.config_fields ??
     form.rewardDevices[mode.value]?.config_fields ??
     [],
-);
-
-const portOptions = computed(() =>
-  (status.value.ports ?? []).map((item) => ({
-    label: `${item.device}${item.description ? ` · ${item.description}` : ""}`,
-    value: item.device,
-  })),
 );
 
 const statusText = computed(() => {
@@ -52,20 +41,15 @@ const statusText = computed(() => {
   if (current.error !== null) {
     return `${mode.value} 初始化失败：${current.error}`;
   }
-  if (mode.value !== "serial") {
-    return `${mode.value}：实验启动时由该设备后端初始化`;
+  if (mode.value === "serial") {
+    const port = form.rewardDeviceConfig.reward_port ?? current.port;
+    const baud = form.rewardDeviceConfig.reward_baud ?? current.baud;
+    return `运行时打开 ${port} @ ${baud} baud（实验结束关闭）`;
   }
-  return `运行时打开 ${current.port} @ ${current.baud} baud（实验结束关闭）`;
+  return `${mode.value}：实验启动时由该设备后端初始化`;
 });
 
 const statusClass = computed(() => (status.value.error !== null ? "err" : ""));
-
-function open(): void {
-  port.value = status.value.port || "";
-  baud.value = status.value.baud || 9600;
-  message.value = "";
-  show.value = true;
-}
 
 function openGeneric(): void {
   const defaults = defaultDeviceConfig(mode.value);
@@ -85,7 +69,9 @@ function saveGeneric(): void {
   message.value = `${mode.value} 设备配置已保存（实验启动时使用）`;
 }
 
-function fieldOptions(field: { type: string; options?: string[] }): { label: string; value: string }[] {
+function fieldOptions(
+  field: { type: string; options?: string[] },
+): { label: string; value: string }[] {
   if (field.type === "serial_port") {
     return (status.value.ports ?? []).map((item) => ({
       label: `${item.device}${item.description ? ` · ${item.description}` : ""}`,
@@ -93,22 +79,6 @@ function fieldOptions(field: { type: string; options?: string[] }): { label: str
     }));
   }
   return (field.options ?? []).map((value) => ({ label: value, value }));
-}
-
-async function connect(): Promise<void> {
-  if (!port.value.trim()) {
-    message.value = "请填写串口";
-    return;
-  }
-  busy.value = true;
-  const error = await connectReward(port.value.trim(), baud.value);
-  busy.value = false;
-  if (error) {
-    message.value = error;
-    return;
-  }
-  show.value = false;
-  message.value = `已保存 ${port.value} @ ${baud.value} baud（实验启动时打开）`;
 }
 
 async function selfTest(): Promise<void> {
@@ -127,14 +97,7 @@ async function selfTest(): Promise<void> {
     <div class="row">
       <span class="status" :class="statusClass" :title="statusText">{{ statusText }}</span>
       <n-button
-        v-if="mode === 'serial'"
-        size="tiny"
-        @click="open"
-      >
-        奖励串口…
-      </n-button>
-      <n-button
-        v-else-if="schema.length"
+        v-if="schema.length"
         size="tiny"
         @click="openGeneric"
       >
@@ -143,33 +106,6 @@ async function selfTest(): Promise<void> {
       <n-button size="tiny" :disabled="mode === 'off'" @click="selfTest">测试一次</n-button>
     </div>
     <div class="msg">{{ message }}</div>
-
-    <n-modal v-model:show="show" preset="dialog" title="奖励串口配置">
-      <n-form-item label="串口" label-placement="left" :show-feedback="false" class="compact">
-        <n-select
-          v-model:value="port"
-          :options="portOptions"
-          tag
-          filterable
-          placeholder="COM3"
-        />
-      </n-form-item>
-      <n-form-item label="波特率" label-placement="left" :show-feedback="false" class="compact">
-        <n-input-number v-model:value="baud" :min="300" :max="2000000" :step="1" />
-      </n-form-item>
-      <p class="hint">
-        {{
-          (status.ports ?? []).length
-            ? "检测到：" + status.ports.map((item) => item.device).join(", ")
-            : "没有检测到串口，请确认 USB 已插好"
-        }}
-      </p>
-      <p v-if="message" class="message">{{ message }}</p>
-      <template #action>
-        <n-button :loading="busy" type="primary" @click="connect">保存</n-button>
-        <n-button @click="show = false">取消</n-button>
-      </template>
-    </n-modal>
 
     <n-modal
       v-model:show="genericShow"

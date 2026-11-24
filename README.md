@@ -463,46 +463,38 @@ uv run webgrid `
 **奖励设备**（外接设备）
 
 - 交付后端：`serial`（运行时打开串口）/ `test`（只写文件，不发硬件）/ `off`（不发）
-- 一行状态 + 两个按钮 `[奖励串口…] [测试一次]`，状态**随后端变化**，串口只在 serial 下才有意义：
+- 一行状态 + 两个按钮 `[设备配置…] [测试一次]`，状态**随后端变化**：
 
-| 交付后端 | 状态行 | 配置按钮 |
+| 交付后端 | 状态行 | 设备配置 |
 | --- | --- | --- |
-| `serial` 已配置 | `运行时打开 COM3 @ 9600 baud（实验结束关闭）` | 可用 |
-| `serial` 配置错误 | `串口配置失败：…` | 可用 |
-| `test` | `test 模式：只写入 reward_out.txt，不使用串口` | 禁用 |
-| `off` | `奖励已关闭，不发送` | 禁用（“测试一次”也禁用） |
+| `serial` | `运行时打开 COM3 @ 9600 baud（实验结束关闭）` | 串口、波特率、每脉冲 unit 数 |
+| `test` | `test 模式：只写入 reward_out.txt，不使用串口` | 无 |
+| `off` | `奖励已关闭，不发送` | 无（“测试一次”也禁用） |
 
-- 点“奖励串口…”弹出对话框，只需填**串口**和**波特率**（串口协议是内置固定格式，不需要、也不允许在界面上改）：
-
-  ```
-  串口       COM3          （下拉列出检测到的端口，也可手输）
-  波特率     9600
-  检测到：COM6, COM7
-  ```
-
-- 串口是**每个 session 独占**的：实验启动时打开，实验结束关闭；面板不保留长期连接，所以不同 session 的发送队列、报告和计数不会串。面板里保存的端口/波特率会应用到下一次 serial session。
+- 选择 serial 后点“设备配置…”：字段由 backend 的 `config_fields` 生成（串口、波特率、`reward_amount`），保存后写入本次 session 的 `reward_device_config`。
+- 串口是**每个 session 独占**的：实验启动时打开，实验结束关闭；面板不保留长期连接，所以不同 session 的发送队列、报告和计数不会串。WebUI 里的端口/波特率只在当前表单中，不会写回 TOML；长期配置请编辑 `configs/reward.toml`。
 - 部分 Arduino 在串口打开时会因 DTR 复位；如果奖励设备需要预热/初始化，请在硬件侧确认或在启动流程中留出稳定时间。
-- 对话框打开时会用上一次（或配置文件）的端口/波特率预填；切到 `test` / `off` 时不会打开串口。
-- `reward_amount`（固件 unit 数）属于设备配置，不在页面上；需要时写进 `configs/reward.toml` 或用 `--reward-amount`。
+- 切到 `test` / `off` 时不会打开串口，也不会校验串口字段。
+- `reward_amount`（固件 unit 数）属于设备配置，不再作为实验强度。
 
 **奖励策略与强度**（每场实验）
 
 - 发放策略：`per_hit` / `ratio` / `none`
 - 每 N 次命中（ratio）
-- 奖励强度 `reward_magnitude` + 单位 `reward_unit`（首期 `pulse_ms`）
+- 奖励强度 `reward_magnitude` 与单位 `reward_unit` 由当前设备能力决定；单位在页面上是只读的。
 
-“测试一次”不启动实验：临时打开 backend、用当前强度和配置发一次脉冲、立即关闭，成功后显示实际指令和状态，例如 `已下发：R 1 50（serial）`；serial 的 `queued` 表示已入队、尚未写出。串口打不开会明确报错，便于排查接线。
+“测试一次”不启动实验：临时打开 backend、用当前强度和设备配置发一次奖励、立即关闭，成功后显示实际指令和状态，例如 `已下发：R 1 50（serial）`；serial 的 `queued` 表示已入队、尚未写出。串口打不开会明确报错，便于排查接线。
 
 服务端接口（也可给其他程序调用）：
 
 | 方法 | 路径 | 作用 |
 | --- | --- | --- |
-| POST | `/api/reward/connect` | `{"port":"COM3","baud":9600}` 保存下一次 session 使用的串口配置（不长期占用串口） |
-| POST | `/api/reward/disconnect` | 把面板配置重置为启动时的 `reward_port`/`reward_baud` |
-| POST | `/api/reward/test` | `{"reward":"test","reward_magnitude":50,"reward_unit":"pulse_ms"}` 临时打开、发一次脉冲、关闭 |
+| POST | `/api/reward/test` | `{reward, reward_magnitude, reward_unit, reward_device_config}` 临时打开、发一次、关闭 |
+| POST | `/api/reward/connect` | 兼容旧调用：更新面板内存中的串口状态；新的 session 请用 `reward_device_config` |
+| POST | `/api/reward/disconnect` | 兼容旧调用：重置面板内存中的串口状态 |
 | GET | `/api/state` | 含 `reward_device`：端口/波特率、`session_owned=true`、配置错误、检测到的串口 |
 
-设备配置（`--device-config` 文件里的 `reward_port` / `reward_baud` / `reward_amount`）只是**默认值**：弹窗里改端口/波特率，不改则沿用配置。串口指令模板是**内置固定**的，不提供配置项。
+设备配置（`--device-config` 文件里的 `reward_device_config` inline table）是 serial 的持久化位置；旧的顶层 `reward_port` / `reward_baud` / `reward_amount` 仍然兼容，并作为 `reward_device_config` 未设置时的 fallback。串口指令模板是**内置固定**的，不提供配置项。
 
 **串口协议**（内置固定，不可配置）：
 
@@ -532,7 +524,7 @@ void loop() {
 - 串口写入在**独立线程**里完成，渲染循环不会因为 UART 阻塞而掉帧。
 - 每次奖励尝试都会写 `rewards.csv` 和 `events.csv`（事件名 `reward`），包含 `reward_id/device_id/magnitude/unit/payload/wire/description/payload_schema/status/error`；异步的 `dispatched/error/dropped` 结果写入 `reward_delivery.csv`，包含 `device_id`、`latency_ms`（入队到写完成）和写出时的 `utc`，用 `reward_id` 关联；`test` 模式还多一份 `reward_out.txt` 保存原始字节。
 - 串口没有设备 ACK：`dispatched` 只表示“已写入串口”，不保证 Arduino 执行；不要把它当成“奖励已送达”。
-- 网页控制台分“奖励设备”（交付后端 + 奖励串口配置里的端口/波特率）与“奖励策略”（策略、N、强度、单位）两组，实时面板显示**奖励请求 / 已下发 / 累计请求（带单位）/ 奖励错误 / 奖励丢弃 / 当前通道与策略**。
+- 网页控制台分“奖励设备”（交付后端 + 由 `config_fields` 生成的设备配置）与“奖励策略”（策略、N、强度、单位）两组，实时面板显示**奖励请求 / 已下发 / 累计请求（带单位）/ 奖励错误 / 奖励丢弃 / 当前通道与策略**。
 - 新增发放策略只需实现 `on_trial()` 并返回 `RewardDecision`；新增交付后端只需实现 `RewardBackend` 的 `validate/encode/deliver/close` 并注册工厂。
 
 ## 数据文件

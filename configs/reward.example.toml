@@ -20,6 +20,6 @@ reward_baud = 9600
 # detail, not the experiment's physical reward magnitude.
 reward_amount = 1
 
-# Private settings for non-serial reward backends.  The selected backend
-# declares its fields; the panel renders them in the device dialog.
-reward_device_config = {}
+# Private settings for the selected reward backend.  For serial these mirror
+# the legacy top-level fields above; the panel edits this table.
+reward_device_config = { reward_port = "COM3", reward_baud = 9600, reward_amount = 1 }

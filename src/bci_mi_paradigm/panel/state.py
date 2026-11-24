@@ -30,6 +30,7 @@ from ..core.settings import (
 from ..paradigms import get_paradigm
 from ..reward.sink import (
     build_reward_backend,
+    device_config_defaults,
     reward_device_schemas,
     reward_form_schemas,
     serial_ports,
@@ -291,7 +292,7 @@ class Station:
             "busy": busy,
             "control": self.control,
             "base_config": self.base_config.to_dict(),
-            "reward_device_config": dict(self.base_config.reward_device_config),
+            "reward_device_config": device_config_defaults(self.base_config),
             "reward_devices": reward_device_schemas(),
             "reward_forms": reward_form_schemas(),
             "options": {"reward_port": serial_ports()},
@@ -367,7 +368,7 @@ class Station:
             }
         if raw_device_config is None:
             raw_device_config = (
-                self.base_config.reward_device_config
+                device_config_defaults(self.base_config)
                 if config.reward == self.base_config.reward
                 else {}
             )
@@ -383,10 +384,7 @@ class Station:
             config.reward, config.reward_unit, config.reward_magnitude
         )
         if config.reward == "serial":
-            with self._cond:
-                port = self._reward_port or config.reward_port
-                baud = self._reward_baud or config.reward_baud
-            config = replace(config, reward_port=port, reward_baud=baud)
+            port = str(config.reward_device_config.get("reward_port", ""))
         else:
             port = ""
         try:
@@ -847,7 +845,7 @@ class Station:
         else:
             if raw_device_config is None:
                 raw_device_config = (
-                    self.base_config.reward_device_config
+                    device_config_defaults(self.base_config)
                     if config.reward == self.base_config.reward
                     else {}
                 )
@@ -862,15 +860,14 @@ class Station:
             validate_reward_selection(
                 config.reward, config.reward_unit, config.reward_magnitude
             )
-        with self._cond:
-            reward_port = self._reward_port
-            reward_baud = self._reward_baud
-        if config.reward == "serial":
-            # Port/baud are device fields, not form fields, but the panel's
-            # configuration must apply to the session that is about to open it.
-            config = replace(
-                config, reward_port=reward_port, reward_baud=reward_baud
-            )
+            if config.reward == "serial":
+                serial = config.reward_device_config
+                config = replace(
+                    config,
+                    reward_port=serial["reward_port"],
+                    reward_baud=serial["reward_baud"],
+                    reward_amount=serial["reward_amount"],
+                )
         sources = {
             name: SOURCE_WEBUI
             for name in payload
@@ -880,10 +877,9 @@ class Station:
         if config.reward_device_config != self.base_config.reward_device_config:
             sources["reward_device_config"] = SOURCE_WEBUI
         if config.reward == "serial":
-            if reward_port != self.base_config.reward_port:
-                sources["reward_port"] = SOURCE_WEBUI
-            if reward_baud != self.base_config.reward_baud:
-                sources["reward_baud"] = SOURCE_WEBUI
+            for name in ("reward_port", "reward_baud", "reward_amount"):
+                if getattr(config, name) != getattr(self.base_config, name):
+                    sources[name] = SOURCE_WEBUI
         config_files = {
             name: path
             for name, path in self.base_config_files.items()

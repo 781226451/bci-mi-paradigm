@@ -29,13 +29,19 @@ test.describe("control panel shell", () => {
     await page.goto("/");
 
     await choose(page, "input", "joystick");
-    await page.getByRole("button", { name: "配置…" }).click();
+    await page
+      .locator(".device[data-device=input]")
+      .getByRole("button", { name: "配置…" })
+      .click();
     await expect(page.getByText("配置串口摇杆")).toBeVisible();
     await expect(page.getByText("波特率", { exact: true })).toBeVisible();
     await page.getByRole("button", { name: "取消" }).click();
 
     await choose(page, "input", "lsl");
-    await page.getByRole("button", { name: "配置…" }).click();
+    await page
+      .locator(".device[data-device=input]")
+      .getByRole("button", { name: "配置…" })
+      .click();
     await expect(page.getByText("配置LSL 速度流")).toBeVisible();
     await expect(page.getByText("速度流名称", { exact: true })).toBeVisible();
     await page.getByRole("button", { name: "取消" }).click();
@@ -45,7 +51,10 @@ test.describe("control panel shell", () => {
     await page.goto("/");
 
     await choose(page, "input", "joystick");
-    await page.getByRole("button", { name: "配置…" }).click();
+    await page
+      .locator(".device[data-device=input]")
+      .getByRole("button", { name: "配置…" })
+      .click();
     const dialog = page.locator(".n-modal");
     await dialog.locator("input").first().fill("COM9");
     await page.getByRole("button", { name: "确定" }).click();
@@ -67,7 +76,10 @@ test.describe("control panel shell", () => {
 
     await page.goto("/");
     await choose(page, "input", "joystick");
-    await page.getByRole("button", { name: "配置…" }).click();
+    await page
+      .locator(".device[data-device=input]")
+      .getByRole("button", { name: "配置…" })
+      .click();
     await page.locator(".n-modal input").first().fill("COM9");
     await page.getByRole("button", { name: "确定" }).click();
     await page.getByRole("button", { name: "启动实验" }).click();
@@ -81,7 +93,10 @@ test.describe("control panel shell", () => {
     await page.goto("/");
 
     await choose(page, "input", "lsl");
-    await page.getByRole("button", { name: "配置…" }).click();
+    await page
+      .locator(".device[data-device=input]")
+      .getByRole("button", { name: "配置…" })
+      .click();
     const inputs = page.locator(".n-modal input");
     await inputs.nth(0).fill("");
     await page.getByRole("button", { name: "确定" }).click();
@@ -123,7 +138,10 @@ test.describe("control panel shell", () => {
     );
 
     await choose(page, "input", "joystick");
-    await page.getByRole("button", { name: "配置…" }).click();
+    await page
+      .locator(".device[data-device=input]")
+      .getByRole("button", { name: "配置…" })
+      .click();
     const port = page.locator('.n-modal [data-field="joystick_port"]');
     await expect(port.locator(".source")).toHaveText("设备配置");
     await expect(port.locator(".source")).toHaveAttribute(
@@ -163,6 +181,20 @@ test.describe("control panel shell", () => {
     await expect(page.locator(".device[data-device=reward] .status")).toContainText("运行时打开");
     await expect(page.getByRole("button", { name: "启动实验" })).toBeEnabled();
     await expect(page.getByRole("button", { name: "中止" })).toBeDisabled();
+  });
+
+  test("serial uses the generic device config dialog", async ({ page }) => {
+    await page.goto("/");
+    await choose(page, "reward", "serial");
+    await page
+      .locator(".device[data-device=reward]")
+      .getByRole("button", { name: "设备配置…" })
+      .click();
+    const dialog = page.locator(".n-dialog").filter({ hasText: "serial 设备配置" });
+    await expect(dialog.getByText("串口", { exact: true })).toBeVisible();
+    await expect(dialog.getByText("波特率", { exact: true })).toBeVisible();
+    await expect(dialog.getByText("每脉冲 unit 数", { exact: true })).toBeVisible();
+    await dialog.getByRole("button", { name: "取消" }).click();
   });
 
   test("a non-serial reward device has no serial controls", async ({ page }) => {
