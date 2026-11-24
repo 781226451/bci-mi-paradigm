@@ -3,9 +3,9 @@
 A backend owns one device's capabilities, wire/record encoding and transport.
 It knows nothing about trial results, schedules, counters or the recorder.
 
-The generic layer only depends on ``device_id``, ``capabilities``, an opaque
-``payload`` and the delivery methods.  Serial text, pulse counts, pump volumes
-and similar details stay inside the device backend.
+The generic layer only depends on ``device_id``, ``capabilities``, the
+transport/audit pair and the delivery methods.  Serial text, pulse counts,
+pump volumes and similar details stay inside the device backend.
 
 The serial port is opened by the session that owns the backend; a missing port
 rejects the session instead of silently falling back to a dry run.
@@ -123,9 +123,14 @@ class RewardAudit:
         if not isinstance(self.payload, dict):
             raise TypeError("reward audit payload must be a JSON object")
         try:
-            json.dumps(self.payload, allow_nan=False)
+            # Validate and canonicalise (tuples become lists, integer keys
+            # become strings) while detaching from the caller's mutable dict.
+            canonical = json.loads(
+                json.dumps(self.payload, ensure_ascii=False, allow_nan=False)
+            )
         except (TypeError, ValueError) as exc:
             raise ValueError(f"reward audit payload is not JSON-safe: {exc}") from exc
+        object.__setattr__(self, "payload", canonical)
         for name in ("wire", "description", "schema"):
             if not isinstance(getattr(self, name), str):
                 raise TypeError(f"reward audit {name} must be a string")

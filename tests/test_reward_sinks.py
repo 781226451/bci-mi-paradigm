@@ -220,6 +220,13 @@ def test_reward_audit_rejects_non_json_payload() -> None:
         RewardAudit(payload={"bad": object()})  # type: ignore[arg-type]
 
 
+def test_reward_audit_detaches_and_canonicalises_payload() -> None:
+    source = {"sequences": (0, 1)}
+    audit = RewardAudit(payload=source)  # type: ignore[arg-type]
+    source["sequences"] = (9, 9)
+    assert audit.payload == {"sequences": [0, 1]}
+
+
 def test_registry_can_add_a_new_device() -> None:
     class DummyBackend:
         device_id = "dummy_volume"
