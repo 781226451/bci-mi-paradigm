@@ -23,7 +23,9 @@ from bci_mi_paradigm.reward.sink import (
     reward_capabilities,
     reward_device_schemas,
     reward_devices,
+    reward_form_schemas,
     validate_device_config,
+    validate_reward_selection,
 )
 
 
@@ -196,6 +198,20 @@ def test_each_session_builds_its_own_serial_backend(
     finally:
         first.close()
         second.close()
+
+
+def test_reward_form_schemas_are_capability_driven() -> None:
+    forms = reward_form_schemas()
+    assert forms["serial"]["unit"] == "pulse_ms"
+    assert forms["serial"]["magnitude"]["min"] == 1
+    assert forms["serial"]["magnitude"]["max"] == 5000
+    assert forms["serial"]["magnitude"]["default"] == 50
+    assert forms["test"]["unit"] == "pulse_ms"
+    validate_reward_selection("serial", "pulse_ms", 50)
+    with pytest.raises(ValueError, match="reward_magnitude"):
+        validate_reward_selection("serial", "pulse_ms", 5001)
+    with pytest.raises(ValueError, match="reward_unit"):
+        validate_reward_selection("serial", "pellet", 50)
 
 
 def test_registry_can_add_a_new_device() -> None:

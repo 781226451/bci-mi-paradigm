@@ -40,6 +40,22 @@ export interface RewardDeviceSchema {
   config_fields: DeviceConfigField[];
 }
 
+export interface RewardMagnitudeSchema {
+  label: string;
+  type: string;
+  min: number;
+  max: number;
+  step: number;
+  default: number;
+}
+
+export interface RewardFormSchema {
+  kind: string;
+  unit: string;
+  magnitude: RewardMagnitudeSchema;
+  config_fields: DeviceConfigField[];
+}
+
 interface ConfigStore {
   loaded: boolean;
   schema: FieldSchema[];
@@ -53,6 +69,7 @@ interface ConfigStore {
   scopes: Record<string, string>;
   editable: Record<string, boolean>;
   rewardDevices: Record<string, RewardDeviceSchema>;
+  rewardForms: Record<string, RewardFormSchema>;
   rewardDeviceConfig: Record<string, unknown>;
   baseRewardDeviceConfig: Record<string, unknown>;
   control: boolean;
@@ -75,6 +92,7 @@ export const form = reactive<ConfigStore>({
   scopes: {},
   editable: {},
   rewardDevices: {},
+  rewardForms: {},
   rewardDeviceConfig: {},
   baseRewardDeviceConfig: {},
   control: true,
@@ -105,12 +123,36 @@ export function sourceTitle(name: string): string {
 }
 
 export function defaultDeviceConfig(kind: string): Record<string, unknown> {
-  const fields = form.rewardDevices[kind]?.config_fields ?? [];
+  const fields =
+    form.rewardForms[kind]?.config_fields ??
+    form.rewardDevices[kind]?.config_fields ??
+    [];
   return Object.fromEntries(fields.map((field) => [field.name, field.default]));
 }
 
 export function setRewardDeviceConfig(values: Record<string, unknown>): void {
   form.rewardDeviceConfig = { ...values };
+}
+
+/** Apply the server-resolved capability schema to the experiment values. */
+export function applyRewardForm(kind: string): void {
+  const schema = form.rewardForms[kind];
+  if (!schema) return;
+  if (form.values.reward_unit !== schema.unit) {
+    form.values.reward_unit = schema.unit;
+    form.sources.reward_unit = "webui";
+    delete form.sourceFiles.reward_unit;
+  }
+  const magnitude = Number(form.values.reward_magnitude);
+  if (
+    !Number.isFinite(magnitude) ||
+    magnitude < schema.magnitude.min ||
+    magnitude > schema.magnitude.max
+  ) {
+    form.values.reward_magnitude = schema.magnitude.default;
+    form.sources.reward_magnitude = "webui";
+    delete form.sourceFiles.reward_magnitude;
+  }
 }
 
 export function setValue(name: string, value: string | number | boolean): void {
@@ -119,6 +161,7 @@ export function setValue(name: string, value: string | number | boolean): void {
   delete form.sourceFiles[name];
   if (name === "reward") {
     form.rewardDeviceConfig = defaultDeviceConfig(String(value));
+    applyRewardForm(String(value));
   }
 }
 
@@ -127,6 +170,7 @@ export function resetConfig(): void {
   form.sources = { ...form.baseSources };
   form.sourceFiles = { ...form.baseSourceFiles };
   form.rewardDeviceConfig = { ...form.baseRewardDeviceConfig };
+  applyRewardForm(String(form.values.reward ?? ""));
   form.error = "";
   form.message = "";
 }
@@ -153,6 +197,7 @@ export async function loadConfig(): Promise<void> {
       scopes?: Record<string, string>;
       editable?: Record<string, boolean>;
       reward_devices?: Record<string, RewardDeviceSchema>;
+      reward_forms?: Record<string, RewardFormSchema>;
       reward_device_config?: Record<string, unknown>;
       control: boolean;
     };
@@ -169,8 +214,10 @@ export async function loadConfig(): Promise<void> {
     form.scopes = { ...(data.scopes ?? {}) };
     form.editable = { ...(data.editable ?? {}) };
     form.rewardDevices = { ...(data.reward_devices ?? {}) };
+    form.rewardForms = { ...(data.reward_forms ?? {}) };
     form.rewardDeviceConfig = { ...(data.reward_device_config ?? {}) };
     form.baseRewardDeviceConfig = { ...(data.reward_device_config ?? {}) };
+    applyRewardForm(String(form.values.reward ?? ""));
     form.control = data.control;
     form.loaded = true;
     form.error = "";

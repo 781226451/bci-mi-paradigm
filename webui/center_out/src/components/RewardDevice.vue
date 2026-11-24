@@ -27,7 +27,12 @@ const draft = reactive<Record<string, any>>({});
 
 const mode = computed(() => String(form.values.reward ?? "serial"));
 const status = computed(() => device());
-const schema = computed(() => form.rewardDevices[mode.value]?.config_fields ?? []);
+const schema = computed(
+  () =>
+    form.rewardForms[mode.value]?.config_fields ??
+    form.rewardDevices[mode.value]?.config_fields ??
+    [],
+);
 
 const portOptions = computed(() =>
   (status.value.ports ?? []).map((item) => ({

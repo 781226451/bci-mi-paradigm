@@ -77,6 +77,8 @@ class RewardCapabilities:
     supports_ack: bool = False
     async_delivery: bool = False
     config_fields: tuple[DeviceConfigField, ...] = ()
+    magnitude_step: float = 1.0
+    default_magnitude: float | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -87,6 +89,8 @@ class RewardCapabilities:
             "supports_ack": self.supports_ack,
             "async_delivery": self.async_delivery,
             "config_fields": [field.to_dict() for field in self.config_fields],
+            "magnitude_step": self.magnitude_step,
+            "default_magnitude": self.default_magnitude,
         }
 
 
@@ -180,7 +184,9 @@ class OffRewardBackend:
     """Rewards disabled: nothing is sent and nothing is recorded."""
 
     device_id = "off"
-    capabilities = RewardCapabilities("off", UNIT, 0.0, 0.0)
+    capabilities = RewardCapabilities(
+        "off", UNIT, 0.0, 0.0, default_magnitude=0.0
+    )
     active = False
 
     def validate(self, magnitude: float) -> None:
@@ -203,7 +209,9 @@ class DryRunRewardBackend:
     """Dry run: records the serial bytes instead of sending them."""
 
     device_id = "test"
-    capabilities = RewardCapabilities("test", UNIT, MIN_MAGNITUDE, MAX_MAGNITUDE)
+    capabilities = RewardCapabilities(
+        "test", UNIT, MIN_MAGNITUDE, MAX_MAGNITUDE, default_magnitude=50.0
+    )
     active = True
 
     def __init__(self, directory: Path | None = None, *, amount: int = 1) -> None:
@@ -267,7 +275,12 @@ class SerialRewardBackend:
 
     device_id = "serial"
     capabilities = RewardCapabilities(
-        "serial", UNIT, MIN_MAGNITUDE, MAX_MAGNITUDE, async_delivery=True
+        "serial",
+        UNIT,
+        MIN_MAGNITUDE,
+        MAX_MAGNITUDE,
+        async_delivery=True,
+        default_magnitude=50.0,
     )
     active = True
 
@@ -538,6 +551,57 @@ def reward_device_schemas() -> dict[str, dict[str, Any]]:
         kind: capabilities.to_dict()
         for kind, (capabilities, _factory) in _REGISTRY.items()
     }
+
+
+def reward_form_schemas() -> dict[str, dict[str, Any]]:
+    """Resolved experiment-form schema for every registered reward device.
+
+    The web panel renders these fields directly; it does not hard-code a
+    device's unit or magnitude range.
+    """
+    forms: dict[str, dict[str, Any]] = {}
+    for kind, (capabilities, _factory) in _REGISTRY.items():
+        default = capabilities.default_magnitude
+        if default is None:
+            default = (
+                capabilities.min_magnitude
+                if capabilities.max_magnitude > capabilities.min_magnitude
+                else 0.0
+            )
+        forms[kind] = {
+            "kind": kind,
+            "unit": capabilities.unit,
+            "magnitude": {
+                "label": "奖励强度",
+                "type": "float",
+                "min": capabilities.min_magnitude,
+                "max": capabilities.max_magnitude,
+                "step": capabilities.magnitude_step,
+                "default": default,
+            },
+            "config_fields": [
+                field.to_dict() for field in capabilities.config_fields
+            ],
+        }
+    return forms
+
+
+def validate_reward_selection(kind: str, unit: str, magnitude: float) -> None:
+    """Validate the experiment-level unit/magnitude against the chosen device."""
+    capabilities = reward_capabilities(kind)
+    if not capabilities.kind == "off":
+        if str(unit) != capabilities.unit:
+            raise ValueError(
+                f"reward_unit {unit!r} is not supported by device {kind!r} "
+                f"(unit {capabilities.unit!r})"
+            )
+        value = float(magnitude)
+        if not capabilities.min_magnitude <= value <= capabilities.max_magnitude:
+            raise ValueError(
+                f"reward_magnitude {value:g} is outside "
+                f"[{capabilities.min_magnitude:g}, "
+                f"{capabilities.max_magnitude:g}] for {kind!r}"
+            )
 
 
 def _coerce_field(field: DeviceConfigField, value: object) -> object:

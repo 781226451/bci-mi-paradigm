@@ -184,6 +184,22 @@ test.describe("control panel shell", () => {
           max_magnitude: 10,
           supports_ack: true,
           async_delivery: false,
+          config_fields: [],
+        },
+      };
+      json.reward_forms = {
+        ...(json.reward_forms ?? {}),
+        pellet: {
+          kind: "pellet",
+          unit: "pellet",
+          magnitude: {
+            label: "奖励强度",
+            type: "float",
+            min: 1,
+            max: 10,
+            step: 1,
+            default: 1,
+          },
           config_fields: [
             {
               name: "pellet_port",
@@ -209,6 +225,10 @@ test.describe("control panel shell", () => {
     await expect(
       page.locator(".device[data-device=reward] .status"),
     ).toContainText("pellet");
+    await expect(page.locator("[data-field=reward_unit]")).toContainText("pellet");
+    await expect(
+      page.locator("[data-field=reward_magnitude] input"),
+    ).toHaveValue("1.00");
     await expect(page.getByRole("button", { name: "奖励串口…" })).toHaveCount(0);
     await page.getByRole("button", { name: "设备配置…" }).click();
     const dialog = page.locator(".n-dialog").filter({ hasText: "pellet 设备配置" });

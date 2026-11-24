@@ -140,6 +140,9 @@ def test_config_endpoint_exposes_serial_ports(
     with urllib.request.urlopen(_url(station, "/api/config"), timeout=5) as response:
         payload = json.loads(response.read())
     assert payload["options"]["reward_port"][0]["device"] == "COM4"
+    assert payload["reward_forms"]["serial"]["unit"] == "pulse_ms"
+    assert payload["reward_forms"]["serial"]["magnitude"]["max"] == 5000
+    assert payload["reward_forms"]["serial"]["config_fields"] == []
 
 
 def _post(station: Station, path: str, payload: dict) -> tuple[int, dict]:
@@ -307,6 +310,16 @@ def test_panel_rejects_unknown_device_config(station: Station) -> None:
     )
     assert status == 400
     assert "does not accept" in payload["error"]
+
+
+def test_panel_rejects_out_of_range_reward_magnitude(station: Station) -> None:
+    status, payload = _post(
+        station,
+        "/api/start",
+        {"reward": "test", "reward_magnitude": 5001},
+    )
+    assert status == 400
+    assert "reward_magnitude" in payload["error"]
 
 
 def test_reward_self_test_opens_the_configured_port(

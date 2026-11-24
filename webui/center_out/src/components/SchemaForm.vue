@@ -3,17 +3,47 @@ import { NForm, NFormItem } from "naive-ui";
 import { computed } from "vue";
 
 import SchemaField from "@/components/SchemaField.vue";
-import { form, isBusy, setValue, sourceLabel, sourceTitle } from "@/stores/config";
+import {
+  form,
+  isBusy,
+  setValue,
+  sourceLabel,
+  sourceTitle,
+  type FieldSchema,
+} from "@/stores/config";
 
 const disabled = computed(() => !form.control || isBusy());
 const disabledFor = (name: string): boolean =>
-  disabled.value || form.editable[name] === false;
+  disabled.value || form.editable[name] === false || name === "reward_unit";
+
+const rewardForm = computed(
+  () => form.rewardForms[String(form.values.reward ?? "")],
+);
+
+function effectiveField(field: FieldSchema): FieldSchema {
+  const schema = rewardForm.value;
+  if (!schema) return field;
+  if (field.name === "reward_magnitude") {
+    return {
+      ...field,
+      min: schema.magnitude.min,
+      max: schema.magnitude.max,
+      step: schema.magnitude.step,
+    };
+  }
+  if (field.name === "reward_unit") {
+    return { ...field, options: [schema.unit] };
+  }
+  return field;
+}
+
+const fields = computed(() => form.schema.map(effectiveField));
 
 const groups = computed(() =>
   form.groups
     .map((group) => ({
       title: group,
-      fields: form.schema.filter(
+      fields: fields.value.filter(
         (field) => field.group === group && !field.dialog,
       ),
     }))

@@ -34,7 +34,12 @@ from ..paradigms import (
     get_paradigm,
     paradigm_names,
 )
-from ..reward.sink import reward_devices, reward_units
+from ..reward.sink import (
+    reward_devices,
+    reward_units,
+    validate_device_config,
+    validate_reward_selection,
+)
 
 DESCRIPTION = """\
 BCI MI: a PsychoPy framework for BCI experimental paradigms.
@@ -517,6 +522,13 @@ def load_config_resolved(
         config_files.pop(field_name, None)
     config = dataclasses.replace(config, **overrides)
     config.validate()
+    if config.reward == "off":
+        config = dataclasses.replace(config, reward_device_config={})
+    else:
+        validate_device_config(config.reward, config.reward_device_config)
+        validate_reward_selection(
+            config.reward, config.reward_unit, config.reward_magnitude
+        )
     return ResolvedConfig(
         config=config,
         paradigm=resolved,

@@ -31,8 +31,10 @@ from ..paradigms import get_paradigm
 from ..reward.sink import (
     build_reward_backend,
     reward_device_schemas,
+    reward_form_schemas,
     serial_ports,
     validate_device_config,
+    validate_reward_selection,
 )
 from .lsl_state import LslStatePublisher
 from .schema import coerce_params, fields_by_name, form_groups, form_schema
@@ -291,6 +293,7 @@ class Station:
             "base_config": self.base_config.to_dict(),
             "reward_device_config": dict(self.base_config.reward_device_config),
             "reward_devices": reward_device_schemas(),
+            "reward_forms": reward_form_schemas(),
             "options": {"reward_port": serial_ports()},
         }
 
@@ -356,24 +359,29 @@ class Station:
         raw_device_config = payload.get("reward_device_config")
         keys = {k: v for k, v in payload.items() if k in _REWARD_TEST_KEYS}
         config = coerce_params(keys, self.base_config, self.paradigm)
-        if not isinstance(raw_device_config, dict):
-            raw_device_config = (
-                self.base_config.reward_device_config
-                if config.reward == self.base_config.reward
-                else {}
-            )
-        config = replace(
-            config,
-            reward_device_config=validate_device_config(
-                config.reward, raw_device_config
-            ),
-        )
         if config.reward == "off":
             return {
                 "ok": True,
                 "backend": "off",
                 "detail": "奖励已关闭，未发送",
             }
+        if raw_device_config is None:
+            raw_device_config = (
+                self.base_config.reward_device_config
+                if config.reward == self.base_config.reward
+                else {}
+            )
+        elif not isinstance(raw_device_config, dict):
+            raise ValueError("reward_device_config must be an object")
+        config = replace(
+            config,
+            reward_device_config=validate_device_config(
+                config.reward, raw_device_config
+            ),
+        )
+        validate_reward_selection(
+            config.reward, config.reward_unit, config.reward_magnitude
+        )
         if config.reward == "serial":
             with self._cond:
                 port = self._reward_port or config.reward_port
@@ -834,18 +842,26 @@ class Station:
             if key != "reward_device_config"
         }
         config = coerce_params(form_payload, self.base_config, self.paradigm)
-        if not isinstance(raw_device_config, dict):
-            raw_device_config = (
-                self.base_config.reward_device_config
-                if config.reward == self.base_config.reward
-                else {}
+        if config.reward == "off":
+            config = replace(config, reward_device_config={})
+        else:
+            if raw_device_config is None:
+                raw_device_config = (
+                    self.base_config.reward_device_config
+                    if config.reward == self.base_config.reward
+                    else {}
+                )
+            elif not isinstance(raw_device_config, dict):
+                raise ValueError("reward_device_config must be an object")
+            config = replace(
+                config,
+                reward_device_config=validate_device_config(
+                    config.reward, raw_device_config
+                ),
             )
-        config = replace(
-            config,
-            reward_device_config=validate_device_config(
-                config.reward, raw_device_config
-            ),
-        )
+            validate_reward_selection(
+                config.reward, config.reward_unit, config.reward_magnitude
+            )
         with self._cond:
             reward_port = self._reward_port
             reward_baud = self._reward_baud

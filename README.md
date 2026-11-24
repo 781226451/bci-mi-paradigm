@@ -405,6 +405,8 @@ reward_device_config = { pellet_port = "COM5", pellet_timeout_ms = 1500 }
 
 配置里的 `reward` 改成对应 kind；`payload` 由该 backend 自己解释。WebUI 会根据 `config_fields` 自动显示“设备配置…”弹窗。
 
+实验层的单位/强度也由后端生成：`/api/config` 返回每个设备的 `reward_forms`（`unit`、`magnitude.min/max/step/default`、`config_fields`）。页面选中设备后会锁定单位、按设备范围限制强度，不再使用全局 1–5000。
+
 默认串口参数：`COM3`、9600 波特；串口打不开时**直接拒绝启动并报错**，不会静默降级为 `test`。
 
 串口发送是异步的：主线程只把命令放进有界队列（`queued`），专用 background writer 线程负责写串口（`dispatched`），写失败记为 `error`，队列满/关闭丢弃记为 `dropped`。session 结束时最多等待 2 秒；若 writer 仍在写，in-flight 命令记为 `error`（`backend close timeout; delivery unknown`），不会留下 pending。`RewardSystem.poll()` 在每个 trial 和会话结束时收集这些结果，写入 `reward_delivery.csv` 和 `summary.json`；`reward_count/reward_total` 统计已接受/入队的奖励，`reward_dispatched` 单独统计已下发次数。没有设备 ACK，因此 `dispatched` 只是主机侧已写出。

@@ -225,6 +225,7 @@ class RewardBackend(Protocol):
 - `OffRewardBackend`（`off`）：`active=False`；不发送、不记录。
 - registry：`register_backend(kind, capabilities, factory)`；`build_reward_backend` 按 `config.reward` 选择设备；新增设备只需注册，不改 `RewardSystem`。
 - 设备私有参数放在 `reward_device_config` inline table；backend 用 `config_fields` 声明默认值、类型和范围。panel 在 `/api/config` 返回 schema，start/self-test 携带同一个 dict；`build_reward_backend` 校验并填入默认值后传给 factory。
+- 实验层单位/强度由 `/api/config` 的 `reward_forms` 提供：每个设备一个 `unit` 和 `magnitude{min,max,step,default}`；前端锁定单位并按设备范围渲染强度，后端仍做最终校验。
 - `RewardSystem` 构造时用 `backend.capabilities` 校验 unit/范围；当前最多一台设备。
 - `deliver` 即时异常由 `RewardSystem` 捕获为 `status="error"`，不让一次奖励失败终止实验。
 - serial 异步：`queued` 只表示已入队；`dispatched` 只表示已写入串口；当前没有 ACK。
