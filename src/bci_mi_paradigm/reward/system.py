@@ -130,13 +130,14 @@ class RewardSystem:
         self._next_id = 0
         self._pending: dict[int, float] = {}
         self._closed = False
-        if str(config.reward_unit) != self.unit:
-            raise ValueError(
-                f"reward_unit {config.reward_unit!r} is not supported by "
-                f"device {backend.device_id!r} (unit {self.unit!r})"
-            )
-        # Fail before the session starts if the configured default is invalid.
-        backend.validate(float(config.reward_magnitude))
+        if backend.active:
+            if str(config.reward_unit) != self.unit:
+                raise ValueError(
+                    f"reward_unit {config.reward_unit!r} is not supported by "
+                    f"device {backend.device_id!r} (unit {self.unit!r})"
+                )
+            # Fail before the session starts if the configured default is invalid.
+            backend.validate(float(config.reward_magnitude))
 
     # ------------------------------------------------------------------
     def state(self) -> RewardState:

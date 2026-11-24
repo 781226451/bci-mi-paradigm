@@ -170,6 +170,16 @@ def test_failed_delivery_is_recorded_as_error(tmp_path: Path) -> None:
     recorder.close()
 
 
+def test_off_backend_ignores_unit_and_magnitude() -> None:
+    system = RewardSystem(
+        WebGridConfig(reward="off", reward_unit="uL", reward_magnitude=0.5),
+        backend=OffRewardBackend(),
+    )
+    assert system.deliver(1.0, RewardDecision(reason="hit")) is None
+    assert system.accepted == 0
+    system.close()
+
+
 def test_reward_system_polls_queued_delivery_reports() -> None:
     class AsyncBackend:
         device_id = "serial"
