@@ -25,6 +25,8 @@ def test_defaults_are_valid() -> None:
     assert config.rows == 12 and config.cols == 12
     assert config.fullscreen is True
     assert config.joystick_feedback_duration == 2.0
+    assert config.lsl_velocity_type == "Control"
+    assert config.lsl_feedback_duration == 2.0
     assert config.data_dir.parts[-2] == "sub-01"
     assert config.data_dir.name.startswith("ses-")
 
@@ -162,6 +164,7 @@ def test_toml_sections_are_rejected(tmp_path: Path, body: str) -> None:
         {"joystick_feedback_duration": 0.0},
         {"joystick_stale_after": 0.0},
         {"lsl_velocity_timeout": 0.0},
+        {"lsl_feedback_duration": 0.0},
         {"lsl_velocity_stale_after": 0.0},
         {"input": "lsl", "lsl_velocity_stream": "", "lsl_velocity_type": ""},
         {"input": "lsl", "lsl_velocity_stream": ""},
@@ -188,7 +191,8 @@ def test_joystick_and_lsl_settings_validate() -> None:
     WebGridConfig(
         input="lsl",
         lsl_velocity_stream="DecoderVelocity",
-        lsl_velocity_type="Velocity",
+        lsl_velocity_type="Control",
+        lsl_feedback_duration=2.5,
         lsl_velocity_timeout=2.0,
         lsl_velocity_stale_after=0.5,
     ).validate()

@@ -1,11 +1,15 @@
-"""LSL velocity strategy: an external decoder drives the cursor.
+"""LSL control strategy: an external decoder drives the cursor.
 
 The decoder publishes one LSL stream of floats.  The default wire format is
-``[timestamp, vx, vy]``; an optional fourth channel carries a button number
-(0 = released, 1/2/3 = click) so click selection works as well.  Velocities
-are normalised window units per second (``1.0`` = half the window per
-second); the timestamp channel is informational, samples are stamped at
-receipt on the runner clock.
+``[timestamp, control_x, control_y]``; an optional fourth channel carries a
+button number (0 = released, 1/2/3 = click).  Controls are dimensionless in
+``[-1, 1]``; values outside that range are clamped.  The runner converts them
+to normalised velocity with ``control / feedback_duration`` (the BCI2000
+CursorTask convention), so the timestamp channel is informational and samples
+are stamped at receipt on the runner clock.
+
+The latest control is held and re-emitted on every render frame until a new
+sample arrives; stale handling is intentionally not part of this strategy yet.
 
 The inlet is injectable (``inlet=...``) so the strategy can be unit-tested
 without a running LSL stream; ``open()`` resolves a stream whose name and
@@ -14,6 +18,7 @@ type both match.
 
 from __future__ import annotations
 
+import math
 import time
 from dataclasses import dataclass
 from typing import Any
@@ -33,14 +38,15 @@ from .registry import register_velocity_source
 
 @dataclass(frozen=True, slots=True)
 class LslVelocityOptions:
-    """Configuration of the LSL velocity strategy.
+    """Configuration of the LSL control strategy.
 
     ``stream_name`` and ``stream_type`` must both match; the timeout is the
     total time for that single name+type lookup.
     """
 
     stream_name: str = "BcimiVelocity"
-    stream_type: str = "Velocity"
+    stream_type: str = "Control"
+    feedback_duration: float = 2.0  # s: full control center -> edge
     resolve_timeout: float = 5.0
     stale_after: float = 1.0
     channels: int = 3
@@ -48,13 +54,17 @@ class LslVelocityOptions:
 
     def __post_init__(self) -> None:
         if not self.stream_name.strip() or not self.stream_type.strip():
-            raise ValueError("LSL velocity needs both stream name and type")
+            raise ValueError("LSL control needs both stream name and type")
+        if self.feedback_duration <= 0:
+            raise ValueError("feedback_duration must be positive")
         if self.resolve_timeout <= 0:
             raise ValueError("resolve_timeout must be positive")
         if self.stale_after <= 0:
             raise ValueError("stale_after must be positive")
         if self.channels < 2:
-            raise ValueError("LSL velocity needs at least vx/vy channels")
+            raise ValueError(
+                "LSL control needs at least control_x/control_y channels"
+            )
         if self.max_samples_per_read <= 0:
             raise ValueError("max_samples_per_read must be positive")
 
@@ -102,6 +112,7 @@ class LslVelocitySource:
         self._last_rx: float | None = None
         self._last_read_now: float | None = None
         self._opened_at: float | None = None
+        self._latest_control: tuple[float, float] | None = None
         self._frames = 0
         self._invalid = 0
         self._error: str | None = None
@@ -127,7 +138,7 @@ class LslVelocitySource:
             )
             if not infos:
                 raise VelocitySourceUnavailable(
-                    "no LSL velocity stream matched "
+                    "no LSL control stream matched "
                     f"name={self.options.stream_name.strip()!r} and "
                     f"type={self.options.stream_type.strip()!r} "
                     f"within {self.options.resolve_timeout:g} s"
@@ -138,12 +149,14 @@ class LslVelocitySource:
         self._last_rx = None
         self._last_read_now = None
         self._opened_at = time.perf_counter()
+        self._latest_control = None
         self._error = None
 
     def close(self) -> None:
         inlet, self._inlet = self._inlet, None
         self._opened = False
         self._opened_at = None
+        self._latest_control = None
         if inlet is not None:
             try:
                 inlet.close_stream()
@@ -176,10 +189,16 @@ class LslVelocitySource:
                 latest = parsed
 
         self._frames += 1
-        samples: tuple[VelocitySample, ...] = ()
         if latest is not None:
+            self._latest_control = latest
             self._last_rx = now
-            samples = (VelocitySample(now, latest[0], latest[1]),)
+        samples: tuple[VelocitySample, ...] = ()
+        if self._latest_control is not None:
+            control_x, control_y = self._latest_control
+            duration = self.options.feedback_duration
+            samples = (
+                VelocitySample(now, control_x / duration, control_y / duration),
+            )
         self._last_read_now = now
         return VelocityFrame(samples=samples, clicks=tuple(clicks))
 
@@ -187,23 +206,29 @@ class LslVelocitySource:
         self, sample: list[float], clicks: list[int]
     ) -> tuple[float, float] | None:
         try:
-            # Default layout: [timestamp, vx, vy, button?].  A two-channel
-            # stream without timestamp is accepted as [vx, vy].
+            # Default layout: [timestamp, control_x, control_y, button?].
+            # A two-channel stream without timestamp is accepted as
+            # [control_x, control_y].
             if len(sample) >= 3:
-                vx = float(sample[1])
-                vy = float(sample[2])
+                control_x = float(sample[1])
+                control_y = float(sample[2])
                 button = int(sample[3]) if len(sample) >= 4 else 0
             else:
-                vx = float(sample[0])
-                vy = float(sample[1])
+                control_x = float(sample[0])
+                control_y = float(sample[1])
                 button = 0
         except (TypeError, ValueError, IndexError):
             self._invalid += 1
             return None
+        if not math.isfinite(control_x) or not math.isfinite(control_y):
+            self._invalid += 1
+            return None
+        control_x = max(-1.0, min(1.0, control_x))
+        control_y = max(-1.0, min(1.0, control_y))
         if button > 0 and button != self._prev_button:
             clicks.append(button)
         self._prev_button = max(0, button)
-        return vx, vy
+        return control_x, control_y
 
     # ------------------------------------------------------------------
     def button_pressed(self) -> bool:
@@ -227,6 +252,7 @@ class LslVelocitySource:
                 "stream": self.options.stream_name,
                 "type": self.options.stream_type,
                 "channels": str(self.options.channels),
+                "feedback_duration": f"{self.options.feedback_duration:g}",
             },
             last_rx=self._last_rx,
             latency_ms=(

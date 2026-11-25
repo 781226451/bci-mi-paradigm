@@ -208,7 +208,7 @@ def test_serial_joystick_defaults_match_the_hall_protocol() -> None:
     assert options.feedback_duration == 2.0
 
 
-def test_lsl_strategy_reads_velocity_and_button_edges() -> None:
+def test_lsl_strategy_converts_controls_and_holds_the_latest_value() -> None:
     inlet = FakeInlet(
         [
             [0.0, 0.5, -0.25, 0.0],
@@ -220,14 +220,26 @@ def test_lsl_strategy_reads_velocity_and_button_edges() -> None:
     lsl.open()
     frame = lsl.read(now=1.0)
     assert len(frame.samples) == 1
-    assert (frame.samples[0].vx, frame.samples[0].vy) == (0.5, -0.25)
+    assert (frame.samples[0].vx, frame.samples[0].vy) == (0.25, -0.125)
     assert frame.samples[0].timestamp == 1.0
     assert frame.clicks == (2,)
 
-    # Holding the button does not repeat the click.
-    assert lsl.read(now=1.1).clicks == ()
+    # No new sample: the latest control is held, clicks are not repeated.
+    held = lsl.read(now=1.1)
+    assert (held.samples[0].vx, held.samples[0].vy) == (0.25, -0.125)
+    assert held.samples[0].timestamp == 1.1
+    assert held.clicks == ()
     lsl.close()
     assert inlet.closed is True
+
+
+def test_lsl_controls_are_clamped_to_unit_range() -> None:
+    inlet = FakeInlet([[0.0, 2.0, -3.0]])
+    lsl = LslVelocitySource(inlet=inlet)
+    lsl.open()
+    frame = lsl.read(now=1.0)
+    assert (frame.samples[0].vx, frame.samples[0].vy) == (0.5, -0.5)
+    lsl.close()
 
 
 def test_lsl_strategy_without_a_stream_fails_at_open(monkeypatch) -> None:
@@ -243,16 +255,21 @@ def test_lsl_strategy_without_a_stream_fails_at_open(monkeypatch) -> None:
     lsl = build_velocity_source(
         "lsl", options=LslVelocityOptions(resolve_timeout=0.05)
     )
-    with pytest.raises(VelocitySourceUnavailable, match="no LSL velocity stream"):
+    with pytest.raises(VelocitySourceUnavailable, match="no LSL control stream"):
         lsl.open()
-    assert predicates == ["name='BcimiVelocity' and type='Velocity'"]
+    assert predicates == ["name='BcimiVelocity' and type='Control'"]
 
 
 def test_lsl_options_require_both_name_and_type() -> None:
+    defaults = LslVelocityOptions()
+    assert defaults.stream_type == "Control"
+    assert defaults.feedback_duration == 2.0
     with pytest.raises(ValueError, match="both"):
         LslVelocityOptions(stream_name="")
     with pytest.raises(ValueError, match="both"):
         LslVelocityOptions(stream_type="")
+    with pytest.raises(ValueError, match="feedback_duration"):
+        LslVelocityOptions(feedback_duration=0.0)
 
 
 def test_lsl_match_predicate_requires_and_trims_both() -> None:

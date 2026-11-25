@@ -16,7 +16,7 @@ const labels: Record<string, string> = {
   mouse: "鼠标",
   demo: "演示模式",
   joystick: "串口摇杆",
-  lsl: "LSL 速度流",
+  lsl: "LSL 控制流",
 };
 
 const fields = computed(() =>
@@ -36,7 +36,7 @@ const summary = computed(() => {
   if (mode.value === "lsl") {
     const stream = String(form.values.lsl_velocity_stream ?? "").trim() || "未设置";
     const type = String(form.values.lsl_velocity_type ?? "").trim() || "未设置";
-    return `LSL ${stream} (${type}) · 解析超时 ${form.values.lsl_velocity_timeout ?? 5} s`;
+    return `LSL ${stream} (${type}) · 反馈时长 ${form.values.lsl_feedback_duration ?? 2.0} s · 解析超时 ${form.values.lsl_velocity_timeout ?? 5} s`;
   }
   return "系统鼠标 · 无需额外参数";
 });
@@ -71,7 +71,7 @@ function confirm(): void {
       || !String(draft.lsl_velocity_type ?? "").trim()
     )
   ) {
-    message.value = "速度流名称和类型都必须填写";
+    message.value = "控制流名称和类型都必须填写";
     return;
   }
   for (const field of fields.value) {

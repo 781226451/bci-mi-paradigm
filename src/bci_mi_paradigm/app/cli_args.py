@@ -87,6 +87,7 @@ _BASE_OVERRIDES: dict[str, str] = {
     "joystick_stale_after": "joystick_stale_after",
     "lsl_velocity_stream": "lsl_velocity_stream",
     "lsl_velocity_type": "lsl_velocity_type",
+    "lsl_feedback_duration": "lsl_feedback_duration",
     "lsl_velocity_timeout": "lsl_velocity_timeout",
     "lsl_velocity_stale_after": "lsl_velocity_stale_after",
     "window_width": "window_width",
@@ -232,7 +233,13 @@ def build_parser(
     )
     inp.add_argument(
         "--lsl-velocity-type",
-        help="LSL stream type to match (default: Velocity)",
+        help="LSL stream type to match (default: Control)",
+    )
+    inp.add_argument(
+        "--lsl-feedback-duration",
+        type=float,
+        metavar="S",
+        help="LSL full-control center-to-edge time in seconds (default: 2.0)",
     )
     inp.add_argument(
         "--lsl-velocity-timeout",

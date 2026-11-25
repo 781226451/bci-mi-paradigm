@@ -1,4 +1,4 @@
-# Device module: demo, joystick and LSL velocity input.
+# Device module: demo, joystick and LSL control input.
 #
 # Copy to configs/velocity_input.toml (gitignored) and edit per machine.
 # It is flat: every key is a WebGridConfig field.
@@ -16,8 +16,9 @@ joystick_address = 0         # 0 = universal frame; 1..64 = bus address
 joystick_feedback_duration = 2.0  # s: full deflection center -> edge
 joystick_stale_after = 0.4   # periodic-stream watchdog, seconds
 
-# --- LSL velocity decoder ---------------------------------------------
+# --- LSL control decoder ----------------------------------------------
 lsl_velocity_stream = "BcimiVelocity"
-lsl_velocity_type = "Velocity"
+lsl_velocity_type = "Control"
+lsl_feedback_duration = 2.0
 lsl_velocity_timeout = 5.0
 lsl_velocity_stale_after = 1.0

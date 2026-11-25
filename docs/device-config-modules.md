@@ -122,7 +122,8 @@ joystick_feedback_duration = 2.0
 joystick_stale_after = 0.4
 
 lsl_velocity_stream = "BcimiVelocity"
-lsl_velocity_type = "Velocity"
+lsl_velocity_type = "Control"
+lsl_feedback_duration = 2.0
 lsl_velocity_timeout = 5.0
 lsl_velocity_stale_after = 1.0
 ```

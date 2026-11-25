@@ -37,8 +37,9 @@ test.describe("control panel shell", () => {
 
     await choose(page, "input", "lsl");
     await page.getByRole("button", { name: "配置…" }).click();
-    await expect(page.getByText("配置LSL 速度流")).toBeVisible();
-    await expect(page.getByText("速度流名称", { exact: true })).toBeVisible();
+    await expect(page.getByText("配置LSL 控制流")).toBeVisible();
+    await expect(page.getByText("控制流名称", { exact: true })).toBeVisible();
+    await expect(page.getByText("反馈时长 (s)", { exact: true })).toBeVisible();
     await page.getByRole("button", { name: "取消" }).click();
   });
 
@@ -104,7 +105,7 @@ test.describe("control panel shell", () => {
     await inputs.nth(0).fill("");
     await page.getByRole("button", { name: "确定" }).click();
     await expect(page.locator(".n-modal")).toContainText(
-      "速度流名称和类型都必须填写",
+      "控制流名称和类型都必须填写",
     );
 
     await inputs.nth(0).fill("BcimiVelocity");

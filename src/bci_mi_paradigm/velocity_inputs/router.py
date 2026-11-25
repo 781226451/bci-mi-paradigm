@@ -89,6 +89,7 @@ class InputReader:
             options = LslVelocityOptions(
                 stream_name=config.lsl_velocity_stream,
                 stream_type=config.lsl_velocity_type,
+                feedback_duration=config.lsl_feedback_duration,
                 resolve_timeout=config.lsl_velocity_timeout,
                 stale_after=config.lsl_velocity_stale_after,
             )

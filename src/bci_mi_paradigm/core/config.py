@@ -69,9 +69,10 @@ class BaseConfig:
     joystick_feedback_duration: float = 2.0  # seconds: full deflection center->edge
     joystick_stale_after: float = 0.4  # periodic stream watchdog, seconds
 
-    # LSL velocity decoder (input = "lsl")
+    # LSL control decoder (input = "lsl")
     lsl_velocity_stream: str = "BcimiVelocity"
-    lsl_velocity_type: str = "Velocity"
+    lsl_velocity_type: str = "Control"
+    lsl_feedback_duration: float = 2.0  # s: full control center -> edge
     # total name+type resolve timeout, seconds
     lsl_velocity_timeout: float = 5.0
     lsl_velocity_stale_after: float = 1.0
@@ -178,6 +179,8 @@ class BaseConfig:
             raise ValueError("joystick_port must be set when input = 'joystick'")
         if self.lsl_velocity_timeout <= 0:
             raise ValueError("lsl_velocity_timeout must be > 0")
+        if self.lsl_feedback_duration <= 0:
+            raise ValueError("lsl_feedback_duration must be > 0")
         if self.lsl_velocity_stale_after <= 0:
             raise ValueError("lsl_velocity_stale_after must be > 0")
         if self.input == "lsl" and not (

@@ -84,6 +84,7 @@ DEVICE_FIELDS = frozenset(
         "joystick_stale_after",
         "lsl_velocity_stream",
         "lsl_velocity_type",
+        "lsl_feedback_duration",
         "lsl_velocity_timeout",
         "lsl_velocity_stale_after",
         "lsl",

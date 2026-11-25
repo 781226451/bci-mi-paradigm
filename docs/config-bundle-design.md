@@ -131,7 +131,7 @@ DEVICE_MODULES: dict[str, frozenset[str]] = {
 
 | 模块 | 字段 |
 | --- | --- |
-| `velocity_input` | `demo_speed`、`joystick_port`、`joystick_baud`、`joystick_address`、`joystick_feedback_duration`、`joystick_stale_after`、`lsl_velocity_stream`、`lsl_velocity_type`、`lsl_velocity_timeout`、`lsl_velocity_stale_after` |
+| `velocity_input` | `demo_speed`、`joystick_port`、`joystick_baud`、`joystick_address`、`joystick_feedback_duration`、`joystick_stale_after`、`lsl_velocity_stream`、`lsl_velocity_type`、`lsl_feedback_duration`、`lsl_velocity_timeout`、`lsl_velocity_stale_after` |
 | `reward` | `reward_amount`、`reward_port`、`reward_baud` |
 | `lsl_outputs` | `lsl`、`lsl_stream`、`lsl_state`、`lsl_state_stream`、`lsl_state_rate` |
 

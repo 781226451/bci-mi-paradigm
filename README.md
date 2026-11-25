@@ -2,7 +2,7 @@
 
 一个用 **PsychoPy** 编写的 BCI（脑机接口）实验范式框架，按范式插件组织。仓库当前自带两个范式：**web-grid 离散目标选择**（屏幕显示网格，每次高亮一个目标格，被试通过 BCI 解码器、鼠标或串口摇杆移动光标，并用点击或停留完成选择）与 **center-out 中心—外周到达**（光标从中心移向环上目标）。程序记录行为数据（web-grid 计算信息传输率 BPS；center-out 报告命中率、RT 与路径效率），并可向 EEG/BCI 采集系统发送事件标记。
 
-> 本仓库负责**刺激呈现、输入接入、行为记录和事件标记**，不包含 EEG 解码算法。解码器可以发布 LSL 速度流，把光标速度和点击发送进来。
+> 本仓库负责**刺激呈现、输入接入、行为记录和事件标记**，不包含 EEG 解码算法。解码器可以发布 LSL 控制流，把归一化控制量和点击发送进来。
 
 ## 范式与扩展
 
@@ -63,7 +63,7 @@ uv run webgrid --run-now --input demo --targets 8 --auto-exit
 # 完全不用网页
 uv run webgrid --no-dashboard --input mouse --lsl
 
-# 串口 Hall 摇杆 / LSL 速度解码器
+# 串口 Hall 摇杆 / LSL 控制解码器
 uv run webgrid --input joystick --joystick-port COM4
 uv run webgrid --input lsl --lsl-velocity-stream BcimiVelocity
 ```
@@ -192,27 +192,30 @@ FF YYH YYL XXH XXL ZZH ZZL Button CH
 
 > 扳机固定映射为 **1 号键**；只有左键/扳机是有效选择。
 
-## LSL 速度解码器
+## LSL 控制解码器
 
 ```powershell
 uv run webgrid --input lsl --lsl-velocity-stream BcimiVelocity
 ```
 
-外部解码器发布一个 LSL 流；必须**同时匹配名称 `BcimiVelocity` 和类型 `Velocity`** 才会连接。只匹配名称或只匹配类型都不会连接，这样不会误连到同名的其他类型流。每个样本是浮点数组：
+外部解码器发布一个 LSL 流；必须**同时匹配名称 `BcimiVelocity` 和类型 `Control`** 才会连接。只匹配名称或只匹配类型都不会连接，这样不会误连到同名的其他类型流。每个样本是浮点数组：
 
 ```text
-[timestamp, vx, vy, button?]
+[timestamp, control_x, control_y, button?]
 ```
 
-- `vx/vy`：归一化窗口单位/秒，`+x` 向右、`+y` 向上，`1.0` = 每秒半个窗口；
+- `control_x/control_y`：归一化控制量，范围 `[-1,1]`，`+x` 向右、`+y` 向上；超范围会被裁剪；
+- 实际速度 = `control / feedback_duration`，满控制量下从中心到对应边缘耗时 `feedback_duration` 秒；
 - `timestamp`：信息字段，实际按接收时刻打时间戳；
 - `button`（可选第 4 通道）：0 = 松开，1/2/3 = 点击，只在上升沿产生一次选择；
-- 流中断超过 `--lsl-velocity-stale-after`（默认 1 s）后状态标 stale，光标不再移动。
+- 最新的 control 会在每个渲染帧保持并重复使用，直到收到新样本；
+- 流中断超过 `--lsl-velocity-stale-after`（默认 1 s）后状态标 stale（当前仅状态标记，尚未改变光标行为）。
 
 | 参数 | 默认 | 说明 |
 | --- | --- | --- |
 | `--lsl-velocity-stream` | `BcimiVelocity` | 流名称 |
-| `--lsl-velocity-type` | `Velocity` | 必须匹配的流类型 |
+| `--lsl-velocity-type` | `Control` | 必须匹配的流类型 |
+| `--lsl-feedback-duration` | 2.0 | 满控制量下中心到边缘的时间（秒） |
 | `--lsl-velocity-timeout` | 5 | 名称+类型匹配的总超时（秒） |
 | `--lsl-velocity-stale-after` | 1.0 | 多久没有样本算 stale |
 
@@ -222,14 +225,14 @@ uv run webgrid --input lsl --lsl-velocity-stream BcimiVelocity
 from pylsl import StreamInfo, StreamOutlet
 import time
 
-info = StreamInfo("BcimiVelocity", "Velocity", 3, 100, "float32", "demo")
+info = StreamInfo("BcimiVelocity", "Control", 3, 100, "float32", "demo")
 outlet = StreamOutlet(info)
 while True:
-    outlet.push_sample([0.0, 0.5, 0.0])  # [timestamp, vx, vy]
+    outlet.push_sample([0.0, 0.5, 0.0])  # [timestamp, control_x, control_y]
     time.sleep(0.01)
 ```
 
-`input=lsl` 时如果启动阶段找不到流，会直接报“no LSL velocity stream found”，不会带着空输入开始实验。
+`input=lsl` 时如果启动阶段找不到流，会直接报“no LSL control stream matched …”，不会带着空输入开始实验。
 
 ## 事件标记（EEG/BCI）
 
@@ -386,7 +389,7 @@ uv run webgrid --reward test --reward-magnitude 50
 实验设计放 `--config`，设备参数按模块放在各自的 `--device-config` 文件里。仓库内置三个模块示例：
 
 ```text
-configs/velocity_input.example.toml   # demo / 摇杆 / LSL 速度流
+configs/velocity_input.example.toml   # demo / 摇杆 / LSL 控制流
 configs/reward.example.toml           # 奖励硬件
 configs/lsl_outputs.example.toml      # LSL 标记流与状态流
 ```
@@ -608,8 +611,9 @@ uv run webgrid --require-clean-git
 | `--joystick-address` | 0 | 0 = 通用帧；1–64 = 总线地址 |
 | `--joystick-feedback-duration` | 2.0 | 满偏时中心到边缘的时间（秒） |
 | `--joystick-stale-after` | 0.4 | 无帧超时（秒） |
-| `--lsl-velocity-stream` | `BcimiVelocity` | LSL 速度流名称 |
-| `--lsl-velocity-type` | `Velocity` | 必须匹配的流类型 |
+| `--lsl-velocity-stream` | `BcimiVelocity` | LSL 控制流名称 |
+| `--lsl-velocity-type` | `Control` | 必须匹配的流类型 |
+| `--lsl-feedback-duration` | 2.0 | 满控制量下中心到边缘的时间（秒） |
 | `--lsl-velocity-timeout` | 5 | LSL 名称+类型匹配的总超时（秒） |
 | `--lsl-velocity-stale-after` | 1.0 | 无样本超时（秒） |
 | `--fullscreen` | 开 | 全屏（默认） |

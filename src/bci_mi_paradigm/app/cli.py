@@ -117,7 +117,7 @@ def _run(
             )
         elif config.input == "lsl":
             logger.info(
-                "LSL velocity input: name={!r} type={!r}",
+                "LSL control input: name={!r} type={!r}",
                 config.lsl_velocity_stream,
                 config.lsl_velocity_type,
             )

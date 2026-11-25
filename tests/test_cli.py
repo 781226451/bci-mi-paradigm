@@ -412,7 +412,9 @@ def test_joystick_and_lsl_options_are_mapped() -> None:
                 "--lsl-velocity-stream",
                 "DecoderVelocity",
                 "--lsl-velocity-type",
-                "Velocity",
+                "Control",
+                "--lsl-feedback-duration",
+                "2.5",
                 "--lsl-velocity-timeout",
                 "2",
                 "--lsl-velocity-stale-after",
@@ -422,6 +424,8 @@ def test_joystick_and_lsl_options_are_mapped() -> None:
     )
     assert lsl.input == "lsl"
     assert lsl.lsl_velocity_stream == "DecoderVelocity"
+    assert lsl.lsl_velocity_type == "Control"
+    assert lsl.lsl_feedback_duration == 2.5
     assert lsl.lsl_velocity_timeout == 2
     assert lsl.lsl_velocity_stale_after == 0.5
 
