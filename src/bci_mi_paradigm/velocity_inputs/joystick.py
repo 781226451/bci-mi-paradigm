@@ -106,7 +106,9 @@ class SerialJoystickVelocitySource:
         auto_thread: bool = True,
     ) -> None:
         self.options = options or SerialJoystickVelocityOptions()
-        self.context = context
+        # Accepted for the common velocity-source factory interface.  The
+        # joystick now works in normalised velocity units and does not need the
+        # window geometry carried by DeviceContext.
         self._transport = transport
         self._parser = parser
         self._auto_thread = bool(auto_thread)

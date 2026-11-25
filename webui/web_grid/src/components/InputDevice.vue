@@ -57,9 +57,12 @@ function confirm(): void {
     message.value = "请填写串口（例如 COM4）";
     return;
   }
-  if (mode.value === "joystick" && Number(draft.joystick_feedback_duration) <= 0) {
-    message.value = "反馈时长必须大于 0";
-    return;
+  if (mode.value === "joystick") {
+    const duration = Number(draft.joystick_feedback_duration);
+    if (!Number.isFinite(duration) || duration <= 0) {
+      message.value = "反馈时长必须大于 0";
+      return;
+    }
   }
   if (
     mode.value === "lsl"

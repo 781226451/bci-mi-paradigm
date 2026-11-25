@@ -52,6 +52,22 @@ test.describe("control panel shell", () => {
     );
   });
 
+  test("joystick feedback duration must be positive", async ({ page }) => {
+    await page.goto("/");
+    await choose(page, "input", "joystick");
+    await page
+      .locator(".device[data-device=input]")
+      .getByRole("button", { name: "配置…" })
+      .click();
+    const dialog = page.locator(".n-modal");
+    await dialog
+      .locator("[data-field=joystick_feedback_duration] input")
+      .fill("");
+    await page.getByRole("button", { name: "确定" }).click();
+    await expect(dialog).toContainText("反馈时长必须大于 0");
+    await page.getByRole("button", { name: "取消" }).click();
+  });
+
   test("dialog values are sent with the start request", async ({ page }) => {
     let payload: Record<string, unknown> = {};
     await page.route("**/api/start", async (route) => {
