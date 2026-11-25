@@ -390,10 +390,8 @@ def test_joystick_and_lsl_options_are_mapped() -> None:
                 "19200",
                 "--joystick-address",
                 "3",
-                "--joystick-speed",
-                "400",
-                "--joystick-speed-factor",
-                "0.75",
+                "--joystick-feedback-duration",
+                "2.5",
                 "--joystick-stale-after",
                 "0.6",
             ]
@@ -403,8 +401,7 @@ def test_joystick_and_lsl_options_are_mapped() -> None:
     assert joystick.joystick_port == "COM4"
     assert joystick.joystick_baud == 19200
     assert joystick.joystick_address == 3
-    assert joystick.joystick_speed == 400
-    assert joystick.joystick_speed_factor == 0.75
+    assert joystick.joystick_feedback_duration == 2.5
     assert joystick.joystick_stale_after == 0.6
 
     lsl = load_config(

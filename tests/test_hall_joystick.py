@@ -181,35 +181,32 @@ def test_factory_builds_a_working_joystick_strategy() -> None:
 
 
 def test_deflection_is_mapped_to_normalised_velocity() -> None:
-    # right + up at full deflection: +1.4 norm/s on X, +1.867 norm/s on Y
     source, _ = make_source(data=make_frame(xx=RAW_MAX, yy=RAW_MAX))
     source.pump()
     read = source.read(now=10.0)
     assert len(read.samples) == 1
     sample = read.samples[0]
     assert sample.timestamp == pytest.approx(10.0)
-    assert sample.vx == pytest.approx(560.0 / (800 / 2))
-    assert sample.vy == pytest.approx(560.0 / (600 / 2))
+    assert sample.vx == pytest.approx(0.5)
+    assert sample.vy == pytest.approx(0.5)
 
     # left + down at full deflection
     source, _ = make_source(data=make_frame(xx=RAW_MIN, yy=RAW_MIN))
     source.pump()
     sample = source.read(now=10.0).samples[0]
-    assert sample.vx == pytest.approx(-560.0 / (800 / 2))
-    assert sample.vy == pytest.approx(-560.0 / (600 / 2))
+    assert sample.vx == pytest.approx(-0.5)
+    assert sample.vy == pytest.approx(-0.5)
 
 
-@pytest.mark.parametrize("factor", [0.5, 1.0, 2.0])
-def test_speed_factor_scales_the_full_deflection_speed(factor: float) -> None:
+def test_feedback_duration_scales_the_full_deflection_speed() -> None:
     source, _ = make_source(
         data=make_frame(xx=RAW_MAX, yy=RAW_MAX),
-        speed_factor=factor,
+        feedback_duration=4.0,
     )
     source.pump()
     sample = source.read(now=1.0).samples[0]
-    speed = 560.0 * factor
-    assert sample.vx == pytest.approx(speed / (800 / 2))
-    assert sample.vy == pytest.approx(speed / (600 / 2))
+    assert sample.vx == pytest.approx(0.25)
+    assert sample.vy == pytest.approx(0.25)
 
 
 def test_state_is_held_between_device_frames() -> None:
@@ -236,8 +233,7 @@ def test_status_reports_counters_and_parser_errors() -> None:
     assert status.invalid >= 1
     assert status.device["protocol"] == "hall_rs232"
     assert status.device["baud"] == "9600"
-    assert status.device["speed_factor"] == "1"
-    assert status.device["effective_speed_px_per_s"] == "560"
+    assert status.device["feedback_duration"] == "2"
     assert status.latency_ms is not None and status.latency_ms >= 0.0
 
 
@@ -262,7 +258,7 @@ def test_addressed_source_reads_addressed_frames() -> None:
     source, _ = make_source(data=make_frame(xx=RAW_MAX, address=1), address=1)
     source.pump()
     sample = source.read(now=1.0).samples[0]
-    assert sample.vx == pytest.approx(560.0 / (800 / 2))
+    assert sample.vx == pytest.approx(0.5)
     assert source.status().device["frame"] == "10"
 
 
@@ -306,22 +302,21 @@ def test_no_frames_at_all_is_reported_stale() -> None:
     assert source.status().stale is True
 
 
-def test_open_requires_a_device_context() -> None:
+def test_joystick_opens_without_a_device_context() -> None:
     source = SerialJoystickVelocitySource(
         options=SerialJoystickVelocityOptions(port="fake"),
         transport=FakeTransport(),
         auto_thread=False,
     )
-    with pytest.raises(Exception, match="DeviceContext"):
-        source.open()
+    source.open()
+    assert source.status().connected is True
+    source.close()
 
 
 def test_invalid_options_are_rejected() -> None:
     with pytest.raises(ValueError):
         SerialJoystickVelocityOptions(address=0)
     with pytest.raises(ValueError):
-        SerialJoystickVelocityOptions(speed_px_per_s=0.0)
-    with pytest.raises(ValueError):
-        SerialJoystickVelocityOptions(speed_factor=0.0)
+        SerialJoystickVelocityOptions(feedback_duration=0.0)
     with pytest.raises(ValueError):
         SerialJoystickVelocityOptions(stale_after=0.0)

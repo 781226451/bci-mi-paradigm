@@ -83,8 +83,7 @@ _BASE_OVERRIDES: dict[str, str] = {
     "joystick_port": "joystick_port",
     "joystick_baud": "joystick_baud",
     "joystick_address": "joystick_address",
-    "joystick_speed": "joystick_speed",
-    "joystick_speed_factor": "joystick_speed_factor",
+    "joystick_feedback_duration": "joystick_feedback_duration",
     "joystick_stale_after": "joystick_stale_after",
     "lsl_velocity_stream": "lsl_velocity_stream",
     "lsl_velocity_type": "lsl_velocity_type",
@@ -216,14 +215,10 @@ def build_parser(
         help="joystick bus address 1-64; 0 = universal 9-byte frame (default: 0)",
     )
     inp.add_argument(
-        "--joystick-speed",
+        "--joystick-feedback-duration",
         type=float,
-        help="joystick full-deflection speed in px/s (default: 560)",
-    )
-    inp.add_argument(
-        "--joystick-speed-factor",
-        type=float,
-        help="multiplier on the joystick full-deflection speed (default: 1.0)",
+        metavar="S",
+        help="joystick full-deflection center-to-edge time in seconds (default: 2.0)",
     )
     inp.add_argument(
         "--joystick-stale-after",

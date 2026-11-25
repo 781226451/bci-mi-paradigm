@@ -183,9 +183,10 @@ FF YYH YYL XXH XXL ZZH ZZL Button CH
 | `--joystick-port` | 空 | 串口，如 `COM4`；`input=joystick` 时必填 |
 | `--joystick-baud` | 9600 | 波特率 |
 | `--joystick-address` | 0 | 0 = 通用 9 字节帧；1–64 = 总线寻址 10 字节帧 |
-| `--joystick-speed` | 560 | 满偏速度（px/s），按窗口尺寸换算成归一化速度 |
-| `--joystick-speed-factor` | 1.0 | 满偏速度倍率；1.0 = 原始速度，实际速度 = 满偏速度 × 系数 |
+| `--joystick-feedback-duration` | 2.0 | 满偏时，光标从中心到屏幕边缘所需时间（秒） |
 | `--joystick-stale-after` | 0.4 | 定时发送超过该时长无帧就停住光标（不保持最后速度） |
+
+摇杆使用 BCI2000 CursorTask 的 `FeedbackDuration` 速度模型：偏转量先归一化为 `[-1,1]`，再输出归一化速度 `control / feedback_duration`。因此满偏时，X/Y 都会在 `feedback_duration` 秒内从中心到达对应边缘，不受窗口宽高比影响。
 
 串口读取在后台线程完成，渲染循环只排空队列，不会阻塞。`status()` 会给出帧数、无效帧、丢帧、延迟和 stale 状态。
 
@@ -605,8 +606,7 @@ uv run webgrid --require-clean-git
 | `--joystick-port` | 空 | 摇杆串口（`input=joystick` 时必填） |
 | `--joystick-baud` | 9600 | 摇杆波特率 |
 | `--joystick-address` | 0 | 0 = 通用帧；1–64 = 总线地址 |
-| `--joystick-speed` | 560 | 满偏速度（px/s） |
-| `--joystick-speed-factor` | 1.0 | 满偏速度倍率（1.0 = 原速） |
+| `--joystick-feedback-duration` | 2.0 | 满偏时中心到边缘的时间（秒） |
 | `--joystick-stale-after` | 0.4 | 无帧超时（秒） |
 | `--lsl-velocity-stream` | `BcimiVelocity` | LSL 速度流名称 |
 | `--lsl-velocity-type` | `Velocity` | 必须匹配的流类型 |

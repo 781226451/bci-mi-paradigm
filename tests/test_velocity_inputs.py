@@ -205,6 +205,7 @@ def test_serial_joystick_defaults_match_the_hall_protocol() -> None:
     assert (options.baud, options.protocol) == (9600, "hall_rs232")
     assert options.address is None  # universal 9-byte frame
     assert options.stale_after == 0.4
+    assert options.feedback_duration == 2.0
 
 
 def test_lsl_strategy_reads_velocity_and_button_edges() -> None:

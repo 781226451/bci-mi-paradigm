@@ -31,7 +31,7 @@ const summary = computed(() => {
   }
   if (mode.value === "joystick") {
     const port = String(form.values.joystick_port ?? "").trim() || "未设置";
-    return `串口 ${port} @ ${form.values.joystick_baud ?? 9600} · 无帧超时 ${form.values.joystick_stale_after ?? 0.4} s`;
+    return `串口 ${port} @ ${form.values.joystick_baud ?? 9600} · 反馈时长 ${form.values.joystick_feedback_duration ?? 2.0} s · 无帧超时 ${form.values.joystick_stale_after ?? 0.4} s`;
   }
   if (mode.value === "lsl") {
     const stream = String(form.values.lsl_velocity_stream ?? "").trim() || "未设置";
@@ -55,6 +55,10 @@ function open(): void {
 function confirm(): void {
   if (mode.value === "joystick" && !String(draft.joystick_port ?? "").trim()) {
     message.value = "请填写串口（例如 COM4）";
+    return;
+  }
+  if (mode.value === "joystick" && Number(draft.joystick_feedback_duration) <= 0) {
+    message.value = "反馈时长必须大于 0";
     return;
   }
   if (

@@ -24,7 +24,7 @@ def test_defaults_are_valid() -> None:
     config.validate()
     assert config.rows == 12 and config.cols == 12
     assert config.fullscreen is True
-    assert config.joystick_speed_factor == 1.0
+    assert config.joystick_feedback_duration == 2.0
     assert config.data_dir.parts[-2] == "sub-01"
     assert config.data_dir.name.startswith("ses-")
 
@@ -159,8 +159,7 @@ def test_toml_sections_are_rejected(tmp_path: Path, body: str) -> None:
         {"input": "joystick"},  # port missing
         {"joystick_baud": 0},
         {"joystick_address": 65},
-        {"joystick_speed": 0.0},
-        {"joystick_speed_factor": 0.0},
+        {"joystick_feedback_duration": 0.0},
         {"joystick_stale_after": 0.0},
         {"lsl_velocity_timeout": 0.0},
         {"lsl_velocity_stale_after": 0.0},
@@ -182,8 +181,7 @@ def test_joystick_and_lsl_settings_validate() -> None:
         joystick_port="/dev/ttyUSB0",
         joystick_baud=19200,
         joystick_address=3,
-        joystick_speed=400.0,
-        joystick_speed_factor=0.75,
+        joystick_feedback_duration=2.5,
         joystick_stale_after=0.6,
     ).validate()
     WebGridConfig(input="lsl").validate()

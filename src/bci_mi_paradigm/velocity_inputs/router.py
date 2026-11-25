@@ -83,8 +83,7 @@ class InputReader:
                     None if config.joystick_address == 0 else config.joystick_address
                 ),
                 stale_after=config.joystick_stale_after,
-                speed_px_per_s=config.joystick_speed,
-                speed_factor=config.joystick_speed_factor,
+                feedback_duration=config.joystick_feedback_duration,
             )
         elif name == "lsl":
             options = LslVelocityOptions(

@@ -29,6 +29,7 @@ test.describe("control panel shell", () => {
     await page.getByRole("button", { name: "配置…" }).click();
     await expect(page.getByText("配置串口摇杆")).toBeVisible();
     await expect(page.getByText("波特率", { exact: true })).toBeVisible();
+    await expect(page.getByText("反馈时长 (s)", { exact: true })).toBeVisible();
     await page.getByRole("button", { name: "取消" }).click();
 
     await choose(page, "input", "lsl");
@@ -72,6 +73,7 @@ test.describe("control panel shell", () => {
     await expect(page.locator(".n-alert")).toContainText("intentional stop");
     expect(payload.input).toBe("joystick");
     expect(payload.joystick_port).toBe("COM9");
+    expect(payload.joystick_feedback_duration).toBe(2);
   });
 
   test("the LSL dialog requires both stream name and type", async ({ page }) => {

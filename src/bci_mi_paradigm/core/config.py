@@ -66,8 +66,7 @@ class BaseConfig:
     joystick_port: str = ""  # e.g. COM4 (Windows) or /dev/ttyUSB0
     joystick_baud: int = 9600
     joystick_address: int = 0  # 0 = universal 9-byte frame; 1..64 = bus mode
-    joystick_speed: float = 560.0  # pixels/s at full deflection
-    joystick_speed_factor: float = 1.0  # multiplier; 1.0 = joystick_speed
+    joystick_feedback_duration: float = 2.0  # seconds: full deflection center->edge
     joystick_stale_after: float = 0.4  # periodic stream watchdog, seconds
 
     # LSL velocity decoder (input = "lsl")
@@ -171,10 +170,8 @@ class BaseConfig:
             raise ValueError("joystick_baud must be between 300 and 2000000")
         if not 0 <= self.joystick_address <= 64:
             raise ValueError("joystick_address must be between 0 and 64")
-        if self.joystick_speed <= 0:
-            raise ValueError("joystick_speed must be > 0")
-        if self.joystick_speed_factor <= 0:
-            raise ValueError("joystick_speed_factor must be > 0")
+        if self.joystick_feedback_duration <= 0:
+            raise ValueError("joystick_feedback_duration must be > 0")
         if self.joystick_stale_after <= 0:
             raise ValueError("joystick_stale_after must be > 0")
         if self.input == "joystick" and not self.joystick_port.strip():

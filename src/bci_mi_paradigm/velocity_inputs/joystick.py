@@ -8,8 +8,8 @@ strategy owns the serial transport and the 9/10-byte protocol state machine
 the LSL strategies:
 
 * the device sends frames periodically (configured at order time); the source
-  interprets the stick deflection as a velocity command
-  (``speed_px_per_s * speed_factor``) and emits one velocity sample per
+  interprets the stick deflection as a BCI2000-style velocity command
+  (``control / feedback_duration``) and emits one velocity sample per
   rendered frame from the latest device state;
 * the trigger bit (Button bit 5) is reported as click 1, so the paradigm can
   use click selection or dwell selection;
@@ -29,7 +29,6 @@ from typing import Any
 
 from loguru import logger
 
-from ..core.protocols import Board
 from .base import (
     DeviceContext,
     VelocityCapabilities,
@@ -61,8 +60,7 @@ class SerialJoystickVelocityOptions:
     protocol: str = "hall_rs232"
     address: int | None = None  # None = universal 9-byte frame; 1..64 = bus mode
     stale_after: float = 0.4  # seconds without frames before stopping the cursor
-    speed_px_per_s: float = 560.0  # full deflection, matches 20 px @ 28 Hz
-    speed_factor: float = 1.0  # multiplier; 1.0 = the original speed
+    feedback_duration: float = 2.0  # s: full deflection center -> edge
     read_timeout: float = 0.05
     max_queue: int = 256
 
@@ -76,21 +74,14 @@ class SerialJoystickVelocityOptions:
             raise ValueError("joystick address must be between 1 and 64")
         if self.baud <= 0:
             raise ValueError("baud rate must be positive")
-        if self.speed_px_per_s <= 0:
-            raise ValueError("speed_px_per_s must be positive")
-        if self.speed_factor <= 0:
-            raise ValueError("speed_factor must be positive")
+        if self.feedback_duration <= 0:
+            raise ValueError("feedback_duration must be positive")
         if self.stale_after <= 0:
             raise ValueError("stale_after must be positive")
         if self.read_timeout <= 0:
             raise ValueError("read_timeout must be positive")
         if self.max_queue <= 0:
             raise ValueError("max_queue must be positive")
-
-    @property
-    def effective_speed_px_per_s(self) -> float:
-        """Full-deflection speed after applying :attr:`speed_factor`."""
-        return self.speed_px_per_s * self.speed_factor
 
 
 @register_velocity_source("joystick")
@@ -150,22 +141,12 @@ class SerialJoystickVelocitySource:
     # ------------------------------------------------------------------
     # lifecycle
     # ------------------------------------------------------------------
-    @property
-    def layout(self) -> Board:
-        if self.context is None:
-            raise VelocitySourceError("serial joystick needs a DeviceContext")
-        return self.context.layout
-
     def open(self) -> None:
         if self._opened:
             if self._connected:
                 return
             # The port failed at runtime; close it and try again below.
             self.close()
-        if self.context is None:
-            raise VelocitySourceError(
-                "serial joystick needs a DeviceContext with the window layout"
-            )
         self._parser = self._parser or HallFrameParser(address=self.options.address)
         self._parser.reset(counters=True)
         if self._transport is None:
@@ -339,11 +320,11 @@ class SerialJoystickVelocitySource:
     def _apply_frame(self, frame: HallFrame, timestamp: float | None) -> None:
         dx = axis_to_unit(frame.xx)
         dy = axis_to_unit(frame.yy)
-        layout = self.layout
-        # normalised units per second: 1.0 == half the window dimension / s
-        speed = self.options.effective_speed_px_per_s
-        self._vx = dx * speed * 2.0 / layout.window_w
-        self._vy = dy * speed * 2.0 / layout.window_h
+        # BCI2000 controls signal -> normalised velocity: 1.0 / duration
+        # means the cursor crosses half the window in feedback_duration.
+        duration = self.options.feedback_duration
+        self._vx = dx / duration
+        self._vy = dy / duration
         self._has_state = True
         if timestamp is not None:
             self._last_rx = timestamp
@@ -390,10 +371,7 @@ class SerialJoystickVelocitySource:
                     if self.options.address is not None
                     else str(FRAME_LEN_UNIVERSAL)
                 ),
-                "speed_factor": f"{self.options.speed_factor:g}",
-                "effective_speed_px_per_s": (
-                    f"{self.options.effective_speed_px_per_s:g}"
-                ),
+                "feedback_duration": f"{self.options.feedback_duration:g}",
             },
             last_rx=self._last_rx,
             latency_ms=latency_ms,

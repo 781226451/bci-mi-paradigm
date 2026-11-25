@@ -118,8 +118,7 @@ demo_speed = 2.2
 joystick_port = "COM4"
 joystick_baud = 9600
 joystick_address = 0
-joystick_speed = 560.0
-joystick_speed_factor = 1.0
+joystick_feedback_duration = 2.0
 joystick_stale_after = 0.4
 
 lsl_velocity_stream = "BcimiVelocity"
