@@ -93,6 +93,7 @@ def test_policy_config_validation_and_cli() -> None:
         WebGridConfig(reward_magnitude=0).validate()
     with pytest.raises(ValueError, match="reward_unit"):
         WebGridConfig(reward_unit="").validate()
+    WebGridConfig(reward="off", reward_magnitude=0).validate()
 
     parser = build_parser()
     config = load_config(

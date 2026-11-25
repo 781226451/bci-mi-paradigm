@@ -336,6 +336,16 @@ def test_panel_rejects_out_of_range_reward_magnitude(station: Station) -> None:
     assert "reward_magnitude" in payload["error"]
 
 
+def test_panel_off_start_accepts_zero_magnitude(station: Station) -> None:
+    status, payload = _post(
+        station,
+        "/api/start",
+        {"reward": "off", "reward_magnitude": 0},
+    )
+    assert status == 200
+    assert payload["config"]["reward"] == "off"
+
+
 def test_reward_self_test_opens_the_configured_port(
     station: Station, monkeypatch: pytest.MonkeyPatch
 ) -> None:

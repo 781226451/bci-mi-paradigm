@@ -207,7 +207,7 @@ class BaseConfig:
             raise ValueError("reward_policy must be one of ('per_hit', 'ratio', 'none')")
         if not 1 <= self.reward_ratio <= 100:
             raise ValueError("reward_ratio must be between 1 and 100")
-        if self.reward_magnitude <= 0:
+        if self.reward != "off" and self.reward_magnitude <= 0:
             raise ValueError("reward_magnitude must be > 0")
         if not self.reward_unit.strip():
             raise ValueError("reward_unit must not be empty")
