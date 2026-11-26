@@ -25,6 +25,8 @@ def test_defaults_are_valid() -> None:
     assert config.rows == 12 and config.cols == 12
     assert config.fullscreen is True
     assert config.joystick_speed_factor == 1.0
+    assert config.joystick_invert_x is False
+    assert config.joystick_invert_y is False
     assert config.data_dir.parts[-2] == "sub-01"
     assert config.data_dir.name.startswith("ses-")
 
@@ -184,6 +186,8 @@ def test_joystick_and_lsl_settings_validate() -> None:
         joystick_address=3,
         joystick_speed=400.0,
         joystick_speed_factor=0.75,
+        joystick_invert_x=True,
+        joystick_invert_y=True,
         joystick_stale_after=0.6,
     ).validate()
     WebGridConfig(input="lsl").validate()

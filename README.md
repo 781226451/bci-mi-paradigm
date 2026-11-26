@@ -185,6 +185,8 @@ FF YYH YYL XXH XXL ZZH ZZL Button CH
 | `--joystick-address` | 0 | 0 = 通用 9 字节帧；1–64 = 总线寻址 10 字节帧 |
 | `--joystick-speed` | 560 | 满偏速度（px/s），按窗口尺寸换算成归一化速度 |
 | `--joystick-speed-factor` | 1.0 | 满偏速度倍率；1.0 = 原始速度，实际速度 = 满偏速度 × 系数 |
+| `--joystick-invert-x` / `--no-joystick-invert-x` | 关 | X 轴反向（左右） |
+| `--joystick-invert-y` / `--no-joystick-invert-y` | 关 | Y 轴反向（上下） |
 | `--joystick-stale-after` | 0.4 | 定时发送超过该时长无帧就停住光标（不保持最后速度） |
 
 串口读取在后台线程完成，渲染循环只排空队列，不会阻塞。`status()` 会给出帧数、无效帧、丢帧、延迟和 stale 状态。
@@ -607,6 +609,8 @@ uv run webgrid --require-clean-git
 | `--joystick-address` | 0 | 0 = 通用帧；1–64 = 总线地址 |
 | `--joystick-speed` | 560 | 满偏速度（px/s） |
 | `--joystick-speed-factor` | 1.0 | 满偏速度倍率（1.0 = 原速） |
+| `--joystick-invert-x` / `--no-joystick-invert-x` | 关 | X 轴反向 |
+| `--joystick-invert-y` / `--no-joystick-invert-y` | 关 | Y 轴反向 |
 | `--joystick-stale-after` | 0.4 | 无帧超时（秒） |
 | `--lsl-velocity-stream` | `BcimiVelocity` | LSL 速度流名称 |
 | `--lsl-velocity-type` | `Velocity` | 必须匹配的流类型 |

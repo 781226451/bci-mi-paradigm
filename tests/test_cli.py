@@ -394,6 +394,8 @@ def test_joystick_and_lsl_options_are_mapped() -> None:
                 "400",
                 "--joystick-speed-factor",
                 "0.75",
+                "--joystick-invert-x",
+                "--joystick-invert-y",
                 "--joystick-stale-after",
                 "0.6",
             ]
@@ -405,6 +407,8 @@ def test_joystick_and_lsl_options_are_mapped() -> None:
     assert joystick.joystick_address == 3
     assert joystick.joystick_speed == 400
     assert joystick.joystick_speed_factor == 0.75
+    assert joystick.joystick_invert_x is True
+    assert joystick.joystick_invert_y is True
     assert joystick.joystick_stale_after == 0.6
 
     lsl = load_config(

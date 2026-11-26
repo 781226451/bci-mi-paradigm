@@ -85,6 +85,8 @@ _BASE_OVERRIDES: dict[str, str] = {
     "joystick_address": "joystick_address",
     "joystick_speed": "joystick_speed",
     "joystick_speed_factor": "joystick_speed_factor",
+    "joystick_invert_x": "joystick_invert_x",
+    "joystick_invert_y": "joystick_invert_y",
     "joystick_stale_after": "joystick_stale_after",
     "lsl_velocity_stream": "lsl_velocity_stream",
     "lsl_velocity_type": "lsl_velocity_type",
@@ -224,6 +226,18 @@ def build_parser(
         "--joystick-speed-factor",
         type=float,
         help="multiplier on the joystick full-deflection speed (default: 1.0)",
+    )
+    inp.add_argument(
+        "--joystick-invert-x",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="reverse the joystick X axis",
+    )
+    inp.add_argument(
+        "--joystick-invert-y",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="reverse the joystick Y axis",
     )
     inp.add_argument(
         "--joystick-stale-after",

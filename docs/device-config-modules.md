@@ -120,6 +120,8 @@ joystick_baud = 9600
 joystick_address = 0
 joystick_speed = 560.0
 joystick_speed_factor = 1.0
+joystick_invert_x = false
+joystick_invert_y = false
 joystick_stale_after = 0.4
 
 lsl_velocity_stream = "BcimiVelocity"

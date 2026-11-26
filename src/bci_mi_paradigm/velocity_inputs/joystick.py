@@ -63,6 +63,8 @@ class SerialJoystickVelocityOptions:
     stale_after: float = 0.4  # seconds without frames before stopping the cursor
     speed_px_per_s: float = 560.0  # full deflection, matches 20 px @ 28 Hz
     speed_factor: float = 1.0  # multiplier; 1.0 = the original speed
+    invert_x: bool = False
+    invert_y: bool = False
     read_timeout: float = 0.05
     max_queue: int = 256
 
@@ -339,6 +341,10 @@ class SerialJoystickVelocitySource:
     def _apply_frame(self, frame: HallFrame, timestamp: float | None) -> None:
         dx = axis_to_unit(frame.xx)
         dy = axis_to_unit(frame.yy)
+        if self.options.invert_x:
+            dx = -dx
+        if self.options.invert_y:
+            dy = -dy
         layout = self.layout
         # normalised units per second: 1.0 == half the window dimension / s
         speed = self.options.effective_speed_px_per_s
@@ -394,6 +400,8 @@ class SerialJoystickVelocitySource:
                 "effective_speed_px_per_s": (
                     f"{self.options.effective_speed_px_per_s:g}"
                 ),
+                "invert_x": str(self.options.invert_x),
+                "invert_y": str(self.options.invert_y),
             },
             last_rx=self._last_rx,
             latency_ms=latency_ms,

@@ -31,7 +31,12 @@ const summary = computed(() => {
   }
   if (mode.value === "joystick") {
     const port = String(form.values.joystick_port ?? "").trim() || "未设置";
-    return `串口 ${port} @ ${form.values.joystick_baud ?? 9600} · 无帧超时 ${form.values.joystick_stale_after ?? 0.4} s`;
+    const inverted = [
+      form.values.joystick_invert_x ? "X 反向" : "",
+      form.values.joystick_invert_y ? "Y 反向" : "",
+    ].filter(Boolean).join("、");
+    const invertText = inverted ? ` · ${inverted}` : "";
+    return `串口 ${port} @ ${form.values.joystick_baud ?? 9600}${invertText} · 无帧超时 ${form.values.joystick_stale_after ?? 0.4} s`;
   }
   if (mode.value === "lsl") {
     const stream = String(form.values.lsl_velocity_stream ?? "").trim() || "未设置";

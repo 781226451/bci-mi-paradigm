@@ -68,6 +68,8 @@ class BaseConfig:
     joystick_address: int = 0  # 0 = universal 9-byte frame; 1..64 = bus mode
     joystick_speed: float = 560.0  # pixels/s at full deflection
     joystick_speed_factor: float = 1.0  # multiplier; 1.0 = joystick_speed
+    joystick_invert_x: bool = False  # reverse the joystick X axis
+    joystick_invert_y: bool = False  # reverse the joystick Y axis
     joystick_stale_after: float = 0.4  # periodic stream watchdog, seconds
 
     # LSL velocity decoder (input = "lsl")

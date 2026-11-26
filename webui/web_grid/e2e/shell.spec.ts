@@ -32,6 +32,8 @@ test.describe("control panel shell", () => {
     await page.getByRole("button", { name: "配置…" }).click();
     await expect(page.getByText("配置串口摇杆")).toBeVisible();
     await expect(page.getByText("波特率", { exact: true })).toBeVisible();
+    await expect(page.getByText("X 轴反向", { exact: true })).toBeVisible();
+    await expect(page.getByText("Y 轴反向", { exact: true })).toBeVisible();
     await page.getByRole("button", { name: "取消" }).click();
 
     await choose(page, "input", "lsl");
@@ -51,6 +53,18 @@ test.describe("control panel shell", () => {
     await page.getByRole("button", { name: "确定" }).click();
     await expect(page.locator(".device[data-device=input] .status")).toContainText(
       "COM9",
+    );
+  });
+
+  test("joystick invert toggles are reflected in the summary", async ({ page }) => {
+    await page.goto("/");
+    await choose(page, "input", "joystick");
+    await page.getByRole("button", { name: "配置…" }).click();
+    const dialog = page.locator(".n-modal");
+    await dialog.locator("[data-field=joystick_invert_x] .n-switch").click();
+    await page.getByRole("button", { name: "确定" }).click();
+    await expect(page.locator(".device[data-device=input] .status")).toContainText(
+      "X 反向",
     );
   });
 

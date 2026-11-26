@@ -212,6 +212,36 @@ def test_speed_factor_scales_the_full_deflection_speed(factor: float) -> None:
     assert sample.vy == pytest.approx(speed / (600 / 2))
 
 
+def test_axes_can_be_inverted_independently() -> None:
+    source, _ = make_source(
+        data=make_frame(xx=RAW_MAX, yy=RAW_MAX),
+        invert_x=True,
+    )
+    source.pump()
+    sample = source.read(now=1.0).samples[0]
+    assert sample.vx == pytest.approx(-560.0 / (800 / 2))
+    assert sample.vy == pytest.approx(560.0 / (600 / 2))
+
+    source, _ = make_source(
+        data=make_frame(xx=RAW_MAX, yy=RAW_MAX),
+        invert_y=True,
+    )
+    source.pump()
+    sample = source.read(now=1.0).samples[0]
+    assert sample.vx == pytest.approx(560.0 / (800 / 2))
+    assert sample.vy == pytest.approx(-560.0 / (600 / 2))
+
+    source, _ = make_source(
+        data=make_frame(xx=RAW_MAX, yy=RAW_MAX),
+        invert_x=True,
+        invert_y=True,
+    )
+    source.pump()
+    sample = source.read(now=1.0).samples[0]
+    assert sample.vx == pytest.approx(-560.0 / (800 / 2))
+    assert sample.vy == pytest.approx(-560.0 / (600 / 2))
+
+
 def test_state_is_held_between_device_frames() -> None:
     source, _ = make_source(data=make_frame(xx=RAW_MAX, yy=RAW_CENTER))
     source.pump()
