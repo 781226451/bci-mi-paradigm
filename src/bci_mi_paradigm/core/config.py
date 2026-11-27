@@ -26,6 +26,8 @@ from .settings import (
     CONFIG_FILE_FIELDS,
     DEVICE_FIELDS,
     EXPERIMENT_FIELDS,
+    MAX_REWARD_PIN,
+    MIN_REWARD_PIN,
     THEMES,
 )
 
@@ -93,16 +95,15 @@ class BaseConfig:
     # --- reward -----------------------------------------------------------
     # reward selects the device backend (registry in reward/sink.py);
     # reward_policy decides *when*, magnitude/unit describe *how much*.
-    # reward_amount is the serial firmware encoding detail and lives in the
-    # device configuration.
+    # reward_pin is the timed-TTL output pin of the serial pump.
     reward: str = "serial"  # selected reward-device kind
     reward_policy: str = "per_hit"  # per_hit | ratio | none
     reward_ratio: int = 2  # used by the "ratio" policy (FR-n)
     reward_magnitude: float = 50.0  # physical quantity requested per payout
     reward_unit: str = "pulse_ms"  # physical unit of reward_magnitude
     reward_port: str = "COM3"
-    reward_baud: int = 9600
-    reward_amount: int = 1  # firmware encoding: units per pulse
+    reward_baud: int = 115200
+    reward_pin: int = 13  # timed-TTL output pin
     reward_device_config: dict[str, Any] = field(default_factory=dict)
 
     # --- live web dashboard -----------------------------------------------
@@ -215,8 +216,10 @@ class BaseConfig:
             raise ValueError("reward_port must not be empty in serial mode")
         if not 300 <= self.reward_baud <= 2_000_000:
             raise ValueError("reward_baud must be between 300 and 2000000")
-        if not 1 <= self.reward_amount <= 255:
-            raise ValueError("reward_amount must be between 1 and 255")
+        if not MIN_REWARD_PIN <= self.reward_pin <= MAX_REWARD_PIN:
+            raise ValueError(
+                f"reward_pin must be between {MIN_REWARD_PIN} and {MAX_REWARD_PIN}"
+            )
         if not isinstance(self.reward_device_config, Mapping):
             raise ValueError("reward_device_config must be a table")
 

@@ -75,8 +75,8 @@ _FORM: tuple[dict[str, Any], ...] = (
     {"name": "lsl", "label": "发布 LSL 标记", "type": "bool", "group": "标记"},
     {"name": "lsl_stream", "label": "标记流名称", "type": "text", "group": "标记"},
     # --- reward part 1: the external device -----------------------------
-    # Port, baud rate and the firmware amount are protocol details of the
-    # device, so they are asked for in the "连接…" dialog / device TOML.
+    # Port, baud rate and the timed-TTL pin are protocol details of the
+    # device, so they are asked for in the "设备配置…" dialog / device TOML.
     {"name": "reward", "label": "奖励设备", "type": "choice",
      "options": list(reward_devices()) or list(REWARD_MODES), "group": "奖励设备",
      "hint": "选择当前 session 使用的 reward backend"},
@@ -87,7 +87,7 @@ _FORM: tuple[dict[str, Any], ...] = (
     {"name": "reward_ratio", "label": "每 N 次命中 (ratio)", "type": "int",
      "min": 1, "max": 100, "group": "奖励策略"},
     {"name": "reward_magnitude", "label": "奖励强度", "type": "float", "min": 1,
-     "max": 5000, "step": 1, "group": "奖励策略",
+     "max": 65535, "step": 1, "group": "奖励策略",
      "hint": "物理量；单位由奖励设备决定"},
     {"name": "reward_unit", "label": "强度单位", "type": "choice",
      "options": list(reward_units()) or list(REWARD_UNITS), "group": "奖励策略"},

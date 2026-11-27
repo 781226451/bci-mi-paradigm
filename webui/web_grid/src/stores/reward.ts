@@ -15,7 +15,7 @@ export function device(): DeviceStatus {
     station.rewardDevice ?? {
       session_owned: true,
       port: "",
-      baud: 9600,
+      baud: 115200,
       error: null,
       ports: [],
     }

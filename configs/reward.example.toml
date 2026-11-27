@@ -1,4 +1,4 @@
-# Device module: reward hardware.
+# Device module: timed-TTL reward pump.
 #
 # Copy to configs/reward.toml (gitignored) and edit per machine.
 # Top-level keys are WebGridConfig fields; reward_device_config is an inline
@@ -14,12 +14,11 @@
 # Serial port of the Arduino.  Find it in Windows Device Manager
 # ("USB-SERIAL CH340 (COM3)") or list them in the web panel.
 reward_port = "COM3"
-reward_baud = 9600
+reward_baud = 115200
 
-# Firmware encoding: units handed to the Arduino per pulse.  This is a device
-# detail, not the experiment's physical reward magnitude.
-reward_amount = 1
+# Digital pin used by the timed-TTL firmware.  Pin 13 encodes as byte 0x6E.
+reward_pin = 13
 
 # Private settings for the selected reward backend.  For serial these mirror
 # the legacy top-level fields above; the panel edits this table.
-reward_device_config = { reward_port = "COM3", reward_baud = 9600, reward_amount = 1 }
+reward_device_config = { reward_port = "COM3", reward_baud = 115200, reward_pin = 13 }

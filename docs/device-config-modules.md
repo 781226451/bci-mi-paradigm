@@ -80,14 +80,14 @@
 | 模块文件 | 对应代码 | 键 | 数量 |
 | --- | --- | --- | --- |
 | `configs/velocity_input.toml` | `velocity_inputs/`（demo / joystick / lsl） | `demo_speed`、`joystick_*`、`lsl_velocity_*` | 11 |
-| `configs/reward.toml` | `reward/`（后端编码/接线） | `reward_port`、`reward_baud`、`reward_amount` | 3 |
+| `configs/reward.toml` | `reward/`（后端编码/接线） | `reward_port`、`reward_baud`、`reward_pin` | 3 |
 | `configs/lsl_outputs.toml` | `recording/lsl.py`、`recording/markers.py`、`panel/lsl_state.py` | `lsl`、`lsl_stream`、`lsl_state*` | 5 |
 
 合计 19 个设备键，正好等于 `DEVICE_FIELDS`。
 
 > 奖励协议字段（`reward`、`reward_policy`、`reward_ratio`、`reward_magnitude`、
 > `reward_unit`）属于 **experiment**，放在 `--config` / 场景文件；设备文件只保留
-> 接线与固件编码（`reward_port`、`reward_baud`、`reward_amount`）。
+> 接线与固件编码（`reward_port`、`reward_baud`、`reward_pin`）。
 
 备选（暂不采用）：按设备拆成 6 个文件：
 
@@ -131,8 +131,8 @@ lsl_velocity_stale_after = 1.0
 ```toml
 # configs/reward.toml
 reward_port = "COM3"
-reward_baud = 9600
-reward_amount = 1
+reward_baud = 115200
+reward_pin = 13
 ```
 
 ```toml

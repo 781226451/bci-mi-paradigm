@@ -34,7 +34,7 @@ def test_device_config_file_overrides_defaults(tmp_path: Path) -> None:
     path = write(
         tmp_path / "reward.toml",
         'reward_port = "COM7"\nreward_baud = 115200\n'
-        "reward_amount = 3\n",
+        "reward_pin = 13\n",
     )
     base = WebGridConfig()
     config = load_config(
@@ -43,7 +43,7 @@ def test_device_config_file_overrides_defaults(tmp_path: Path) -> None:
     assert config.reward == base.reward == "serial"
     assert config.reward_port == "COM7"
     assert config.reward_baud == 115200
-    assert config.reward_amount == 3
+    assert config.reward_pin == 13
     # Unrelated settings are untouched.
     assert config.rows == base.rows
 
@@ -141,19 +141,19 @@ def test_config_endpoint_exposes_serial_ports(
         payload = json.loads(response.read())
     assert payload["options"]["reward_port"][0]["device"] == "COM4"
     assert payload["reward_forms"]["serial"]["unit"] == "pulse_ms"
-    assert payload["reward_forms"]["serial"]["magnitude"]["max"] == 5000
+    assert payload["reward_forms"]["serial"]["magnitude"]["max"] == 65535
     serial_fields = payload["reward_forms"]["serial"]["config_fields"]
     assert [field["name"] for field in serial_fields] == [
         "reward_port",
         "reward_baud",
-        "reward_amount",
+        "reward_pin",
     ]
     assert [field["type"] for field in serial_fields] == [
         "serial_port",
         "int",
         "int",
     ]
-    assert serial_fields[1]["default"] == 9600
+    assert serial_fields[1]["default"] == 115200
 
 
 def _post(station: Station, path: str, payload: dict) -> tuple[int, dict]:
@@ -176,7 +176,7 @@ def test_reward_self_test_in_dry_run_mode(station: Station) -> None:
     )
     assert status == 200
     assert payload["backend"] == "test"
-    assert payload["command"] == "R 1 40"
+    assert payload["command"] == "35 6E 28 00"
     assert payload["magnitude"] == 40.0
     assert payload["unit"] == "pulse_ms"
     assert payload["status"] == "dispatched"
@@ -251,9 +251,10 @@ def test_reward_configure_and_self_test(
     )
     assert status == 200
     assert payload["port"] == "COM_TEST"
-    assert payload["command"] == "R 1 40"
+    assert payload["command"] == "35 6E 28 00"
     assert payload["status"] in {"queued", "dispatched"}
-    assert port.wait_for(b"R 1 40\n") == [b"R 1 40\n"]
+    expected = bytes((0x35, 0x6E, 0x28, 0x00))
+    assert port.wait_for(expected) == [expected]
     assert port.closed is True
 
 
@@ -270,7 +271,7 @@ def test_panel_reward_port_applies_to_the_session(station: Station) -> None:
     assert config["reward_device_config"] == {
         "reward_port": "COM_TEST",
         "reward_baud": 115200,
-        "reward_amount": 1,
+        "reward_pin": 13,
     }
 
 
@@ -330,7 +331,7 @@ def test_panel_rejects_out_of_range_reward_magnitude(station: Station) -> None:
     status, payload = _post(
         station,
         "/api/start",
-        {"reward": "test", "reward_magnitude": 5001},
+        {"reward": "test", "reward_magnitude": 65536},
     )
     assert status == 400
     assert "reward_magnitude" in payload["error"]

@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import math
+import struct
 import threading
 import time
 from collections.abc import Callable, Mapping
@@ -27,15 +28,25 @@ from typing import Any, Protocol, TypeAlias
 
 from loguru import logger
 
-from ..core.settings import MAX_REWARD_MAGNITUDE, MIN_REWARD_MAGNITUDE
+from ..core.settings import (
+    MAX_REWARD_MAGNITUDE,
+    MAX_REWARD_PIN,
+    MIN_REWARD_MAGNITUDE,
+    MIN_REWARD_PIN,
+)
 
-# Wire protocol of the serial-pulse device.  Built in and fixed: the Arduino
-# sketch parses one ASCII line "R <amount> <duration_ms>" per reward.
-WIRE_COMMAND = "R {amount} {duration_ms}\n"
-DEFAULT_BAUD = 9600
+# Wire protocol of the timed-TTL pump.  The Arduino firmware expects four
+# binary bytes: command 0x35, pin encoded as 97 + pin, and a little-endian
+# uint16 duration in milliseconds.
+COMMAND_TIMED_TTL = 0x35
+PIN_CHAR_BASE = 97
+DEFAULT_BAUD = 115200
+DEFAULT_PIN = 13
 UNIT = "pulse_ms"
 MIN_MAGNITUDE = MIN_REWARD_MAGNITUDE
 MAX_MAGNITUDE = MAX_REWARD_MAGNITUDE
+MIN_PIN = MIN_REWARD_PIN
+MAX_PIN = MAX_REWARD_PIN
 QUEUE_MAXSIZE = 64
 
 JsonValue: TypeAlias = (
@@ -149,7 +160,9 @@ class SerialPulseTransport:
     """Transport object owned by the serial backend (never recorded)."""
 
     reward_id: int
-    text: str
+    packet: bytes
+    pin: int
+    duration_ms: int
     enqueued_at: float = 0.0
 
 
@@ -158,7 +171,9 @@ class TestTransport:
     """Transport object owned by the dry-run backend."""
 
     reward_id: int
-    text: str
+    packet: bytes
+    pin: int
+    duration_ms: int
 
 
 class DeliveryStatus(str, Enum):
@@ -200,9 +215,20 @@ class RewardBackend(Protocol):
     def close(self) -> None: ...
 
 
-def format_command(amount: int, duration_ms: int) -> str:
-    """Render the wire command for one serial-pulse reward."""
-    return WIRE_COMMAND.format(amount=int(amount), duration_ms=int(duration_ms))
+def encode_timed_ttl(pin: int, duration_ms: int) -> bytes:
+    """Encode one timed-TTL pulse exactly as the pump firmware expects."""
+    pin = _validate_pin(pin)
+    duration_ms = int(duration_ms)
+    if not 1 <= duration_ms <= 65535:
+        raise ValueError("duration_ms must be between 1 and 65535")
+    return bytes((COMMAND_TIMED_TTL, PIN_CHAR_BASE + pin)) + struct.pack(
+        "<H", duration_ms
+    )
+
+
+def format_packet(packet: bytes) -> str:
+    """Human-readable hex form used in logs and the dry-run record."""
+    return " ".join(f"{byte:02X}" for byte in packet)
 
 
 def _validate_magnitude(
@@ -218,10 +244,12 @@ def _validate_magnitude(
         )
 
 
-def _validate_amount(amount: int) -> int:
-    value = int(amount)
-    if not 1 <= value <= 255:
-        raise ValueError("reward_amount must be between 1 and 255")
+def _validate_pin(pin: int) -> int:
+    value = int(pin)
+    if not MIN_PIN <= value <= MAX_PIN:
+        raise ValueError(
+            f"reward_pin must be between {MIN_PIN} and {MAX_PIN}"
+        )
     return value
 
 
@@ -264,7 +292,7 @@ class OffRewardBackend:
 
 
 class DryRunRewardBackend:
-    """Dry run: records the serial bytes instead of sending them."""
+    """Dry run: records the exact timed-TTL bytes instead of sending them."""
 
     device_id = "test"
     capabilities = RewardCapabilities(
@@ -272,8 +300,13 @@ class DryRunRewardBackend:
     )
     active = True
 
-    def __init__(self, directory: Path | None = None, *, amount: int = 1) -> None:
-        self.amount = _validate_amount(amount)
+    def __init__(
+        self,
+        directory: Path | None = None,
+        *,
+        pin: int = DEFAULT_PIN,
+    ) -> None:
+        self.pin = _validate_pin(pin)
         self.path: Path | None = None
         if directory is not None:
             directory.mkdir(parents=True, exist_ok=True)
@@ -293,27 +326,39 @@ class DryRunRewardBackend:
     def encode(self, magnitude: float, *, reward_id: int = 0) -> EncodedReward:
         self.validate(magnitude)
         duration_ms = max(1, int(round(float(magnitude))))
-        text = format_command(self.amount, duration_ms)
+        packet = encode_timed_ttl(self.pin, duration_ms)
+        wire = format_packet(packet)
         return EncodedReward(
-            transport=TestTransport(reward_id=reward_id, text=text),
+            transport=TestTransport(
+                reward_id=reward_id,
+                packet=packet,
+                pin=self.pin,
+                duration_ms=duration_ms,
+            ),
             audit=RewardAudit(
                 payload={
-                    "amount": self.amount,
+                    "pin": self.pin,
                     "duration_ms": duration_ms,
                 },
-                wire=text.rstrip("\n"),
-                description=text.rstrip("\n"),
-                schema="test/v1",
+                wire=wire,
+                description=f"timed_ttl pin={self.pin} duration={duration_ms}ms",
+                schema="timed_ttl/v1",
             ),
         )
 
     def deliver(self, transport: object) -> DeliveryStatus:
         if not isinstance(transport, TestTransport):
             raise TypeError("test backend received an invalid transport")
-        logger.info("[reward:test] {}", transport.text.rstrip("\n"))
+        wire = format_packet(transport.packet)
+        logger.info(
+            "[reward:test] {} (pin={}, duration={}ms)",
+            wire,
+            transport.pin,
+            transport.duration_ms,
+        )
         if self.path is not None:
             with self.path.open("a", encoding="utf-8") as handle:
-                handle.write(transport.text)
+                handle.write(wire + "\n")
                 handle.flush()
         self.dispatched += 1
         return DeliveryStatus.DISPATCHED
@@ -326,9 +371,9 @@ class DryRunRewardBackend:
 
 
 class SerialRewardBackend:
-    """Serial (UART) pulse backend.
+    """Serial timed-TTL pump backend.
 
-    ``deliver`` only enqueues the command; a writer thread owns the port, so a
+    ``deliver`` only enqueues the packet; a writer thread owns the port, so a
     slow or stalled serial link cannot stretch a video frame.
     """
 
@@ -357,13 +402,13 @@ class SerialRewardBackend:
                 max=2_000_000,
             ),
             DeviceConfigField(
-                "reward_amount",
-                "每脉冲 unit 数",
+                "reward_pin",
+                "定时 TTL 引脚",
                 "int",
-                1,
-                min=1,
-                max=255,
-                hint="固件编码细节，不是实验强度",
+                DEFAULT_PIN,
+                min=MIN_PIN,
+                max=MAX_PIN,
+                hint="Arduino 数字引脚；默认 13",
             ),
         ),
     )
@@ -374,13 +419,13 @@ class SerialRewardBackend:
         port: str,
         baud: int = DEFAULT_BAUD,
         *,
-        amount: int = 1,
+        pin: int = DEFAULT_PIN,
         write_timeout: float = 1.0,
         close_timeout: float = 2.0,
     ) -> None:
         self.port = port
         self.baud = int(baud)
-        self.amount = _validate_amount(amount)
+        self.pin = _validate_pin(pin)
         self.queued = 0
         self.dispatched = 0
         self.errors = 0
@@ -399,7 +444,12 @@ class SerialRewardBackend:
             target=self._write_loop, name="bcimi-reward-serial", daemon=True
         )
         self._thread.start()
-        logger.info("reward serial port {} open at {} baud", port, self.baud)
+        logger.info(
+            "reward serial port {} open at {} baud (timed TTL pin {})",
+            port,
+            self.baud,
+            self.pin,
+        )
 
     def validate(self, magnitude: float) -> None:
         _validate_magnitude(
@@ -412,17 +462,23 @@ class SerialRewardBackend:
     def encode(self, magnitude: float, *, reward_id: int = 0) -> EncodedReward:
         self.validate(magnitude)
         duration_ms = max(1, int(round(float(magnitude))))
-        text = format_command(self.amount, duration_ms)
+        packet = encode_timed_ttl(self.pin, duration_ms)
+        wire = format_packet(packet)
         return EncodedReward(
-            transport=SerialPulseTransport(reward_id=reward_id, text=text),
+            transport=SerialPulseTransport(
+                reward_id=reward_id,
+                packet=packet,
+                pin=self.pin,
+                duration_ms=duration_ms,
+            ),
             audit=RewardAudit(
                 payload={
-                    "amount": self.amount,
+                    "pin": self.pin,
                     "duration_ms": duration_ms,
                 },
-                wire=text.rstrip("\n"),
-                description=text.rstrip("\n"),
-                schema="serial_pulse/v1",
+                wire=wire,
+                description=f"timed_ttl pin={self.pin} duration={duration_ms}ms",
+                schema="timed_ttl/v1",
             ),
         )
 
@@ -437,11 +493,19 @@ class SerialRewardBackend:
         except Full:
             with self._lock:
                 self.dropped += 1
-            logger.error("reward queue is full; dropped {!r}", transport.text)
+            logger.error(
+                "reward queue is full; dropped {}",
+                format_packet(transport.packet),
+            )
             return DeliveryStatus.DROPPED
         with self._lock:
             self.queued += 1
-        logger.debug("[reward:serial] queued {!r}", transport.text.rstrip())
+        logger.debug(
+            "[reward:serial] queued {} (pin={}, duration={}ms)",
+            format_packet(transport.packet),
+            transport.pin,
+            transport.duration_ms,
+        )
         return DeliveryStatus.QUEUED
 
     def poll(self) -> list[DeliveryReport]:
@@ -483,7 +547,7 @@ class SerialRewardBackend:
             with self._lock:
                 self._in_flight = command
             try:
-                self._serial.write(command.text.encode("ascii", "replace"))
+                self._serial.write(command.packet)
                 self._serial.flush()
             except Exception as exc:  # noqa: BLE001 - never kill the session
                 latency_ms = _elapsed_ms(command.enqueued_at)
@@ -512,8 +576,8 @@ class SerialRewardBackend:
                         latency_ms=latency_ms,
                     )
                     logger.error(
-                        "could not send reward {!r}: {}",
-                        command.text.rstrip(),
+                        "could not send reward {}: {}",
+                        format_packet(command.packet),
                         exc,
                     )
             else:
@@ -743,9 +807,9 @@ def validate_device_config(kind: str, values: Mapping[str, Any] | None) -> dict[
 def _build_serial(config: Any, device_config: dict[str, Any], directory: Path | None) -> RewardBackend:
     port = str(device_config["reward_port"])
     baud = int(device_config["reward_baud"])
-    amount = int(device_config["reward_amount"])
+    pin = int(device_config["reward_pin"])
     try:
-        return SerialRewardBackend(port, baud, amount=amount)
+        return SerialRewardBackend(port, baud, pin=pin)
     except Exception as exc:  # noqa: BLE001 - report, but never silently degrade
         logger.error("reward serial port {} unavailable: {}", port, exc)
         raise RuntimeError(f"无法打开奖励串口 {port}: {exc}") from exc
@@ -753,7 +817,7 @@ def _build_serial(config: Any, device_config: dict[str, Any], directory: Path | 
 
 def _build_test(config: Any, device_config: dict[str, Any], directory: Path | None) -> RewardBackend:
     return DryRunRewardBackend(
-        directory, amount=getattr(config, "reward_amount", 1)
+        directory, pin=int(getattr(config, "reward_pin", DEFAULT_PIN))
     )
 
 
@@ -773,7 +837,7 @@ def device_config_defaults(config: Any) -> dict[str, Any]:
         raw = {
             "reward_port": getattr(config, "reward_port", "COM3"),
             "reward_baud": getattr(config, "reward_baud", DEFAULT_BAUD),
-            "reward_amount": getattr(config, "reward_amount", 1),
+            "reward_pin": getattr(config, "reward_pin", DEFAULT_PIN),
             **raw,
         }
     return raw

@@ -34,7 +34,7 @@ def make_reporter(tmp_path: Path, **config: object) -> Reporter:
     )
     recorder = SessionRecorder(cfg, trial_fields=TRIAL_FIELDS)
     layout = Layout.create(800, 600, cfg.rows, cfg.cols)
-    backend = DryRunRewardBackend(recorder.dir, amount=cfg.reward_amount)
+    backend = DryRunRewardBackend(recorder.dir, pin=cfg.reward_pin)
     reporter = Reporter(
         cfg, layout, recorder=recorder, reward_backend=backend
     )
@@ -44,7 +44,7 @@ def make_reporter(tmp_path: Path, **config: object) -> Reporter:
 
 def test_reward_system_writes_csv_event_and_counters(tmp_path: Path) -> None:
     reporter = make_reporter(
-        tmp_path, reward="test", reward_amount=2, reward_magnitude=40.0
+        tmp_path, reward="test", reward_magnitude=40.0
     )
     reporter.reward_system.deliver(
         1.5, RewardDecision(reason="hit"), trial_index=3
@@ -61,12 +61,12 @@ def test_reward_system_writes_csv_event_and_counters(tmp_path: Path) -> None:
     assert rows[0]["unit"] == "pulse_ms"
     assert rows[0]["device_id"] == "test"
     assert json.loads(rows[0]["payload"]) == {
-        "amount": 2,
+        "pin": 13,
         "duration_ms": 40,
     }
-    assert rows[0]["wire"] == "R 2 40"
-    assert rows[0]["payload_schema"] == "test/v1"
-    assert rows[0]["description"] == "R 2 40"
+    assert rows[0]["wire"] == "35 6E 28 00"
+    assert rows[0]["payload_schema"] == "timed_ttl/v1"
+    assert rows[0]["description"] == "timed_ttl pin=13 duration=40ms"
     assert rows[0]["status"] == "dispatched"
     assert rows[0]["error"] == ""
     assert rows[0]["reason"] == "hit"
@@ -81,9 +81,9 @@ def test_reward_system_writes_csv_event_and_counters(tmp_path: Path) -> None:
     detail = json.loads(rewards[0]["detail"])
     assert detail["magnitude"] == 40.0
     assert detail["device_id"] == "test"
-    assert detail["wire"] == "R 2 40"
-    assert detail["payload_schema"] == "test/v1"
-    assert detail["description"] == "R 2 40"
+    assert detail["wire"] == "35 6E 28 00"
+    assert detail["payload_schema"] == "timed_ttl/v1"
+    assert detail["description"] == "timed_ttl pin=13 duration=40ms"
     assert detail["status"] == "dispatched"
     assert detail["reward_id"] == 1
 
@@ -92,14 +92,14 @@ def test_reward_system_writes_csv_event_and_counters(tmp_path: Path) -> None:
     assert reporter.reward_system.total == pytest.approx(80.0)
     # The dry-run backend also wrote the wire bytes.
     assert (recorder.dir / "reward_out.txt").read_text(encoding="utf-8").count(
-        "R 2 40"
+        "35 6E 28 00"
     ) == 2
     reporter.close()
     recorder.close()
 
 
 def test_reporter_without_recorder_still_delivers(tmp_path: Path) -> None:
-    backend = DryRunRewardBackend(tmp_path, amount=1)
+    backend = DryRunRewardBackend(tmp_path, pin=13)
     reporter = Reporter(
         WebGridConfig(reward="test"),
         Layout.create(800, 600, 4, 4),
@@ -334,8 +334,8 @@ def test_reward_config_validation() -> None:
     WebGridConfig(reward="test", reward_unit="volts").validate()
     with pytest.raises(ValueError, match="reward device"):
         WebGridConfig(reward=" ").validate()
-    with pytest.raises(ValueError, match="reward_amount"):
-        WebGridConfig(reward="test", reward_amount=999).validate()
+    with pytest.raises(ValueError, match="reward_pin"):
+        WebGridConfig(reward="test", reward_pin=159).validate()
     with pytest.raises(ValueError, match="reward_magnitude"):
         WebGridConfig(reward="test", reward_magnitude=0).validate()
     with pytest.raises(ValueError, match="reward_unit"):
@@ -374,4 +374,4 @@ def test_cli_and_form_expose_reward_options() -> None:
         "reward_magnitude",
         "reward_unit",
     } <= names
-    assert {"reward_port", "reward_baud", "reward_amount"}.isdisjoint(names)
+    assert {"reward_port", "reward_baud", "reward_pin"}.isdisjoint(names)

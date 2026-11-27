@@ -111,7 +111,7 @@ _BASE_OVERRIDES: dict[str, str] = {
     "reward_unit": "reward_unit",
     "reward_port": "reward_port",
     "reward_baud": "reward_baud",
-    "reward_amount": "reward_amount",
+    "reward_pin": "reward_pin",
     "dashboard_port": "dashboard_port",
     "dashboard_host": "dashboard_host",
     "dashboard": "dashboard",
@@ -362,11 +362,13 @@ def build_parser(
         choices=reward_units(),
         help="physical unit of --reward-magnitude (default: pulse_ms)",
     )
-    reward.add_argument("--reward-baud", type=int, help="serial baud rate (default 9600)")
     reward.add_argument(
-        "--reward-amount",
+        "--reward-baud", type=int, help="serial baud rate (default 115200)"
+    )
+    reward.add_argument(
+        "--reward-pin",
         type=int,
-        help="firmware encoding: units per pulse (default: 1)",
+        help="timed-TTL output pin (default 13)",
     )
 
     dash = parser.add_argument_group("web dashboard")

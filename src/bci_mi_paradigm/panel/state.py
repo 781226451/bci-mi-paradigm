@@ -42,7 +42,7 @@ from .schema import coerce_params, fields_by_name, form_groups, form_schema
 from .server import _make_handler, _Server
 
 # Fields the "test reward" button may override.  Port, baud rate and the
-# firmware amount belong to the connected device / device TOML.
+# timed-TTL pin belong to the connected device / device TOML.
 _REWARD_TEST_KEYS = (
     "reward",
     "reward_magnitude",
@@ -434,7 +434,8 @@ class Station:
             "ok": True,
             "backend": backend.device_id,
             "port": port,
-            "command": command.audit.description,
+            "command": command.audit.wire,
+            "description": command.audit.description,
             "magnitude": magnitude,
             "unit": backend.capabilities.unit,
             "status": status.value,
@@ -866,7 +867,7 @@ class Station:
                     config,
                     reward_port=serial["reward_port"],
                     reward_baud=serial["reward_baud"],
-                    reward_amount=serial["reward_amount"],
+                    reward_pin=serial["reward_pin"],
                 )
         sources = {
             name: SOURCE_WEBUI
@@ -877,7 +878,7 @@ class Station:
         if config.reward_device_config != self.base_config.reward_device_config:
             sources["reward_device_config"] = SOURCE_WEBUI
         if config.reward == "serial":
-            for name in ("reward_port", "reward_baud", "reward_amount"):
+            for name in ("reward_port", "reward_baud", "reward_pin"):
                 if getattr(config, name) != getattr(self.base_config, name):
                     sources[name] = SOURCE_WEBUI
         config_files = {

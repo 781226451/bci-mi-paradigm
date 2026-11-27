@@ -193,7 +193,7 @@ test.describe("control panel shell", () => {
     const dialog = page.locator(".n-dialog").filter({ hasText: "serial 设备配置" });
     await expect(dialog.getByText("串口", { exact: true })).toBeVisible();
     await expect(dialog.getByText("波特率", { exact: true })).toBeVisible();
-    await expect(dialog.getByText("每脉冲 unit 数", { exact: true })).toBeVisible();
+    await expect(dialog.getByText("定时 TTL 引脚", { exact: true })).toBeVisible();
     await dialog.getByRole("button", { name: "取消" }).click();
   });
 

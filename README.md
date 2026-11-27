@@ -365,13 +365,13 @@ uv run webgrid --reward test --reward-policy ratio --reward-ratio 3 `
 **奖励强度**：
 
 - `reward_magnitude` 是正的物理量，`reward_unit` 必须匹配所选设备的 `RewardCapabilities.unit`。
-- 范围由设备的 capabilities 决定（串口脉冲当前为 1–5000 ms）；非法值在 session 打开 backend 时报错。
-- `reward_amount` **不是**实验强度，而是串口固件编码细节（每次脉冲的 unit 数），放在设备配置里；它属于 serial backend 的 payload。
+- 范围由设备的 capabilities 决定（串口定时 TTL 当前为 1–65535 ms）；非法值在 session 打开 backend 时报错。
+- `reward_pin` 是 Arduino 的定时 TTL 输出引脚，默认 13；它属于设备配置，不是实验强度。
 
 | 交付后端 | 说明 |
 | --- | --- |
-| `serial`（默认） | 串口脉冲设备：每次奖励发一行 ASCII 指令 |
-| `test` | 不接硬件，把**将要发送的原始字节**写入会话目录的 `reward_out.txt` 并打日志 |
+| `serial`（默认） | 串口定时 TTL 设备：每次奖励发 4 字节二进制包 |
+| `test` | 不接硬件，把**将要发送的原始字节**以十六进制写入会话目录的 `reward_out.txt` 并打日志 |
 | `off` | 丢弃奖励，同时不写 `rewards.csv`（不虚报奖励） |
 
 新增设备时实现 `RewardBackend` 并注册；设备私有参数通过 `config_fields` 声明：
@@ -405,15 +405,15 @@ reward_device_config = { pellet_port = "COM5", pellet_timeout_ms = 1500 }
 
 配置里的 `reward` 改成对应 kind；transport 由 backend 自己处理，audit 由记录层保存。WebUI 会根据 `config_fields` 自动显示“设备配置…”弹窗。
 
-实验层的单位/强度也由后端生成：`/api/config` 返回每个设备的 `reward_forms`（`unit`、`magnitude.min/max/step/default`、`config_fields`）。页面选中设备后会锁定单位、按设备范围限制强度，不再使用全局 1–5000。
+实验层的单位/强度也由后端生成：`/api/config` 返回每个设备的 `reward_forms`（`unit`、`magnitude.min/max/step/default`、`config_fields`）。页面选中设备后会锁定单位、按设备范围限制强度。
 
-默认串口参数：`COM3`、9600 波特；串口打不开时**直接拒绝启动并报错**，不会静默降级为 `test`。
+默认串口参数：`COM3`、115200 波特、定时 TTL 引脚 13；串口打不开时**直接拒绝启动并报错**，不会静默降级为 `test`。
 
 串口发送是异步的：主线程只把命令放进有界队列（`queued`），专用 background writer 线程负责写串口（`dispatched`），写失败记为 `error`，队列满/关闭丢弃记为 `dropped`。session 结束时最多等待 2 秒；若 writer 仍在写，in-flight 命令记为 `error`（`backend close timeout; delivery unknown`），不会留下 pending。`RewardSystem.poll()` 在每个 trial 和会话结束时收集这些结果，写入 `reward_delivery.csv` 和 `summary.json`；`reward_count/reward_total` 统计已接受/入队的奖励，`reward_dispatched` 单独统计已下发次数。没有设备 ACK，因此 `dispatched` 只是主机侧已写出。
 
 ```powershell
 # 接到真实 Arduino
-uv run webgrid --reward serial --reward-port COM3 --reward-baud 9600 `
+uv run webgrid --reward serial --reward-port COM3 --reward-baud 115200 `
   --reward-magnitude 50 --reward-unit pulse_ms
 
 # 没有硬件时先验证协议（推荐先用这个跑一遍）
@@ -467,15 +467,15 @@ uv run webgrid `
 
 | 交付后端 | 状态行 | 设备配置 |
 | --- | --- | --- |
-| `serial` | `运行时打开 COM3 @ 9600 baud（实验结束关闭）` | 串口、波特率、每脉冲 unit 数 |
+| `serial` | `运行时打开 COM3 @ 115200 baud（实验结束关闭）` | 串口、波特率、定时 TTL 引脚 |
 | `test` | `test 模式：只写入 reward_out.txt，不使用串口` | 无 |
 | `off` | `奖励已关闭，不发送` | 无（“测试一次”也禁用） |
 
-- 选择 serial 后点“设备配置…”：字段由 backend 的 `config_fields` 生成（串口、波特率、`reward_amount`），保存后写入本次 session 的 `reward_device_config`。
-- 串口是**每个 session 独占**的：实验启动时打开，实验结束关闭；面板不保留长期连接，所以不同 session 的发送队列、报告和计数不会串。WebUI 里的端口/波特率只在当前表单中，不会写回 TOML；长期配置请编辑 `configs/reward.toml`。
+- 选择 serial 后点“设备配置…”：字段由 backend 的 `config_fields` 生成（串口、波特率、`reward_pin`），保存后写入本次 session 的 `reward_device_config`。
+- 串口是**每个 session 独占**的：实验启动时打开，实验结束关闭；面板不保留长期连接，所以不同 session 的发送队列、报告和计数不会串。WebUI 里的端口/波特率/引脚只在当前表单中，不会写回 TOML；长期配置请编辑 `configs/reward.toml`。
 - 部分 Arduino 在串口打开时会因 DTR 复位；如果奖励设备需要预热/初始化，请在硬件侧确认或在启动流程中留出稳定时间。
 - 切到 `test` / `off` 时不会打开串口，也不会校验串口字段。
-- `reward_amount`（固件 unit 数）属于设备配置，不再作为实验强度。
+- `reward_pin`（定时 TTL 输出引脚）属于设备配置，不再作为实验强度。
 
 **奖励策略与强度**（每场实验）
 
@@ -483,7 +483,7 @@ uv run webgrid `
 - 每 N 次命中（ratio）
 - 奖励强度 `reward_magnitude` 与单位 `reward_unit` 由当前设备能力决定；单位在页面上是只读的。
 
-“测试一次”不启动实验：临时打开 backend、用当前强度和设备配置发一次奖励、立即关闭，成功后显示实际指令和状态，例如 `已下发：R 1 50（serial）`；serial 的 `queued` 表示已入队、尚未写出。串口打不开会明确报错，便于排查接线。
+“测试一次”不启动实验：临时打开 backend、用当前强度和设备配置发一次奖励、立即关闭，成功后显示实际指令和状态，例如 `已下发：35 6E 32 00（serial）`；serial 的 `queued` 表示已入队、尚未写出。串口打不开会明确报错，便于排查接线。
 
 服务端接口（也可给其他程序调用）：
 
@@ -494,35 +494,53 @@ uv run webgrid `
 | POST | `/api/reward/disconnect` | 兼容旧调用：重置面板内存中的串口状态 |
 | GET | `/api/state` | 含 `reward_device`：端口/波特率、`session_owned=true`、配置错误、检测到的串口 |
 
-设备配置（`--device-config` 文件里的 `reward_device_config` inline table）是 serial 的持久化位置；旧的顶层 `reward_port` / `reward_baud` / `reward_amount` 仍然兼容，并作为 `reward_device_config` 未设置时的 fallback。串口指令模板是**内置固定**的，不提供配置项。
+设备配置（`--device-config` 文件里的 `reward_device_config` inline table）是 serial 的持久化位置；旧的顶层 `reward_port` / `reward_baud` / `reward_pin` 仍然兼容，并作为 `reward_device_config` 未设置时的 fallback。
 
 **串口协议**（内置固定，不可配置）：
 
-```
-R 1 50
+```text
+第 1 字节  0x35         命令 0x35 = timed_ttl
+第 2 字节  0x6E         引脚编码 = 97 + pin（pin 13 → 110 = 0x6E）
+第 3 字节  D0           脉冲时长低字节
+第 4 字节  D1           脉冲时长高字节（little-endian uint16，毫秒）
 ```
 
-即每次奖励发送 `R` + 固件 unit 数 + 脉冲毫秒数 + 换行；脉冲毫秒数由 `reward_magnitude`（单位 `pulse_ms`）四舍五入而来，格式写死在 [reward/sink.py](<src/bci_mi_paradigm/reward/sink.py>) 的 `WIRE_COMMAND`（需要改协议时改这一行），没有配置项。
+例如 `reward_magnitude = 50 ms`、pin 13：
+
+```text
+35 6E 32 00
+```
+
+时长由 `reward_magnitude`（单位 `pulse_ms`）四舍五入而来，范围 1–65535 ms。编码实现在 [reward/sink.py](<src/bci_mi_paradigm/reward/sink.py>) 的 `encode_timed_ttl()`。
 
 Arduino 侧最小示例：
 
 ```cpp
-void setup() { Serial.begin(9600); pinMode(REWARD_PIN, OUTPUT); }
+void setup() {
+  Serial.begin(115200);
+  pinMode(13, OUTPUT);
+}
+
 void loop() {
-  if (!Serial.available()) return;
-  String line = Serial.readStringUntil('\n');      // "R 1 50"
-  int amount = 1, ms = 50;
-  if (sscanf(line.c_str(), "R %d %d", &amount, &ms) == 2) {
-    digitalWrite(REWARD_PIN, HIGH); delay(ms); digitalWrite(REWARD_PIN, LOW);
-  }
+  if (Serial.available() < 4) return;
+  byte command = Serial.read();
+  byte pinByte = Serial.read();
+  byte lo = Serial.read();
+  byte hi = Serial.read();
+  if (command != 0x35) return;
+  int pin = pinByte - 97;
+  unsigned int ms = (unsigned int)lo | ((unsigned int)hi << 8);
+  digitalWrite(pin, HIGH);
+  delay(ms);
+  digitalWrite(pin, LOW);
 }
 ```
 
 说明：
 
-- 奖励在 trial 命中时由**发放策略**决定是否触发，再由**交付后端**编码送出；关闭奖励用 `reward_policy = "none"` 或 `reward = "off"`，不再用 `reward_amount = 0`。
+- 奖励在 trial 命中时由**发放策略**决定是否触发，再由**交付后端**编码送出；关闭奖励用 `reward_policy = "none"` 或 `reward = "off"`。
 - 串口写入在**独立线程**里完成，渲染循环不会因为 UART 阻塞而掉帧。
-- 每次奖励尝试都会写 `rewards.csv` 和 `events.csv`（事件名 `reward`），包含 `reward_id/device_id/magnitude/unit/payload/wire/description/payload_schema/status/error`；异步的 `dispatched/error/dropped` 结果写入 `reward_delivery.csv`，包含 `device_id`、`latency_ms`（入队到写完成）和写出时的 `utc`，用 `reward_id` 关联；`test` 模式还多一份 `reward_out.txt` 保存原始字节。
+- 每次奖励尝试都会写 `rewards.csv` 和 `events.csv`（事件名 `reward`），包含 `reward_id/device_id/magnitude/unit/payload/wire/description/payload_schema/status/error`；异步的 `dispatched/error/dropped` 结果写入 `reward_delivery.csv`，包含 `device_id`、`latency_ms`（入队到写完成）和写出时的 `utc`，用 `reward_id` 关联；`test` 模式还多一份 `reward_out.txt`，每行保存一帧十六进制字节。
 - 串口没有设备 ACK：`dispatched` 只表示“已写入串口”，不保证 Arduino 执行；不要把它当成“奖励已送达”。
 - 网页控制台分“奖励设备”（交付后端 + 由 `config_fields` 生成的设备配置）与“奖励策略”（策略、N、强度、单位）两组，实时面板显示**奖励请求 / 已下发 / 累计请求（带单位）/ 奖励错误 / 奖励丢弃 / 当前通道与策略**。
 - 新增发放策略只需实现 `on_trial()` 并返回 `RewardDecision`；新增交付后端只需实现 `RewardBackend` 的 `validate/encode/deliver/close` 并注册工厂。
@@ -663,8 +681,8 @@ uv run webgrid --require-clean-git
 | `--reward-magnitude` | 50 | 物理奖励强度 |
 | `--reward-unit` | `pulse_ms` | 强度单位（首期 `pulse_ms`） |
 | `--reward-port` | `COM3` | Arduino 串口 |
-| `--reward-baud` | 9600 | 串口波特率 |
-| `--reward-amount` | 1 | 固件编码：每次脉冲的 unit 数（1–255） |
+| `--reward-baud` | 115200 | 串口波特率 |
+| `--reward-pin` | 13 | 定时 TTL 输出引脚（0–158） |
 | `--debug` | 关 | 调试：DEBUG 日志、完整堆栈 |
 | `--log-file` | 空 | 额外写一份滚动日志文件（每个会话目录总会有 `session.log`） |
 | `--auto-exit` / `--no-auto-exit` | 关 | 空白结束屏 2.5 s 后是否自动关闭 |
