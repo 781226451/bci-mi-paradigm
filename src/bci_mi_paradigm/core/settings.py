@@ -94,9 +94,6 @@ DEVICE_FIELDS = frozenset(
         "lsl_state",
         "lsl_state_stream",
         "lsl_state_rate",
-        "reward_port",
-        "reward_baud",
-        "reward_pin",
         "reward_device_config",
     }
 )

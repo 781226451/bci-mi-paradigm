@@ -100,24 +100,33 @@ class Reporter:
         backend = reward_backend or build_reward_backend(
             config, recorder.dir if recorder is not None else None
         )
-        self.reward_system = RewardSystem(
-            config,
-            backend=backend,
-            journal=self._reward_record,
-            delivery_journal=self._reward_delivery,
-            on_state=self._reward_state,
-        )
-        self.monitor.update(
-            reward_mode=backend.device_id,
-            reward_policy=config.reward_policy,
-            reward_count=0,
-            reward_total=0,
-            reward_dispatched=0,
-            reward_simulated=0,
-            reward_unit=backend.capabilities.unit,
-            reward_errors=0,
-            reward_dropped=0,
-        )
+        try:
+            self.reward_system = RewardSystem(
+                config,
+                backend=backend,
+                journal=self._reward_record,
+                delivery_journal=self._reward_delivery,
+                on_state=self._reward_state,
+                validate_configured_magnitude=reward_backend is not None,
+            )
+            self.monitor.update(
+                reward_mode=backend.device_id,
+                reward_policy=config.reward_policy,
+                reward_count=0,
+                reward_total=0,
+                reward_dispatched=0,
+                reward_simulated=0,
+                reward_unit=backend.capabilities.unit,
+                reward_errors=0,
+                reward_dropped=0,
+            )
+        except BaseException:
+            if reward_backend is None:
+                try:
+                    backend.close()
+                except Exception:
+                    logger.exception("could not close reward backend after reporter setup failed")
+            raise
 
     # ------------------------------------------------------------------
     # session / block lifecycle

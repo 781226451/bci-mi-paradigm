@@ -18,9 +18,10 @@ from typing import Any
 
 from ..core.config import BaseConfig, parse_config_int
 from ..core.paradigm import Paradigm
-from ..core.settings import REWARD_MODES, REWARD_UNITS, THEMES
+from ..core.reward_config import RewardSchemas, reward_devices, reward_units
+from ..reward.sink import get_reward_catalog
+from ..core.settings import THEMES
 from ..paradigms import get_paradigm
-from ..reward.sink import reward_devices, reward_units
 
 # ----------------------------------------------------------------------
 # Framework-owned part of the parameter form
@@ -78,7 +79,7 @@ _FORM: tuple[dict[str, Any], ...] = (
     # Port, baud rate and the timed-TTL pin are protocol details of the
     # device, so they are asked for in the "设备配置…" dialog / device TOML.
     {"name": "reward", "label": "奖励设备", "type": "choice",
-     "options": list(reward_devices()) or list(REWARD_MODES), "group": "奖励设备",
+     "group": "奖励设备",
      "hint": "选择当前 session 使用的 reward backend"},
     # --- reward part 2: the schedule and magnitude -----------------------
     {"name": "reward_policy", "label": "发放策略", "type": "choice",
@@ -90,7 +91,7 @@ _FORM: tuple[dict[str, Any], ...] = (
      "max": 65535, "step": 1, "group": "奖励策略",
      "hint": "物理量；单位由奖励设备决定"},
     {"name": "reward_unit", "label": "强度单位", "type": "choice",
-     "options": list(reward_units()) or list(REWARD_UNITS), "group": "奖励策略"},
+     "group": "奖励策略"},
 )
 
 # Group order after the paradigm's own groups.
@@ -103,18 +104,20 @@ def _paradigm(paradigm: Paradigm | None = None) -> Paradigm:
     return paradigm or get_paradigm()
 
 
-def form_schema(paradigm: Paradigm | None = None) -> list[dict[str, Any]]:
+def form_schema(
+    paradigm: Paradigm | None = None, *, reward_schemas: RewardSchemas | None = None
+) -> list[dict[str, Any]]:
     """Field descriptions, in display order, with their group."""
     resolved = _paradigm(paradigm)
+    schemas = get_reward_catalog().schemas if reward_schemas is None else reward_schemas
     session = [dict(field) for field in _FORM if field["group"] == _SESSION_GROUP]
     rest = [dict(field) for field in _FORM if field["group"] != _SESSION_GROUP]
     fields = session + [dict(field) for field in resolved.form_fields] + rest
-    # The registry can grow after this module is imported (device plugins).
     for field in fields:
         if field["name"] == "reward":
-            field["options"] = list(reward_devices())
+            field["options"] = list(reward_devices(schemas))
         elif field["name"] == "reward_unit":
-            field["options"] = list(reward_units())
+            field["options"] = list(reward_units(schemas))
     return fields
 
 
@@ -124,9 +127,11 @@ def form_groups(paradigm: Paradigm | None = None) -> list[str]:
     return [_SESSION_GROUP, *resolved.form_groups, *BASE_GROUPS]
 
 
-def fields_by_name(paradigm: Paradigm | None = None) -> dict[str, dict[str, Any]]:
+def fields_by_name(
+    paradigm: Paradigm | None = None, *, reward_schemas: RewardSchemas | None = None
+) -> dict[str, dict[str, Any]]:
     """Form entries keyed by config field name."""
-    return {field["name"]: field for field in form_schema(paradigm)}
+    return {field["name"]: field for field in form_schema(paradigm, reward_schemas=reward_schemas)}
 
 
 def coerce_params(
@@ -135,10 +140,12 @@ def coerce_params(
     paradigm: Paradigm | None = None,
     *,
     validate: bool = True,
+    reward_schemas: RewardSchemas | None = None,
 ) -> BaseConfig:
     """Layer form values over ``base``, validating unless more fields must be merged."""
     resolved = _paradigm(paradigm)
-    fields = fields_by_name(resolved)
+    schemas = get_reward_catalog().schemas if reward_schemas is None else reward_schemas
+    fields = fields_by_name(resolved, reward_schemas=schemas)
     unknown = sorted(set(payload) - set(fields))
     if unknown:
         raise ValueError(f"未知参数: {', '.join(unknown)}")
@@ -171,5 +178,5 @@ def coerce_params(
             raise ValueError(f"{field['label']}: {exc}") from exc
     config = type(base)(**{**base.to_dict(), **values})
     if validate:
-        config.validate()
+        config.validate(reward_schemas=schemas)
     return config

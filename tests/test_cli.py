@@ -159,13 +159,15 @@ def test_theme_can_be_selected_from_cli_and_config(tmp_path: Path) -> None:
 
 
 def test_saved_device_file_is_accepted_by_cli(tmp_path: Path) -> None:
-    config = WebGridConfig(joystick_port="COM4", reward_port="COM9", rows=8)
+    config = WebGridConfig(
+        joystick_port="COM4", reward_device_config={"serial": {"reward_port": "COM9"}}, rows=8
+    )
     path = config.save_toml(tmp_path / "device.toml", role="device")
     resolved = load_config_resolved(
         build_parser().parse_args(["--device-config", str(path)])
     )
     assert resolved.config.joystick_port == "COM4"
-    assert resolved.config.reward_port == "COM9"
+    assert resolved.config.reward_device_config["serial"]["reward_port"] == "COM9"
     assert resolved.config.rows == 12
     assert resolved.sources["joystick_port"] == "device"
 
@@ -248,7 +250,9 @@ def test_device_config_layers_device_settings_only(tmp_path: Path) -> None:
         encoding="utf-8",
     )
     reward = tmp_path / "reward.toml"
-    reward.write_text("reward_port = 'COM3'\n", encoding="utf-8")
+    reward.write_text(
+        'reward_device_config = { serial = { reward_port = "COM3" } }\n', encoding="utf-8"
+    )
     parser = build_parser()
     resolved = load_config_resolved(
         parser.parse_args(
@@ -267,7 +271,7 @@ def test_device_config_layers_device_settings_only(tmp_path: Path) -> None:
     assert resolved.config.rows == 8
     assert resolved.config.joystick_port == "COM7"
     assert resolved.config.joystick_baud == 9600
-    assert resolved.config.reward_port == "COM3"
+    assert resolved.config.reward_device_config["serial"]["reward_port"] == "COM3"
     assert resolved.sources["rows"] == "config"
     assert resolved.sources["joystick_port"] == "device"
     assert resolved.sources["reward_port"] == "device"
@@ -275,6 +279,7 @@ def test_device_config_layers_device_settings_only(tmp_path: Path) -> None:
     # A CLI override no longer claims the file it came from.
     assert resolved.config_files == {
         "joystick_port": str(velocity),
+        "reward_device_config": str(reward),
         "reward_port": str(reward),
     }
 

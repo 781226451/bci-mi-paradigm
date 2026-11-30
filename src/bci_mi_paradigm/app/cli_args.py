@@ -34,7 +34,15 @@ from ..paradigms import (
     get_paradigm,
     paradigm_names,
 )
-from ..reward.sink import resolve_reward_config, reward_devices, reward_units
+from ..core.reward_config import (
+    SERIAL_CONFIG_FIELDS,
+    resolve_reward_config,
+    reward_device_configs,
+    reward_devices,
+    reward_units,
+)
+
+from ..reward.sink import RewardCatalog, get_reward_catalog
 
 DESCRIPTION = """\
 BCI MI: a PsychoPy framework for BCI experimental paradigms.
@@ -104,9 +112,6 @@ _BASE_OVERRIDES: dict[str, str] = {
     "reward_ratio": "reward_ratio",
     "reward_magnitude": "reward_magnitude",
     "reward_unit": "reward_unit",
-    "reward_port": "reward_port",
-    "reward_baud": "reward_baud",
-    "reward_pin": "reward_pin",
     "dashboard_port": "dashboard_port",
     "dashboard_host": "dashboard_host",
     "dashboard": "dashboard",
@@ -114,15 +119,18 @@ _BASE_OVERRIDES: dict[str, str] = {
 
 
 def build_parser(
-    paradigm: Paradigm | None = None, *, prog: str = "bcimi"
+    paradigm: Paradigm | None = None, *, prog: str = "bcimi",
+    reward_catalog: RewardCatalog | None = None,
 ) -> argparse.ArgumentParser:
     resolved = paradigm or get_paradigm()
+    catalog = reward_catalog or get_reward_catalog()
     parser = argparse.ArgumentParser(
         prog=prog,
         description=f"{DESCRIPTION}\n{resolved.title}: {resolved.description}",
         epilog=_epilog(prog),
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
+    parser.set_defaults(_reward_catalog=catalog)
     parser.add_argument(
         "--version", action="version", version=f"%(prog)s {__version__}"
     )
@@ -333,7 +341,7 @@ def build_parser(
     reward = parser.add_argument_group("reward")
     reward.add_argument(
         "--reward",
-        choices=reward_devices(),
+        choices=reward_devices(catalog.schemas),
         help="reward device (default: serial); 'test' logs simulated rewards",
     )
     reward.add_argument("--reward-port", help="serial port (default: COM3)")
@@ -349,12 +357,12 @@ def build_parser(
     reward.add_argument(
         "--reward-magnitude",
         type=float,
-        help="physical reward magnitude per payout (default: 50)",
+        help="physical reward magnitude per payout (default depends on device)",
     )
     reward.add_argument(
         "--reward-unit",
-        choices=reward_units(),
-        help="physical unit of --reward-magnitude (default: pulse_ms)",
+        choices=reward_units(catalog.schemas),
+        help="physical unit of --reward-magnitude (default depends on device)",
     )
     reward.add_argument(
         "--reward-baud", type=int, help="serial baud rate (default 115200)"
@@ -431,6 +439,7 @@ class ResolvedConfig:
 
     config: BaseConfig
     paradigm: Paradigm
+    reward_catalog: RewardCatalog
     sources: dict[str, str]
     config_files: dict[str, str] = dataclasses.field(default_factory=dict)
 
@@ -462,6 +471,7 @@ def load_config_resolved(
 ) -> ResolvedConfig:
     """Load all configuration layers and retain the source of each field."""
     resolved = paradigm or get_paradigm(getattr(args, "paradigm", None))
+    catalog = getattr(args, "_reward_catalog", None) or get_reward_catalog()
     sources = {name: DEFAULT_SOURCE for name in resolved.field_scopes}
     config_files: dict[str, str] = {}
     config: BaseConfig = resolved.config_class()
@@ -517,29 +527,35 @@ def load_config_resolved(
         sources[field_name] = SOURCE_CLI
         config_files.pop(field_name, None)
     config = dataclasses.replace(config, **overrides)
-    if not isinstance(config.reward_device_config, Mapping):
-        raise ValueError("reward_device_config must be a table")
-    serial_fields = ("reward_port", "reward_baud", "reward_pin")
-    if config.reward in ("serial", "test", "off") and config.reward_device_config:
-        # Preserve the serial settings for a later device change in the panel.
-        device_config = dict(config.reward_device_config)
-        for name in serial_fields:
-            if name in device_config and name in overrides:
-                device_config[name] = overrides[name]
-        config = dataclasses.replace(config, reward_device_config=device_config)
+    serial_overrides = {
+        name: getattr(args, name)
+        for name in SERIAL_CONFIG_FIELDS
+        if getattr(args, name) is not None
+    }
+    sections = reward_device_configs(config, catalog.schemas)
+    serial_settings = sections.get("serial", {})
+    for name in serial_settings:
+        sources[name] = sources["reward_device_config"]
+        if "reward_device_config" in config_files:
+            config_files[name] = config_files["reward_device_config"]
+    if serial_overrides:
+        sections["serial"] = {**serial_settings, **serial_overrides}
+        config = dataclasses.replace(config, reward_device_config=sections)
+        for name in serial_overrides:
+            sources[name] = SOURCE_CLI
+            config_files.pop(name, None)
+        if sources["reward_device_config"] == DEFAULT_SOURCE:
+            sources["reward_device_config"] = SOURCE_CLI
 
-    config, _ = resolve_reward_config(config)
-    if config.reward == "serial":
-        for name in serial_fields:
-            if name in config.reward_device_config and name not in overrides:
-                sources[name] = sources["reward_device_config"]
-                config_files.pop(name, None)
-                if "reward_device_config" in config_files:
-                    config_files[name] = config_files["reward_device_config"]
-
+    config, _ = resolve_reward_config(
+        config,
+        explicit_fields={name for name, source in sources.items() if source != DEFAULT_SOURCE},
+        schemas=catalog.schemas,
+    )
     return ResolvedConfig(
         config=config,
         paradigm=resolved,
+        reward_catalog=catalog,
         sources=sources,
         config_files=config_files,
     )

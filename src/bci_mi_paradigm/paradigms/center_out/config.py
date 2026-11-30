@@ -41,8 +41,8 @@ class CenterOutConfig(BaseConfig):
     config_fields = CONFIG_FILE_FIELDS
     device_fields = DEVICE_FIELDS
 
-    def validate(self) -> None:
-        super().validate()
+    def validate_experiment(self) -> None:
+        super().validate_experiment()
         if not 2 <= self.target_count <= 16:
             raise ValueError("target_count must be between 2 and 16")
         if self.trials < 1:

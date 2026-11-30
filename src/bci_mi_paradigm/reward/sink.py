@@ -19,23 +19,39 @@ import struct
 import threading
 import time
 from collections import deque
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from enum import Enum
 from pathlib import Path
 from queue import Empty, Queue
-from typing import Any, Protocol, TypeAlias, TypeVar
+from types import MappingProxyType
+from typing import Any, Protocol, TypeAlias
 
 from loguru import logger
 
+from ..core import reward_config
 from ..core.config import (
     BaseConfig,
     normalize_config_text,
     parse_config_int,
     validate_finite_number,
-    validate_reward_magnitude_range,
-    validate_reward_ratio,
+)
+from ..core.reward_config import (
+    DEFAULT_BAUD,
+    DEFAULT_PIN,
+    DRY_RUN_CAPABILITIES,
+    OFF_CAPABILITIES,
+    SERIAL_CAPABILITIES,
+    UNIT as UNIT,
+    DeviceConfigField as DeviceConfigField,
+    RewardCapabilities,
+    RewardSchemas,
+    device_config_defaults as device_config_defaults,
+    validate_reward_capabilities,
+    validate_reward_config,
 )
 from ..core.settings import (
     MAX_REWARD_MAGNITUDE,
@@ -49,9 +65,6 @@ from ..core.settings import (
 # uint16 duration in milliseconds.
 COMMAND_TIMED_TTL = 0x35
 PIN_CHAR_BASE = 97
-DEFAULT_BAUD = 115200
-DEFAULT_PIN = 13
-UNIT = "pulse_ms"
 MIN_MAGNITUDE = MIN_REWARD_MAGNITUDE
 MAX_MAGNITUDE = MAX_REWARD_MAGNITUDE
 MIN_PIN = MIN_REWARD_PIN
@@ -67,62 +80,6 @@ JsonValue: TypeAlias = (
     | list["JsonValue"]
     | dict[str, "JsonValue"]
 )
-
-
-@dataclass(frozen=True, slots=True)
-class DeviceConfigField:
-    """One device-owned setting rendered by the panel's device dialog."""
-
-    name: str
-    label: str
-    type: str = "text"  # text | int | float | bool | choice | serial_port
-    default: object = ""
-    min: float | None = None
-    max: float | None = None
-    step: float | None = None
-    options: tuple[str, ...] = ()
-    hint: str = ""
-
-    def to_dict(self) -> dict[str, Any]:
-        return {
-            "name": self.name,
-            "label": self.label,
-            "type": self.type,
-            "default": self.default,
-            "min": self.min,
-            "max": self.max,
-            "step": self.step,
-            "options": list(self.options),
-            "hint": self.hint,
-        }
-
-
-@dataclass(frozen=True, slots=True)
-class RewardCapabilities:
-    """Semantics shared by every device of one kind."""
-
-    kind: str
-    unit: str
-    min_magnitude: float
-    max_magnitude: float
-    supports_ack: bool = False
-    async_delivery: bool = False
-    config_fields: tuple[DeviceConfigField, ...] = ()
-    magnitude_step: float = 1.0
-    default_magnitude: float | None = None
-
-    def to_dict(self) -> dict[str, Any]:
-        return {
-            "kind": self.kind,
-            "unit": self.unit,
-            "min_magnitude": self.min_magnitude,
-            "max_magnitude": self.max_magnitude,
-            "supports_ack": self.supports_ack,
-            "async_delivery": self.async_delivery,
-            "config_fields": [field.to_dict() for field in self.config_fields],
-            "magnitude_step": self.magnitude_step,
-            "default_magnitude": self.default_magnitude,
-        }
 
 
 @dataclass(frozen=True, slots=True)
@@ -267,9 +224,7 @@ class OffRewardBackend:
     """Rewards disabled: nothing is sent and nothing is recorded."""
 
     device_id = "off"
-    capabilities = RewardCapabilities(
-        "off", UNIT, 0.0, 0.0, default_magnitude=0.0
-    )
+    capabilities = OFF_CAPABILITIES
     active = False
 
     def validate(self, magnitude: float) -> None:
@@ -295,13 +250,7 @@ class DryRunRewardBackend:
     """Simulate reward delivery for the session journal."""
 
     device_id = "test"
-    capabilities = RewardCapabilities(
-        "test",
-        UNIT,
-        MIN_MAGNITUDE,
-        MAX_MAGNITUDE,
-        default_magnitude=50.0,
-    )
+    capabilities = DRY_RUN_CAPABILITIES
     active = True
 
     def validate(self, magnitude: float) -> None:
@@ -339,40 +288,7 @@ class SerialRewardBackend:
     """
 
     device_id = "serial"
-    capabilities = RewardCapabilities(
-        "serial",
-        UNIT,
-        MIN_MAGNITUDE,
-        MAX_MAGNITUDE,
-        async_delivery=True,
-        default_magnitude=50.0,
-        config_fields=(
-            DeviceConfigField(
-                "reward_port",
-                "串口",
-                "serial_port",
-                "COM3",
-                hint="运行时打开，实验结束关闭",
-            ),
-            DeviceConfigField(
-                "reward_baud",
-                "波特率",
-                "int",
-                DEFAULT_BAUD,
-                min=300,
-                max=2_000_000,
-            ),
-            DeviceConfigField(
-                "reward_pin",
-                "定时 TTL 引脚",
-                "int",
-                DEFAULT_PIN,
-                min=MIN_PIN,
-                max=MAX_PIN,
-                hint="Arduino 数字引脚；默认 13",
-            ),
-        ),
-    )
+    capabilities = SERIAL_CAPABILITIES
     active = True
     _ports_lock = threading.Lock()
     _ports_in_use: set[str] = set()
@@ -625,8 +541,81 @@ class SerialRewardBackend:
         self._shutdown(drain=False)
 
 
-BackendFactory = Callable[[Any, dict[str, Any], Path | None], RewardBackend]
-_REGISTRY: dict[str, tuple[RewardCapabilities, BackendFactory]] = {}
+BackendFactory = Callable[[BaseConfig, dict[str, Any], Path | None], RewardBackend]
+
+
+@dataclass(frozen=True, slots=True)
+class _BackendRegistration:
+    capabilities: RewardCapabilities
+    factory: BackendFactory
+
+
+@dataclass(frozen=True, slots=True)
+class RewardCatalog:
+    """An immutable runtime snapshot exposing capabilities of complete entries."""
+
+    _registrations: Mapping[str, _BackendRegistration]
+    _schemas: RewardSchemas = field(init=False)
+
+    def __post_init__(self) -> None:
+        registrations = MappingProxyType(dict(self._registrations))
+        object.__setattr__(self, "_registrations", registrations)
+        object.__setattr__(self, "_schemas", MappingProxyType({
+            kind: entry.capabilities for kind, entry in registrations.items()
+        }))
+
+    @property
+    def schemas(self) -> RewardSchemas:
+        return self._schemas
+
+    def create(self, config: BaseConfig, directory: Path | None = None) -> RewardBackend:
+        """Validate configuration, create a backend, and transfer its ownership."""
+        kind = config.reward
+        _, device_config = validate_reward_config(config, self.schemas)
+        registration = self._registrations[kind]
+        try:
+            backend = registration.factory(config, device_config, directory)
+        except Exception as exc:
+            raise RuntimeError(f"reward device {kind!r} could not be created: {exc}") from exc
+        try:
+            _check_backend(backend, registration.capabilities, config.reward_magnitude)
+        except BaseException as exc:
+            try:
+                close = getattr(backend, "close", None)
+                if callable(close):
+                    close()
+            except Exception:
+                logger.exception("could not close invalid reward backend {}", kind)
+            if isinstance(exc, Exception):
+                raise RuntimeError(f"reward device {kind!r} returned an invalid backend: {exc}") from exc
+            raise
+        return backend
+
+
+def _check_backend(
+    backend: RewardBackend, expected: RewardCapabilities, magnitude: float
+) -> None:
+    for name in ("validate", "encode", "deliver", "poll", "close"):
+        if not callable(getattr(backend, name, None)):
+            raise TypeError(f"backend must implement {name}()")
+    normalize_config_text(getattr(backend, "device_id", None), "backend device_id")
+    actual = getattr(backend, "capabilities", None)
+    if not isinstance(actual, RewardCapabilities):
+        raise TypeError("backend capabilities must be RewardCapabilities")
+    for name in ("kind", "unit", "async_delivery", "supports_ack", "active"):
+        actual_value = getattr(actual, name)
+        expected_value = getattr(expected, name)
+        if type(actual_value) is not type(expected_value) or actual_value != expected_value:
+            raise ValueError(f"backend {name} {actual_value!r} does not match {expected_value!r}")
+    if getattr(backend, "active", None) is not expected.active:
+        raise ValueError(f"backend active does not match {expected.active!r}")
+    if expected.active:
+        backend.validate(float(magnitude))
+
+
+_registrations_lock = threading.Lock()
+_REGISTRATIONS: dict[str, _BackendRegistration] = {}
+_current_catalog: ContextVar[RewardCatalog | None] = ContextVar("reward_catalog", default=None)
 
 
 def register_backend(
@@ -634,202 +623,32 @@ def register_backend(
     capabilities: RewardCapabilities,
     factory: BackendFactory,
 ) -> None:
+    """Register capabilities and their factory together before starting the application."""
+    if not callable(factory):
+        raise TypeError(f"reward device {kind!r} factory must be callable")
+    validated = validate_reward_capabilities(kind, capabilities)
+    with _registrations_lock:
+        if kind in _REGISTRATIONS:
+            raise ValueError(f"reward device {kind!r} is already registered")
+        _REGISTRATIONS[kind] = _BackendRegistration(validated, factory)
+
+
+def get_reward_catalog() -> RewardCatalog:
+    current = _current_catalog.get()
+    if current is not None:
+        return current
+    with _registrations_lock:
+        return RewardCatalog(_REGISTRATIONS)
+
+
+@contextmanager
+def use_reward_catalog(catalog: RewardCatalog) -> Iterator[None]:
+    """Use the application's catalog throughout a paradigm's session callback."""
+    token = _current_catalog.set(catalog)
     try:
-        if normalize_config_text(kind, "kind") != kind or kind != capabilities.kind:
-            raise ValueError("kind must match the registered device name")
-        if normalize_config_text(capabilities.unit, "unit") != capabilities.unit:
-            raise ValueError("unit must be a nonempty string without surrounding whitespace")
-        minimum = validate_finite_number(capabilities.min_magnitude, "min_magnitude")
-        maximum = validate_finite_number(capabilities.max_magnitude, "max_magnitude")
-        if minimum > maximum:
-            raise ValueError("min_magnitude must not exceed max_magnitude")
-        if validate_finite_number(capabilities.magnitude_step, "magnitude_step") <= 0:
-            raise ValueError("magnitude_step must be positive")
-        if capabilities.default_magnitude is not None:
-            default = validate_finite_number(capabilities.default_magnitude, "default_magnitude")
-            if not minimum <= default <= maximum:
-                raise ValueError("default_magnitude must be within the magnitude range")
-
-        fields = _validate_config_fields(capabilities.config_fields)
-        validated = replace(capabilities, config_fields=fields)
-        json.dumps(validated.to_dict(), allow_nan=False)
-    except (TypeError, ValueError) as exc:
-        raise ValueError(f"invalid reward device {kind!r}: {exc}") from exc
-    _REGISTRY[kind] = (validated, factory)
-
-
-def reward_devices() -> tuple[str, ...]:
-    return tuple(_REGISTRY)
-
-
-def reward_units() -> tuple[str, ...]:
-    seen: list[str] = []
-    for capabilities, _factory in _REGISTRY.values():
-        if capabilities.unit not in seen:
-            seen.append(capabilities.unit)
-    return tuple(seen)
-
-
-def reward_capabilities(kind: str) -> RewardCapabilities:
-    try:
-        return _REGISTRY[kind][0]
-    except KeyError:
-        raise ValueError(f"unknown reward device: {kind!r}") from None
-
-
-def reward_config_fields(kind: str) -> tuple[DeviceConfigField, ...]:
-    return reward_capabilities(kind).config_fields
-
-
-def reward_device_schemas() -> dict[str, dict[str, Any]]:
-    """Capabilities and device-config form fields for the web panel."""
-    return {
-        kind: capabilities.to_dict()
-        for kind, (capabilities, _factory) in _REGISTRY.items()
-    }
-
-
-def reward_form_schemas() -> dict[str, dict[str, Any]]:
-    """Resolved experiment-form schema for every registered reward device.
-
-    The web panel renders these fields directly; it does not hard-code a
-    device's unit or magnitude range.
-    """
-    forms: dict[str, dict[str, Any]] = {}
-    for kind, (capabilities, _factory) in _REGISTRY.items():
-        default = capabilities.default_magnitude
-        if default is None:
-            default = capabilities.min_magnitude
-        forms[kind] = {
-            "kind": kind,
-            "unit": capabilities.unit,
-            "magnitude": {
-                "label": "奖励强度",
-                "type": "float",
-                "min": capabilities.min_magnitude,
-                "max": capabilities.max_magnitude,
-                "step": capabilities.magnitude_step,
-                "default": default,
-            },
-            "config_fields": [
-                field.to_dict() for field in capabilities.config_fields
-            ],
-        }
-    return forms
-
-
-def validate_reward_selection(kind: str, unit: str, magnitude: float) -> None:
-    """Validate the experiment-level unit/magnitude against the chosen device."""
-    capabilities = reward_capabilities(kind)
-    if kind == "off":
-        validate_finite_number(magnitude, "reward_magnitude")
-        return
-    if str(unit) != capabilities.unit:
-        raise ValueError(
-            f"reward_unit {unit!r} is not supported by device {kind!r} "
-            f"(unit {capabilities.unit!r})"
-        )
-    validate_reward_magnitude_range(
-        magnitude, capabilities.min_magnitude, capabilities.max_magnitude, kind
-    )
-
-
-def _coerce_field(field: DeviceConfigField, value: object) -> object:
-    if field.type == "int":
-        result: object = parse_config_int(value, field.name)
-    elif field.type == "float":
-        if isinstance(value, bool):
-            raise ValueError(f"{field.name} must be a number")
-        try:
-            number = float(value)
-        except (TypeError, ValueError) as exc:
-            raise ValueError(f"{field.name} must be a number") from exc
-        except OverflowError as exc:
-            raise ValueError(f"{field.name} must be finite") from exc
-        result = validate_finite_number(number, field.name)
-    elif field.type == "serial_port":
-        result = normalize_config_text(value, field.name)
-    elif field.type == "bool":
-        if isinstance(value, bool):
-            result = value
-        elif isinstance(value, int) and value in (0, 1):
-            result = bool(value)
-        elif isinstance(value, str):
-            text = value.strip().lower()
-            if text in ("1", "true", "yes", "on"):
-                result = True
-            elif text in ("0", "false", "no", "off"):
-                result = False
-            else:
-                raise ValueError(f"{field.name} must be a boolean")
-        else:
-            raise ValueError(f"{field.name} must be a boolean")
-    else:
-        if not isinstance(value, str):
-            raise ValueError(f"{field.name} must be a string")
-        result = value
-        if field.type == "choice" and field.options and result not in field.options:
-            raise ValueError(
-                f"{field.name} must be one of {field.options}; got {result!r}"
-            )
-    if isinstance(result, (int, float)) and not isinstance(result, bool):
-        if field.min is not None and result < field.min:
-            raise ValueError(f"{field.name} must be >= {field.min:g}")
-        if field.max is not None and result > field.max:
-            raise ValueError(f"{field.name} must be <= {field.max:g}")
-    return result
-
-
-def _validate_config_fields(
-    fields: tuple[DeviceConfigField, ...],
-) -> tuple[DeviceConfigField, ...]:
-    names: set[str] = set()
-    validated = []
-    for field in fields:
-        normalize_config_text(field.name, "field name")
-        if field.name in names:
-            raise ValueError(f"duplicate device config field {field.name!r}")
-        names.add(field.name)
-        if field.type not in ("text", "int", "float", "bool", "choice", "serial_port"):
-            raise ValueError(f"{field.name} has an unknown field type: {field.type!r}")
-        if not isinstance(field.options, (tuple, list)) or any(
-            not isinstance(option, str) for option in field.options
-        ):
-            raise ValueError(f"{field.name} options must be strings")
-        for bound in ("min", "max", "step"):
-            value = getattr(field, bound)
-            if value is not None:
-                validate_finite_number(value, f"{field.name}.{bound}")
-        if field.min is not None and field.max is not None and field.min > field.max:
-            raise ValueError(f"{field.name}.min must not exceed its max")
-        if field.step is not None and field.step <= 0:
-            raise ValueError(f"{field.name}.step must be positive")
-        default = None if field.default is None else _coerce_field(field, field.default)
-        validated.append(replace(field, default=default, options=tuple(field.options)))
-    return tuple(validated)
-
-
-def validate_device_config(kind: str, values: Mapping[str, Any] | None) -> dict[str, Any]:
-    """Validate and fill defaults for one selected device's private settings."""
-    fields = reward_config_fields(kind)
-    supplied = dict(values or {})
-    known = {field.name for field in fields}
-    unknown = sorted(set(supplied) - known)
-    if unknown:
-        raise ValueError(
-            f"reward device {kind!r} does not accept configuration key(s): "
-            f"{', '.join(unknown)}"
-        )
-    result: dict[str, Any] = {}
-    for field in fields:
-        if field.name in supplied:
-            value = supplied[field.name]
-        elif field.default is not None:
-            value = field.default
-        else:
-            raise ValueError(f"reward device {kind!r} requires {field.name!r}")
-        result[field.name] = _coerce_field(field, value)
-    return result
+        yield
+    finally:
+        _current_catalog.reset(token)
 
 
 def _build_serial(config: Any, device_config: dict[str, Any], directory: Path | None) -> RewardBackend:
@@ -851,75 +670,44 @@ def _build_off(config: Any, device_config: dict[str, Any], directory: Path | Non
     return OffRewardBackend()
 
 
-register_backend("serial", SerialRewardBackend.capabilities, _build_serial)
-register_backend("test", DryRunRewardBackend.capabilities, _build_test)
-register_backend("off", OffRewardBackend.capabilities, _build_off)
-
-
-def device_config_defaults(config: Any, *, kind: str | None = None) -> dict[str, Any]:
-    """Get the active device settings or the startup settings for serial."""
-    configured_kind = getattr(config, "reward", None)
-    kind = configured_kind if kind is None else kind
-    if kind == "off":
-        return {}
-    raw = dict(getattr(config, "reward_device_config", None) or {})
-    if kind == "serial":
-        legacy = {
-            "reward_port": getattr(config, "reward_port", "COM3"),
-            "reward_baud": getattr(config, "reward_baud", DEFAULT_BAUD),
-            "reward_pin": getattr(config, "reward_pin", DEFAULT_PIN),
-        }
-        if configured_kind != kind:
-            raw = (
-                {name: raw[name] for name in legacy if name in raw}
-                if configured_kind in ("test", "off")
-                else {}
-            )
-        return {**legacy, **raw}
-    elif kind == "test":
-        raw.pop("reward_port", None)
-        raw.pop("reward_baud", None)
-        raw.pop("reward_pin", None)
-    return raw
-
-
-_ConfigT = TypeVar("_ConfigT", bound=BaseConfig)
-
-
-def resolve_reward_config(config: _ConfigT) -> tuple[_ConfigT, dict[str, Any]]:
-    """Validate the selected device and return its settings with the normalized config."""
-    normalize_config_text(config.reward, "reward device")
-    if not isinstance(config.reward_device_config, Mapping):
-        raise ValueError("reward_device_config must be a table")
-
-    if config.reward == "serial":
-        config = config.resolve_serial_settings()
-    device = validate_device_config(config.reward, device_config_defaults(config))
-    config = replace(
-        config,
-        reward_ratio=validate_reward_ratio(config.reward_ratio),
-        reward_device_config={
-            name: device.get(name, value)
-            for name, value in config.reward_device_config.items()
-        },
-    )
-    config.validate()
-    validate_reward_selection(config.reward, config.reward_unit, config.reward_magnitude)
-    return config, device
+for _capabilities, _factory in (
+    (SERIAL_CAPABILITIES, _build_serial),
+    (DRY_RUN_CAPABILITIES, _build_test),
+    (OFF_CAPABILITIES, _build_off),
+):
+    register_backend(_capabilities.kind, _capabilities, _factory)
 
 
 def build_reward_backend(
-    config: Any,
+    config: BaseConfig,
     directory: Path | None = None,
 ) -> RewardBackend:
     """Build the one session-owned backend selected by the configuration."""
-    kind = getattr(config, "reward", "off")
-    entry = _REGISTRY.get(kind)
-    if entry is None:
-        raise ValueError(f"unknown reward device: {kind!r}")
-    _, factory = entry
-    device_config = validate_device_config(kind, device_config_defaults(config))
-    return factory(config, device_config, directory)
+    return get_reward_catalog().create(config, directory)
+
+
+def reward_capabilities(kind: str) -> RewardCapabilities:
+    return reward_config.reward_capabilities(kind, get_reward_catalog().schemas)
+
+
+def reward_devices() -> tuple[str, ...]:
+    return reward_config.reward_devices(get_reward_catalog().schemas)
+
+
+def reward_device_schemas() -> dict[str, dict[str, Any]]:
+    return reward_config.reward_device_schemas(get_reward_catalog().schemas)
+
+
+def reward_form_schemas() -> dict[str, dict[str, Any]]:
+    return reward_config.reward_form_schemas(get_reward_catalog().schemas)
+
+
+def validate_device_config(kind: str, values: Mapping[str, Any] | None) -> dict[str, Any]:
+    return reward_config.validate_device_config(kind, values, get_reward_catalog().schemas)
+
+
+def validate_reward_selection(kind: str, unit: str, magnitude: float) -> None:
+    reward_config.validate_reward_selection(kind, unit, magnitude, get_reward_catalog().schemas)
 
 
 def _open_serial(port: str, baud: int, write_timeout: float) -> Any:

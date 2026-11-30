@@ -135,6 +135,7 @@ class RewardSystem:
         journal: RewardJournal | None = None,
         delivery_journal: DeliveryJournal | None = None,
         on_state: StateCallback | None = None,
+        validate_configured_magnitude: bool = True,
     ) -> None:
         self.config = config
         self.backend = backend
@@ -161,8 +162,8 @@ class RewardSystem:
                     f"reward_unit {config.reward_unit!r} is not supported by "
                     f"device {backend.device_id!r} (unit {self.unit!r})"
                 )
-            # Fail before the session starts if the configured default is invalid.
-            backend.validate(float(config.reward_magnitude))
+            if validate_configured_magnitude:
+                backend.validate(float(config.reward_magnitude))
 
     # ------------------------------------------------------------------
     def state(self) -> RewardState:

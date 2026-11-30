@@ -20,32 +20,32 @@ from typing import Any
 
 from loguru import logger
 
-from ..core.config import BaseConfig
+from ..core.config import BaseConfig, parse_config_int
 from ..core.paradigm import Paradigm
+from ..core.reward_config import (
+    SERIAL_CONFIG_FIELDS,
+    device_config_defaults,
+    resolve_reward_config,
+    reward_device_configs,
+    reward_device_schemas,
+    reward_form_schemas,
+    reward_selection_defaults,
+    validate_device_config,
+)
 from ..core.settings import (
     DEFAULT_SOURCE,
     SCOPE_BOOTSTRAP,
     SOURCE_WEBUI,
 )
 from ..paradigms import get_paradigm
-from ..reward.sink import (
-    DeliveryStatus,
-    build_reward_backend,
-    device_config_defaults,
-    resolve_reward_config,
-    reward_device_schemas,
-    reward_form_schemas,
-    serial_ports,
-    validate_device_config,
-)
+from ..reward.sink import DeliveryStatus, RewardCatalog, get_reward_catalog, serial_ports, use_reward_catalog
 from ..reward.system import log_simulated_reward
 from .lsl_state import LslStatePublisher
 from .schema import coerce_params, fields_by_name, form_groups, form_schema
 from .server import _make_handler, _Server
 
-# Fields the "test reward" button may override.  Port, baud rate and the
-# timed-TTL pin belong to the connected device / device TOML.
-_REWARD_TEST_KEYS = (
+# Experiment fields shared by the device dialog and the reward self-test.
+_REWARD_CONFIG_KEYS = (
     "reward",
     "reward_magnitude",
     "reward_unit",
@@ -108,11 +108,13 @@ class Station:
         base_sources: Mapping[str, str] | None = None,
         base_config_files: Mapping[str, str] | None = None,
         paradigm: Paradigm | None = None,
+        reward_catalog: RewardCatalog | None = None,
         control: bool = True,
         open_browser: bool = False,
     ) -> None:
         self.paradigm = paradigm or get_paradigm()
-        self._fields = fields_by_name(self.paradigm)
+        self.reward_catalog = reward_catalog or get_reward_catalog()
+        self._fields = fields_by_name(self.paradigm, reward_schemas=self.reward_catalog.schemas)
         self._groups = form_groups(self.paradigm)
         self.base_config = base_config or self.paradigm.config_class()
         if not isinstance(self.base_config, self.paradigm.config_class):
@@ -121,14 +123,15 @@ class Station:
                 f"paradigm {self.paradigm.name!r} "
                 f"({self.paradigm.config_class.__name__})"
             )
+        source_fields = (*self.paradigm.field_scopes, *SERIAL_CONFIG_FIELDS)
         self.base_sources = {
             name: (base_sources or {}).get(name, DEFAULT_SOURCE)
-            for name in self.paradigm.field_scopes
+            for name in source_fields
         }
         self.base_config_files = {
             name: str(path)
             for name, path in (base_config_files or {}).items()
-            if name in self.paradigm.field_scopes
+            if name in source_fields
         }
         self.control = control
         self._cond = threading.Condition()
@@ -159,13 +162,12 @@ class Station:
         self._lsl_sent = 0
         self._lsl_error: str | None = None
         self._lsl_counts = {"hits": 0, "timeouts": 0, "misclicks": 0}
+        configured_devices = {"serial": {}, self.base_config.reward: {}}
+        configured_devices.update(reward_device_configs(self.base_config, self.reward_catalog.schemas))
         self._base_reward_device_configs = {
-            self.base_config.reward: device_config_defaults(self.base_config),
+            kind: {**device_config_defaults(kind, self.reward_catalog.schemas), **values}
+            for kind, values in configured_devices.items()
         }
-        if self.base_config.reward != "serial":
-            self._base_reward_device_configs["serial"] = device_config_defaults(
-                self.base_config, kind="serial"
-            )
         self._reward_port, self._reward_baud = self._startup_reward_serial()
         self._reward_error: str | None = None
 
@@ -275,7 +277,7 @@ class Station:
                 reward_device_config = base_reward_device_config
         visible = tuple(self._fields)
         return {
-            "schema": form_schema(self.paradigm),
+            "schema": form_schema(self.paradigm, reward_schemas=self.reward_catalog.schemas),
             "groups": list(self._groups),
             "paradigm": {
                 "name": self.paradigm.name,
@@ -308,8 +310,8 @@ class Station:
             "reward_device_config": reward_device_config,
             "base_reward_device_config": base_reward_device_config,
             "base_reward_device_configs": self._base_reward_device_configs,
-            "reward_devices": reward_device_schemas(),
-            "reward_forms": reward_form_schemas(),
+            "reward_devices": reward_device_schemas(self.reward_catalog.schemas),
+            "reward_forms": reward_form_schemas(self.reward_catalog.schemas),
             "options": {"reward_port": serial_ports()},
         }
 
@@ -323,14 +325,15 @@ class Station:
             raise RuntimeError("此页面为只读监控")
 
     # --- reward hardware --------------------------------------------------
-    # The panel stores only the serial configuration.  Every session opens and
-    # closes its own backend, so queues, reports and counters cannot leak into
-    # the next session.
+    # Each session opens and closes its own backend.
     def _startup_reward_serial(self) -> tuple[str, int]:
-        if self.base_config.reward == "serial":
-            device = self._base_reward_device_configs["serial"]
-            return str(device["reward_port"]), int(device["reward_baud"])
-        return self.base_config.reward_port, self.base_config.reward_baud
+        device = self._base_reward_device_configs["serial"]
+        port = device["reward_port"]
+        try:
+            baud = parse_config_int(device["reward_baud"], "reward_baud")
+        except ValueError:
+            baud = 0  # An invalid standby value must not prevent dry-run startup.
+        return port.strip() if isinstance(port, str) else "", baud
 
     def reward_status(self) -> dict[str, Any]:
         with self._cond:
@@ -338,7 +341,10 @@ class Station:
             if self._current is not None:
                 config = self._current["config"]
                 if config.reward == "serial":
-                    device = device_config_defaults(config)
+                    device = {
+                        **device_config_defaults("serial", self.reward_catalog.schemas),
+                        **config.reward_device_config.get("serial", {}),
+                    }
                     port, baud = str(device["reward_port"]), int(device["reward_baud"])
             return {
                 "session_owned": True,
@@ -365,6 +371,7 @@ class Station:
                         "reward_port": self._reward_port if port is None else port,
                         "reward_baud": self._reward_baud if baud is None else baud,
                     },
+                    self.reward_catalog.schemas,
                 )
             except ValueError as exc:
                 raise ValueError(f"串口或波特率无效: {exc}") from exc
@@ -385,16 +392,48 @@ class Station:
             self._bump()
         return self.reward_status()
 
+    def _reward_mode_defaults(self, payload: Mapping[str, Any]) -> dict[str, Any]:
+        kind = payload.get("reward")
+        base_kind = self.base_config.reward
+        if (
+            not isinstance(kind, str)
+            or kind == base_kind
+            or kind not in self.reward_catalog.schemas
+            or {kind, base_kind} == {"serial", "test"}
+        ):
+            return {}
+        defaults = reward_selection_defaults(kind, self.reward_catalog.schemas)
+        return {name: value for name, value in defaults.items() if name not in payload}
+
+    def _reward_device_inputs(self, kind: str, overrides: Any) -> dict[str, Any]:
+        if overrides is not None and not isinstance(overrides, dict):
+            raise ValueError("reward_device_config must be an object")
+        return {**self._base_reward_device_configs.get(kind, {}), **(overrides or {})}
+
+    def validate_reward_device_settings(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Validate a device dialog without opening hardware or changing the session."""
+        self._require_control()
+        if not isinstance(payload.get("reward"), str):
+            raise ValueError("reward must be a string")
+        config = self._resolve_reward_payload(payload)
+        return config.reward_device_config.get(config.reward, {})
+
     def _resolve_reward_device(self, config: BaseConfig, overrides: Any) -> BaseConfig:
-        if config.reward == "off":
-            supplied = {}
-        else:
-            if overrides is not None and not isinstance(overrides, dict):
-                raise ValueError("reward_device_config must be an object")
-            base = self._base_reward_device_configs.get(config.reward, {})
-            supplied = {**base, **(overrides or {})}
-        config, device = resolve_reward_config(replace(config, reward_device_config=supplied))
-        return replace(config, reward_device_config=device)
+        supplied = self._reward_device_inputs(config.reward, overrides)
+        config, device = resolve_reward_config(
+            replace(config, reward_device_config={config.reward: supplied}),
+            schemas=self.reward_catalog.schemas,
+        )
+        return replace(config, reward_device_config={config.reward: device} if device else {})
+
+    def _resolve_reward_payload(self, payload: Mapping[str, Any]) -> BaseConfig:
+        values = {name: payload[name] for name in _REWARD_CONFIG_KEYS if name in payload}
+        values.update(self._reward_mode_defaults(values))
+        config = coerce_params(
+            values, self.base_config, self.paradigm, validate=False,
+            reward_schemas=self.reward_catalog.schemas,
+        )
+        return self._resolve_reward_device(config, payload.get("reward_device_config"))
 
     def reward_self_test(self, payload: dict[str, Any]) -> dict[str, Any]:
         """Open a temporary backend, send one pulse, then close it.
@@ -403,23 +442,19 @@ class Station:
         lifecycle is used by real runs.
         """
         self._require_control()
-        keys = {k: v for k, v in payload.items() if k in _REWARD_TEST_KEYS}
-        config = coerce_params(keys, self.base_config, self.paradigm, validate=False)
-        config = self._resolve_reward_device(
-            config, payload.get("reward_device_config")
-        )
-        if config.reward == "off":
+        config = self._resolve_reward_payload(payload)
+        if not self.reward_catalog.schemas[config.reward].active:
             return {
                 "ok": True,
-                "backend": "off",
+                "backend": config.reward,
                 "detail": "奖励已关闭，未发送",
             }
         if config.reward == "serial":
-            port = str(config.reward_device_config.get("reward_port", ""))
+            port = str(config.reward_device_config["serial"]["reward_port"])
         else:
             port = ""
         try:
-            backend = build_reward_backend(config)
+            backend = self.reward_catalog.create(config)
         except Exception as exc:
             with self._cond:
                 self._reward_error = str(exc)
@@ -430,7 +465,6 @@ class Station:
         latency_ms: float | None = None
         utc = ""
         try:
-            backend.validate(magnitude)
             command = backend.encode(magnitude)
             status = backend.deliver(command.transport)
             if backend.capabilities.async_delivery:
@@ -674,7 +708,8 @@ class Station:
             run_id = self._begin_run(config, source, sources, config_files)
             view = SessionView(self, run_id)
             try:
-                result = run(config, view)
+                with use_reward_catalog(self.reward_catalog):
+                    result = run(config, view)
             except KeyboardInterrupt:
                 self._end_run(run_id, "stopped")
                 raise
@@ -739,7 +774,10 @@ class Station:
                 name: getattr(config, name) for name in self._fields
             }
             self._last_params["output_dir"] = str(config.output_dir)
-            self._last_reward_device_config = device_config_defaults(config)
+            self._last_reward_device_config = {
+                **device_config_defaults(config.reward, self.reward_catalog.schemas),
+                **config.reward_device_config.get(config.reward, {}),
+            }
             self._last_sources = {
                 name: sources.get(name, DEFAULT_SOURCE) for name in self._fields
             }
@@ -875,8 +913,13 @@ class Station:
             for key, value in payload.items()
             if key != "reward_device_config"
         }
+        reward_defaults = self._reward_mode_defaults(form_payload)
         config = coerce_params(
-            form_payload, self.base_config, self.paradigm, validate=False
+            {**form_payload, **reward_defaults},
+            self.base_config,
+            self.paradigm,
+            validate=False,
+            reward_schemas=self.reward_catalog.schemas,
         )
         config = self._resolve_reward_device(
             config, payload.get("reward_device_config")
@@ -887,13 +930,14 @@ class Station:
             if name in self._fields
             and getattr(config, name) != getattr(self.base_config, name)
         }
+        sources.update(dict.fromkeys(reward_defaults, DEFAULT_SOURCE))
         base_device = self._base_reward_device_configs.get(config.reward, {})
-        if config.reward_device_config != base_device:
+        device = config.reward_device_config.get(config.reward, {})
+        if device != base_device:
             sources["reward_device_config"] = SOURCE_WEBUI
         if config.reward == "serial":
-            for name in ("reward_port", "reward_baud", "reward_pin"):
-                base_value = base_device[name]
-                if getattr(config, name) != base_value:
+            for name in SERIAL_CONFIG_FIELDS:
+                if device[name] != base_device[name]:
                     sources[name] = SOURCE_WEBUI
         config_files = {
             name: path

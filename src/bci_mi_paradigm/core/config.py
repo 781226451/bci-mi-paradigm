@@ -22,18 +22,17 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import Any, ClassVar, Self
+from typing import TYPE_CHECKING, Any, ClassVar, Self
 
 from .settings import (
     CONFIG_FILE_FIELDS,
     DEVICE_FIELDS,
     EXPERIMENT_FIELDS,
-    MAX_REWARD_MAGNITUDE,
-    MAX_REWARD_PIN,
-    MIN_REWARD_MAGNITUDE,
-    MIN_REWARD_PIN,
     THEMES,
 )
+
+if TYPE_CHECKING:
+    from .reward_config import RewardSchemas
 
 _SAFE_LABEL = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 _INPUT_MODES = ("mouse", "demo", "joystick", "lsl")
@@ -148,16 +147,12 @@ class BaseConfig:
     # --- reward -----------------------------------------------------------
     # reward selects the device backend (registry in reward/sink.py);
     # reward_policy decides *when*, magnitude/unit describe *how much*.
-    # reward_pin is the timed-TTL output pin of the serial pump.
     reward: str = "serial"  # selected reward-device kind
     reward_policy: str = "per_hit"  # per_hit | ratio | none
     reward_ratio: int = 2  # used by the "ratio" policy (FR-n)
     reward_magnitude: float = 50.0  # physical quantity requested per payout
     reward_unit: str = "pulse_ms"  # physical unit of reward_magnitude
-    reward_port: str = "COM3"
-    reward_baud: int = 115200
-    reward_pin: int = 13  # timed-TTL output pin
-    reward_device_config: dict[str, Any] = field(default_factory=dict)
+    reward_device_config: dict[str, dict[str, Any]] = field(default_factory=dict)
 
     # --- live web dashboard -----------------------------------------------
     dashboard: bool = True
@@ -177,61 +172,40 @@ class BaseConfig:
 
     # ------------------------------------------------------------------
     @classmethod
-    def from_toml(cls, path: str | Path) -> BaseConfig:
+    def from_toml(cls, path: str | Path, *, reward_schemas: RewardSchemas | None = None) -> Self:
         """Load a configuration from a flat TOML file.
 
         Only top-level ``key = value`` pairs are accepted; sections are
         rejected so every file has exactly one shape.  Unknown keys are
         rejected so typos cannot silently change a session.
         """
-        return cls.from_dict(read_config_table(path, cls))
+        return cls.from_dict(read_config_table(path, cls), reward_schemas=reward_schemas)
 
     @classmethod
-    def from_dict(cls, data: Mapping[str, Any]) -> BaseConfig:
+    def from_dict(cls, data: Mapping[str, Any], *, reward_schemas: RewardSchemas | None = None) -> Self:
         """Build and validate a configuration from a flat key/value mapping."""
-        config = cls(**dict(data))
-        if config.reward == "serial":
-            config = config.resolve_serial_settings()
-        config = dataclasses.replace(
-            config, reward_ratio=validate_reward_ratio(config.reward_ratio)
+        # The reward registry itself imports the base config and its validators.
+        from .reward_config import BUILTIN_REWARD_SCHEMAS, resolve_reward_config
+
+        config, _ = resolve_reward_config(
+            cls(**dict(data)),
+            explicit_fields=data.keys(),
+            schemas=BUILTIN_REWARD_SCHEMAS if reward_schemas is None else reward_schemas,
         )
-        config.validate()
-        if config.reward in ("serial", "test"):
-            validate_reward_magnitude_range(
-                config.reward_magnitude,
-                MIN_REWARD_MAGNITUDE,
-                MAX_REWARD_MAGNITUDE,
-                config.reward,
-            )
         return config
 
-    def resolve_serial_settings(self) -> Self:
-        """Apply present inline serial settings over the legacy fields."""
-        supplied = self.reward_device_config
-        if not isinstance(supplied, Mapping):
-            raise ValueError("reward_device_config must be a table")
-        settings = {
-            "reward_port": normalize_config_text(
-                supplied.get("reward_port", self.reward_port), "reward_port"
-            ),
-            "reward_baud": parse_config_int(
-                supplied.get("reward_baud", self.reward_baud), "reward_baud"
-            ),
-            "reward_pin": parse_config_int(
-                supplied.get("reward_pin", self.reward_pin), "reward_pin"
-            ),
-        }
-        return dataclasses.replace(
-            self,
-            reward_device_config={
-                name: settings.get(name, value) for name, value in supplied.items()
-            },
-            **settings,
+    # ------------------------------------------------------------------
+    def validate(self, *, reward_schemas: RewardSchemas | None = None) -> None:
+        """Raise ``ValueError`` when a setting cannot produce a valid run."""
+        from .reward_config import BUILTIN_REWARD_SCHEMAS, validate_reward_config
+
+        self.validate_experiment()
+        validate_reward_config(
+            self, BUILTIN_REWARD_SCHEMAS if reward_schemas is None else reward_schemas
         )
 
-    # ------------------------------------------------------------------
-    def validate(self) -> None:
-        """Raise ``ValueError`` when a setting cannot produce a valid run."""
+    def validate_experiment(self) -> None:
+        """Validate the shared and paradigm-specific experiment settings."""
         if not _SAFE_LABEL.match(self.subject):
             raise ValueError("subject must match [A-Za-z0-9][A-Za-z0-9._-]*")
         if self.session and not _SAFE_LABEL.match(self.session):
@@ -291,36 +265,6 @@ class BaseConfig:
             raise ValueError("dashboard_port must be between 0 and 65535")
         if not self.dashboard_host.strip():
             raise ValueError("dashboard_host must not be empty")
-        normalize_config_text(self.reward, "reward device")
-        if self.reward_policy not in ("per_hit", "ratio", "none"):
-            raise ValueError("reward_policy must be one of ('per_hit', 'ratio', 'none')")
-        validate_reward_ratio(self.reward_ratio)
-        validate_finite_number(self.reward_magnitude, "reward_magnitude")
-        normalize_config_text(self.reward_unit, "reward_unit")
-        if self.reward == "serial":
-            normalize_config_text(self.reward_port, "reward_port")
-            baud = parse_config_int(self.reward_baud, "reward_baud")
-            if not 300 <= baud <= 2_000_000:
-                raise ValueError("reward_baud must be between 300 and 2000000")
-            pin = parse_config_int(self.reward_pin, "reward_pin")
-            if not MIN_REWARD_PIN <= pin <= MAX_REWARD_PIN:
-                raise ValueError(
-                    f"reward_pin must be between {MIN_REWARD_PIN} and {MAX_REWARD_PIN}"
-                )
-        elif any(
-            isinstance(value, float) and not math.isfinite(value)
-            for value in (self.reward_port, self.reward_baud, self.reward_pin)
-        ):
-            raise ValueError("standby serial settings must contain only finite numbers")
-        if not isinstance(self.reward_device_config, Mapping):
-            raise ValueError("reward_device_config must be a table")
-        for name, value in self.reward_device_config.items():
-            try:
-                json.dumps(value, allow_nan=False, default=str)
-            except (TypeError, ValueError) as exc:
-                raise ValueError(
-                    f"reward_device_config.{name} must be JSON-compatible and finite"
-                ) from exc
 
     # ------------------------------------------------------------------
     @property
@@ -409,9 +353,12 @@ def _toml_value(value: Any) -> str:
     if isinstance(value, float):
         return repr(value)
     if isinstance(value, Mapping):
-        items = ", ".join(
-            f"{key} = {_toml_value(item)}" for key, item in value.items()
-        )
-        return "{ " + items + " }"
+        items = []
+        for key, item in value.items():
+            name = str(key)
+            if not re.fullmatch(r"[A-Za-z0-9_-]+", name):
+                name = json.dumps(name, ensure_ascii=False)
+            items.append(f"{name} = {_toml_value(item)}")
+        return "{ " + ", ".join(items) + " }"
     text = str(value).replace("\\", "\\\\").replace('"', '\\"')
     return f'"{text}"'

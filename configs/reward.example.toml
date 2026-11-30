@@ -2,7 +2,7 @@
 #
 # Copy to configs/reward.toml (gitignored) and edit per machine.
 # Top-level keys are WebGridConfig fields; reward_device_config is an inline
-# table for the selected backend's private settings.
+# table with private settings grouped by backend.
 #
 #   uv run webgrid --config configs/default.toml \
 #       --device-config configs/reward.toml
@@ -14,4 +14,4 @@
 # Edit the port, baud rate and timed-TTL output pin in this table.
 # Find the Arduino port in Windows Device Manager or the web panel.
 # Pin 13 encodes as byte 0x6E.
-reward_device_config = { reward_port = "COM3", reward_baud = 115200, reward_pin = 13 }
+reward_device_config = { serial = { reward_port = "COM3", reward_baud = 115200, reward_pin = 13 } }

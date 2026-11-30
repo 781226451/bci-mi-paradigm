@@ -100,7 +100,8 @@ def test_policy_config_validation_and_cli() -> None:
         WebGridConfig(reward_policy="magic").validate()
     with pytest.raises(ValueError, match="reward_ratio"):
         WebGridConfig(reward_ratio=0).validate()
-    WebGridConfig(reward_magnitude=0).validate()
+    with pytest.raises(ValueError, match="reward_magnitude"):
+        WebGridConfig(reward_magnitude=0).validate()
     with pytest.raises(ValueError, match="reward_magnitude"):
         load_config(build_parser().parse_args(["--reward", "serial", "--reward-magnitude", "0"]))
     with pytest.raises(ValueError, match="reward_unit"):

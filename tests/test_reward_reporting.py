@@ -359,22 +359,27 @@ def test_reward_system_rejects_a_unit_the_backend_does_not_support() -> None:
 # ---------------------------------------------------------------- wiring
 def test_reward_config_validation() -> None:
     WebGridConfig(reward="test").validate()
-    # Device kind/unit/range are validated by the selected backend capabilities.
-    WebGridConfig(reward="magic").validate()
+    with pytest.raises(ValueError, match="unknown reward device"):
+        WebGridConfig(reward="magic").validate()
     WebGridConfig(reward="test", reward_magnitude=5001).validate()
-    WebGridConfig(reward="test", reward_unit="volts").validate()
+    with pytest.raises(ValueError, match="reward_unit"):
+        WebGridConfig(reward="test", reward_unit="volts").validate()
     with pytest.raises(ValueError, match="reward device"):
         WebGridConfig(reward=" ").validate()
     with pytest.raises(ValueError, match="reward_pin"):
-        WebGridConfig(reward="serial", reward_pin=159).validate()
-    WebGridConfig(reward="test", reward_port="", reward_baud=0, reward_pin=159).validate()
-    WebGridConfig(reward="test", reward_magnitude=0).validate()
+        WebGridConfig.from_dict({"reward_device_config": {"serial": {"reward_pin": 159}}})
+    WebGridConfig.from_dict({
+        "reward": "test",
+        "reward_device_config": {"serial": {"reward_port": "", "reward_baud": 0, "reward_pin": 159}},
+    })
+    with pytest.raises(ValueError, match="reward_magnitude"):
+        WebGridConfig(reward="test", reward_magnitude=0).validate()
     with pytest.raises(ValueError, match="reward_magnitude"):
         load_config(build_parser().parse_args(["--reward", "test", "--reward-magnitude", "0"]))
     with pytest.raises(ValueError, match="reward_unit"):
         WebGridConfig(reward="test", reward_unit="").validate()
     with pytest.raises(ValueError, match="reward_port"):
-        WebGridConfig(reward="serial", reward_port="  ").validate()
+        WebGridConfig.from_dict({"reward_device_config": {"serial": {"reward_port": "  "}}})
 
 
 def test_cli_and_form_expose_reward_options() -> None:

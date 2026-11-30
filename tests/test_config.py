@@ -8,6 +8,7 @@ import pytest
 
 from bci_mi_paradigm.core.config import read_config_table
 from bci_mi_paradigm.paradigms.web_grid.config import WebGridConfig
+from bci_mi_paradigm.reward import sink as reward_sink
 from bci_mi_paradigm.paradigms.web_grid.settings import (
     BOOTSTRAP_FIELDS,
     CONFIG_FILE_FIELDS,
@@ -76,10 +77,10 @@ def test_device_example_modules_partition_device_fields() -> None:
         data = tomllib.loads((configs / name).read_text(encoding="utf-8"))
         assert not (set(data) & seen), f"{name} overlaps another module"
         seen |= set(data)
-    legacy_serial_fields = {"reward_port", "reward_baud", "reward_pin"}
-    assert seen == set(DEVICE_FIELDS) - legacy_serial_fields
+    serial_fields = {"reward_port", "reward_baud", "reward_pin"}
+    assert seen == set(DEVICE_FIELDS)
     reward = tomllib.loads((configs / "reward.example.toml").read_text(encoding="utf-8"))
-    assert set(reward["reward_device_config"]) == legacy_serial_fields
+    assert set(reward["reward_device_config"]["serial"]) == serial_fields
 
 
 @pytest.mark.parametrize("mode", ["serial", "test"])
@@ -95,22 +96,41 @@ def test_direct_toml_load_rejects_out_of_range_builtin_strength(
         WebGridConfig.from_toml(path)
 
 
-def test_reward_device_config_inline_table_round_trip(tmp_path: Path) -> None:
+def test_reward_device_config_inline_table_round_trip(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(reward_sink, "_REGISTRATIONS", reward_sink._REGISTRATIONS.copy())
+    reward_sink.register_backend(
+        "pellet",
+        reward_sink.RewardCapabilities(
+            "pellet", "pellet", 1, 10,
+            config_fields=(
+                reward_sink.DeviceConfigField("pellet_port", "Port", "serial_port", "COM3"),
+                reward_sink.DeviceConfigField("pellet_baud", "Baud", "int", 115200),
+                reward_sink.DeviceConfigField("pellet_timeout_ms", "Timeout", "int", 1000),
+            ),
+        ),
+        lambda *_: reward_sink.OffRewardBackend(),
+    )
     path = tmp_path / "device.toml"
     config = WebGridConfig(
         reward="pellet",
         reward_unit="pellet",
         reward_magnitude=2,
         reward_device_config={
-            "pellet_port": "COM5",
-            "pellet_baud": 115200,
-            "pellet_timeout_ms": 1500,
+            "pellet": {
+                "pellet_port": "COM5",
+                "pellet_baud": 115200,
+                "pellet_timeout_ms": 1500,
+            },
         },
     )
     config.save_toml(path, role="device")
     table = read_config_table(path, WebGridConfig)
     assert table["reward_device_config"] == config.reward_device_config
-    loaded = WebGridConfig.from_dict({**WebGridConfig().to_dict(), **table})
+    loaded = WebGridConfig.from_dict(
+        {**config.to_dict(), **table}, reward_schemas=reward_sink.get_reward_catalog().schemas
+    )
     assert loaded.reward_device_config == config.reward_device_config
 
 

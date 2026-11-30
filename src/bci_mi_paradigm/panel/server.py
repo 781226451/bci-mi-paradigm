@@ -16,8 +16,10 @@ from loguru import logger
 
 from ..core.config import BaseConfig
 from ..core.paradigm import Paradigm
+from ..core.reward_config import DeviceConfigError
 
 if TYPE_CHECKING:
+    from ..reward.sink import RewardCatalog
     from .state import Station
 
 class _Server(ThreadingHTTPServer):
@@ -134,6 +136,9 @@ def _make_handler(station: Station) -> type[BaseHTTPRequestHandler]:
                     else:
                         status = station.stop_lsl_state()
                     self._json(HTTPStatus.OK, status)
+                elif path == "/api/reward/config/validate":
+                    settings = station.validate_reward_device_settings(self._read_json())
+                    self._json(HTTPStatus.OK, {"reward_device_config": settings})
                 elif path == "/api/reward/test":
                     self._json(HTTPStatus.OK, station.reward_self_test(self._read_json()))
                 elif path == "/api/reward/connect":
@@ -148,6 +153,8 @@ def _make_handler(station: Station) -> type[BaseHTTPRequestHandler]:
                     self._json(HTTPStatus.OK, station.disconnect_reward())
                 else:
                     self._json(HTTPStatus.NOT_FOUND, {"error": "not found"})
+            except DeviceConfigError as exc:
+                self._json(HTTPStatus.BAD_REQUEST, {"error": str(exc), "field": exc.field})
             except (TypeError, ValueError) as exc:
                 self._json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
             except RuntimeError as exc:
@@ -212,6 +219,7 @@ def start_station(
     base_sources: Mapping[str, str] | None = None,
     base_config_files: Mapping[str, str] | None = None,
     paradigm: Paradigm | None = None,
+    reward_catalog: RewardCatalog | None = None,
     control: bool = True,
     open_browser: bool = False,
 ) -> Station | None:
@@ -226,6 +234,7 @@ def start_station(
             base_sources=base_sources,
             base_config_files=base_config_files,
             paradigm=paradigm,
+            reward_catalog=reward_catalog,
             control=control,
             open_browser=open_browser,
         )

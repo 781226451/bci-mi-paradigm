@@ -377,9 +377,11 @@ uv run webgrid --reward test --reward-policy ratio --reward-ratio 3 `
 新增设备时实现 `RewardBackend` 并注册；设备私有参数通过 `config_fields` 声明：
 
 ```python
+from bci_mi_paradigm.app.cli import main
 from bci_mi_paradigm.reward.sink import (
-    DeviceConfigField, RewardBackend, RewardCapabilities, register_backend,
+    DeviceConfigField, RewardCapabilities, register_backend,
 )
+from my_pellet_driver import build_pellet_backend
 
 register_backend(
     "pellet",
@@ -392,18 +394,47 @@ register_backend(
     ),
     build_pellet_backend,
 )
+
+if __name__ == "__main__":
+    raise SystemExit(main(paradigm="web_grid"))
 ```
 
-`--device-config` 里用 inline table 保存这些私有参数：
+将上述代码保存为 `pellet_launcher.py`，并在 `my_pellet_driver.py` 中实现工厂。启动器在同一进程内先注册扩展，再组装 CLI 和面板使用的设备目录。Python 直接读取扩展配置时，将 `get_reward_catalog().schemas` 传给 `from_toml(..., reward_schemas=...)`。
+
+实验参数放在 `experiment.toml`，传给 `--config`。
 
 ```toml
 reward = "pellet"
 reward_unit = "pellet"
 reward_magnitude = 2
-reward_device_config = { pellet_port = "COM5", pellet_timeout_ms = 1500 }
+```
+
+设备参数放在 `pellet_device.toml`，传给 `--device-config`。
+
+```toml
+reward_device_config = { pellet = { pellet_port = "COM5", pellet_timeout_ms = 1500 } }
+```
+
+```powershell
+uv run python pellet_launcher.py --config experiment.toml --device-config pellet_device.toml
 ```
 
 配置里的 `reward` 改成对应 kind；transport 由 backend 自己处理，audit 由记录层保存。WebUI 会根据 `config_fields` 自动显示“设备配置…”弹窗。
+
+设备可以在 `RewardCapabilities(..., validate_config=validate_pellet_config)` 中提供同步校验回调。共享校验器会先合并参数、补齐默认值、转换类型，并检查单字段和奖励强度。回调随后接收只读的 `ResolvedRewardConfig`，包括 `kind`、`unit`、`magnitude` 和 `device_settings`。通过时返回 `None`，拒绝时抛出 `DeviceConfigError` 并可指定出错字段。回调只检查数据，应保持无副作用，因为面板保存、CLI 加载、自检、会话启动和创建后端都可能调用它。
+
+例如，一个声明了 `mode` 和 `baud` 的扩展可使用以下组合规则。
+
+```python
+from bci_mi_paradigm.core.reward_config import DeviceConfigError, ResolvedRewardConfig
+
+
+def validate_pellet_config(config: ResolvedRewardConfig) -> None:
+    mode = config.device_settings["mode"]
+    required_baud = {"legacy": 9600, "fast": 115200}[mode]
+    if config.device_settings["baud"] != required_baud:
+        raise DeviceConfigError(f"{mode} 模式要求波特率为 {required_baud}", field="baud")
+```
 
 实验层的单位/强度也由后端生成：`/api/config` 返回每个设备的 `reward_forms`（`unit`、`magnitude.min/max/step/default`、`config_fields`）。页面选中设备后会锁定单位、按设备范围限制强度。
 
@@ -490,12 +521,13 @@ uv run webgrid `
 
 | 方法 | 路径 | 作用 |
 | --- | --- | --- |
+| POST | `/api/reward/config/validate` | 校验并返回所选后端的有效设备参数，供设备弹窗保存时使用 |
 | POST | `/api/reward/test` | `{reward, reward_magnitude, reward_unit, reward_device_config}` 临时打开、发一次、关闭 |
 | POST | `/api/reward/connect` | 兼容旧调用：更新面板内存中的串口状态；新的 session 请用 `reward_device_config` |
 | POST | `/api/reward/disconnect` | 兼容旧调用：重置面板内存中的串口状态 |
 | GET | `/api/state` | 含 `reward_device`：端口/波特率、`session_owned=true`、配置错误、检测到的串口 |
 
-设备配置（`--device-config` 文件里的 `reward_device_config` inline table）是 serial 的持久化位置；旧的顶层 `reward_port` / `reward_baud` / `reward_pin` 仍然兼容，并作为 `reward_device_config` 未设置时的 fallback。
+在 `--device-config` 文件的 `reward_device_config` 内联表中按后端名填写设置。例如 `reward_device_config = { serial = { reward_port = "COM7" }, pellet = { pellet_port = "COM9" } }`。显式串口 CLI 参数覆盖 `serial` 表中的对应字段。启动时检查后端名和字段名，选择后端时再校验该后端的字段值。
 
 **串口协议**（内置固定，不可配置）：
 
@@ -678,8 +710,8 @@ uv run webgrid --require-clean-git
 | `--reward` | `serial` | 奖励设备：内置 `serial` / `test` / `off`，可注册新设备 |
 | `--reward-policy` | `per_hit` | 发放策略：`per_hit` / `ratio` / `none` |
 | `--reward-ratio` | 2 | `ratio` 策略的 N（每 N 次命中给一次） |
-| `--reward-magnitude` | 50 | 物理奖励强度 |
-| `--reward-unit` | `pulse_ms` | 强度单位（首期 `pulse_ms`） |
+| `--reward-magnitude` | 由奖励后端决定（串口为 50） | 物理奖励强度 |
+| `--reward-unit` | 由奖励后端决定（串口为 `pulse_ms`） | 强度单位 |
 | `--reward-port` | `COM3` | Arduino 串口 |
 | `--reward-baud` | 115200 | 串口波特率 |
 | `--reward-pin` | 13 | 定时 TTL 输出引脚（0–158） |
