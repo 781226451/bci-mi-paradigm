@@ -37,6 +37,7 @@ export interface RewardDeviceSchema {
   max_magnitude: number;
   supports_ack: boolean;
   async_delivery: boolean;
+  active: boolean;
   config_fields: DeviceConfigField[];
 }
 
@@ -80,6 +81,26 @@ interface ConfigStore {
 }
 
 const rewardDeviceConfigs = new Map<string, Record<string, unknown>>();
+const rewardMagnitudes = new Map<
+  string,
+  { value: number; source?: string; sourceFile?: string | null }
+>();
+
+function rewardMagnitudeKey(kind: string): string {
+  // The dry run simulates a serial reward at the same pulse duration.
+  return kind === "test" ? "serial" : kind;
+}
+
+function rememberRewardMagnitude(
+  kind: string,
+  value: string | number | boolean,
+  source?: string,
+  sourceFile?: string | null,
+): void {
+  if (typeof value === "number" && Number.isFinite(value)) {
+    rewardMagnitudes.set(rewardMagnitudeKey(kind), { value, source, sourceFile });
+  }
+}
 
 export const form = reactive<ConfigStore>({
   loaded: false,
@@ -181,10 +202,27 @@ export function setValue(name: string, value: string | number | boolean): void {
     const kind = String(value);
     rewardDeviceConfigs.set(previousReward, form.rewardDeviceConfig);
     form.rewardDeviceConfig = rewardDeviceConfigs.get(kind) ?? defaultDeviceConfig(kind);
-    const betweenTtlModes =
-      (previousReward === "serial" && kind === "test") ||
-      (previousReward === "test" && kind === "serial");
-    applyRewardForm(kind, { resetMagnitude: !betweenTtlModes });
+    rememberRewardMagnitude(
+      previousReward,
+      form.values.reward_magnitude,
+      form.sources.reward_magnitude,
+      form.sourceFiles.reward_magnitude,
+    );
+    const magnitude = rewardMagnitudes.get(rewardMagnitudeKey(kind));
+    if (magnitude) {
+      form.values.reward_magnitude = magnitude.value;
+      if (magnitude.source !== undefined) {
+        form.sources.reward_magnitude = magnitude.source;
+      } else {
+        delete form.sources.reward_magnitude;
+      }
+      if (magnitude.sourceFile !== undefined) {
+        form.sourceFiles.reward_magnitude = magnitude.sourceFile;
+      } else {
+        delete form.sourceFiles.reward_magnitude;
+      }
+    }
+    applyRewardForm(kind, { resetMagnitude: !magnitude });
   }
 }
 
@@ -194,6 +232,7 @@ export function resetConfig(): void {
   form.sourceFiles = { ...form.baseSourceFiles };
   form.rewardDeviceConfig = defaultDeviceConfig(String(form.values.reward ?? ""));
   rewardDeviceConfigs.clear();
+  rewardMagnitudes.clear();
   applyRewardForm(String(form.values.reward ?? ""));
   form.error = "";
   form.message = "";
@@ -251,6 +290,13 @@ export async function loadConfig(): Promise<void> {
       ...data.reward_device_config,
     };
     rewardDeviceConfigs.clear();
+    rewardMagnitudes.clear();
+    rememberRewardMagnitude(
+      baseKind,
+      form.baseValues.reward_magnitude,
+      form.baseSources.reward_magnitude,
+      form.baseSourceFiles.reward_magnitude,
+    );
     applyRewardForm(String(form.values.reward ?? ""));
     form.control = data.control;
     form.loaded = true;

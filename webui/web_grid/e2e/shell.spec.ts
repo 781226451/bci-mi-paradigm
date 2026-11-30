@@ -1,8 +1,110 @@
 import { expect, test } from "@playwright/test";
 
-import { choose } from "./helpers";
+import { choose, numberInput } from "./helpers";
 
 test.describe("control panel shell", () => {
+  test("restores reward magnitudes and accepts the device's fractional step", async ({ page }) => {
+    await page.route("**/api/config", async (route) => {
+      const response = await route.fetch();
+      const config = await response.json();
+      config.values = { ...config.values, reward: "off", reward_magnitude: 0 };
+      config.base_values = { ...config.base_values, reward: "serial", reward_magnitude: 180 };
+      config.base_sources.reward_magnitude = "config";
+      config.base_source_files.reward_magnitude = "experiment.toml";
+      const field = (config.schema as { name: string; options?: string[] }[]).find(
+        (item) => item.name === "reward",
+      );
+      if (field) field.options = [...(field.options ?? []), "micro"];
+      config.reward_forms.micro = {
+        kind: "micro",
+        unit: "uL",
+        magnitude: {
+          label: "奖励强度",
+          type: "float",
+          min: 0.001,
+          max: 1,
+          step: 0.001,
+          default: 0.002,
+        },
+        config_fields: [],
+      };
+      await route.fulfill({ response, json: config });
+    });
+    await page.route("**/api/start", (route) => route.fulfill({ json: {} }));
+    await page.goto("/");
+
+    const field = page.locator("[data-field=reward_magnitude]");
+    const magnitude = field.locator("input");
+    await choose(page, "reward", "serial");
+    await expect(magnitude).toHaveValue("180");
+    await choose(page, "reward", "test");
+    await expect(magnitude).toHaveValue("180");
+    await choose(page, "reward", "off");
+    await expect(magnitude).toHaveValue("0");
+    await choose(page, "reward", "serial");
+    await expect(magnitude).toHaveValue("180");
+    await expect(field.locator(".source")).toHaveAttribute("title", /experiment\.toml/);
+
+    await choose(page, "reward", "micro");
+    await expect(magnitude).toHaveValue("0.002");
+    await magnitude.fill("0.003");
+    await magnitude.press("Tab");
+    await expect(magnitude).toHaveValue("0.003");
+    await magnitude.press("ArrowUp");
+    await expect(magnitude).toHaveValue("0.004");
+    await choose(page, "reward", "serial");
+    await expect(magnitude).toHaveValue("180");
+    await choose(page, "reward", "micro");
+    await expect(magnitude).toHaveValue("0.004");
+
+    const [request] = await Promise.all([
+      page.waitForRequest("**/api/start"),
+      page.getByRole("button", { name: "启动实验" }).click(),
+    ]);
+    expect(request.postDataJSON()).toMatchObject({
+      reward: "micro",
+      reward_unit: "uL",
+      reward_magnitude: 0.004,
+    });
+  });
+
+  test("device configuration keeps invalid values in the dialog for correction", async ({ page }) => {
+    await page.goto("/");
+    await numberInput(page, "reward_magnitude", "45");
+    const reward = page.locator(".device[data-device=reward]");
+    await reward.getByRole("button", { name: "设备配置…" }).click();
+    const dialog = page.locator(".n-dialog").filter({ hasText: "serial 设备配置" });
+    const field = dialog.locator(".n-form-item").filter({ hasText: "定时 TTL 引脚" });
+    const pin = field.locator("input");
+    const save = dialog.getByRole("button", { name: "保存" });
+    await pin.fill("8.5");
+    await pin.press("Tab");
+    const [validation] = await Promise.all([
+      page.waitForRequest("**/api/reward/config/validate"),
+      save.click(),
+    ]);
+    expect(validation.postDataJSON()).toMatchObject({
+      reward: "serial",
+      reward_unit: "pulse_ms",
+      reward_magnitude: 45,
+    });
+    await expect(field.getByText("reward_pin must be an integer")).toBeVisible();
+    await expect(pin).toHaveValue("8.5");
+    await expect(reward.getByText("serial 设备配置已保存", { exact: false })).toHaveCount(0);
+
+    await pin.fill("9");
+    await pin.press("Tab");
+    await page.route("**/api/reward/config/validate", (route) => route.fulfill({
+      status: 400,
+      json: { field: "reward_magnitude", error: "Selected device rejects this magnitude" },
+    }), { times: 1 });
+    await save.click();
+    await expect(dialog.getByRole("alert")).toHaveText("Selected device rejects this magnitude");
+    await save.click();
+    await expect(dialog).toBeHidden();
+    await expect(reward.getByText("serial 设备配置已保存", { exact: false })).toBeVisible();
+  });
+
   test("disables reward controls on a read-only panel", async ({ page }) => {
     await page.route("**/api/config", async (route) => {
       const response = await route.fetch();
@@ -303,6 +405,10 @@ test.describe("control panel shell", () => {
   });
 
   test("a non-serial reward device has no serial controls", async ({ page }) => {
+    await page.route("**/api/reward/config/validate", async (route) => {
+      const { reward_device_config } = route.request().postDataJSON();
+      await route.fulfill({ json: { reward_device_config } });
+    });
     await page.route("**/api/config", async (route) => {
       const response = await route.fetch();
       const json = await response.json();
@@ -365,7 +471,7 @@ test.describe("control panel shell", () => {
     await expect(page.locator("[data-field=reward_unit]")).toContainText("pellet");
     await expect(
       page.locator("[data-field=reward_magnitude] input"),
-    ).toHaveValue("1.00");
+    ).toHaveValue("1");
     await expect(page.getByRole("button", { name: "奖励串口…" })).toHaveCount(0);
     await page.getByRole("button", { name: "设备配置…" }).click();
     const dialog = page.locator(".n-dialog").filter({ hasText: "pellet 设备配置" });
@@ -389,13 +495,12 @@ test.describe("control panel shell", () => {
       .poll(() => startBody?.reward_device_config)
       .toMatchObject({ pellet_port: "COM9", pellet_timeout_ms: 1500 });
 
-    // Switching back to serial resets the physical magnitude to the serial
-    // default instead of reinterpreting "1 pellet" as "1 ms".
+    // Switching back to serial restores its previous magnitude.
     await choose(page, "reward", "serial");
     await expect(page.locator("[data-field=reward_unit]")).toContainText("pulse_ms");
     await expect(
       page.locator("[data-field=reward_magnitude] input"),
-    ).toHaveValue("50.00");
+    ).toHaveValue("50");
   });
 
 });
