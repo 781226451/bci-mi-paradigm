@@ -399,7 +399,7 @@ class Reporter:
 
     # ------------------------------------------------------------------
     def session_end(self, now: float, summary: dict[str, Any], *, aborted: bool) -> None:
-        self.reward_system.close()
+        self.reward_system.close(aborted=aborted)
         summary["reward"] = self.reward_system.state().as_dict()
         if self.rec is not None:
             self.rec.write_summary(summary)
@@ -443,7 +443,7 @@ class Reporter:
         except Exception:  # noqa: BLE001 - teardown must not fail
             logger.exception("error closing event markers")
         try:
-            self.reward_system.close()
+            self.reward_system.close(aborted=True)
         except Exception:  # noqa: BLE001 - teardown must not fail
             logger.exception("error closing the reward system")
 

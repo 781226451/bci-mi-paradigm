@@ -178,7 +178,16 @@ def _make_handler(station: Station) -> type[BaseHTTPRequestHandler]:
             station.stream(write)
 
         def _json(self, status: HTTPStatus, payload: dict[str, Any]) -> None:
-            body = json.dumps(payload, ensure_ascii=False, default=str).encode()
+            try:
+                body = json.dumps(
+                    payload, ensure_ascii=False, default=str, allow_nan=False
+                ).encode()
+            except (TypeError, ValueError) as exc:
+                logger.error("could not serialize panel response: {}", exc)
+                status = HTTPStatus.INTERNAL_SERVER_ERROR
+                body = json.dumps(
+                    {"error": "响应包含无法序列化的配置或状态"}, ensure_ascii=False
+                ).encode()
             self._send(status, body, "application/json; charset=utf-8")
 
         def _send(self, status: HTTPStatus, body: bytes, content_type: str) -> None:

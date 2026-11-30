@@ -13,6 +13,7 @@ import { computed, reactive, ref } from "vue";
 import {
   defaultDeviceConfig,
   form,
+  rewardDeviceOverrides,
   setRewardDeviceConfig,
 } from "@/stores/config";
 import { device, testReward } from "@/stores/reward";
@@ -87,7 +88,7 @@ async function selfTest(): Promise<void> {
     reward: mode.value,
     reward_magnitude: form.values.reward_magnitude,
     reward_unit: form.values.reward_unit,
-    reward_device_config: { ...form.rewardDeviceConfig },
+    reward_device_config: rewardDeviceOverrides(),
   });
 }
 </script>
@@ -99,11 +100,14 @@ async function selfTest(): Promise<void> {
       <n-button
         v-if="schema.length"
         size="tiny"
+        :disabled="!form.control"
         @click="openGeneric"
       >
         设备配置…
       </n-button>
-      <n-button size="tiny" :disabled="mode === 'off'" @click="selfTest">测试一次</n-button>
+      <n-button size="tiny" :disabled="!form.control || mode === 'off'" @click="selfTest">
+        测试一次
+      </n-button>
     </div>
     <div class="msg">{{ message }}</div>
 

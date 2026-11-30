@@ -78,6 +78,17 @@ def test_ratio_policy_pays_every_nth_hit() -> None:
     assert policy.on_trial(make_trial(index=2), block=1, config=config) is not None
 
 
+@pytest.mark.parametrize("ratio", [2.9, True])
+def test_ratio_policy_rejects_noninteger_ratios(ratio: object) -> None:
+    config = WebGridConfig(reward_policy="ratio", reward_ratio=ratio)
+    with pytest.raises(ValueError, match="reward_ratio must be an integer"):
+        config.validate()
+    policy = RatioPolicy()
+    with pytest.raises(ValueError, match="reward_ratio must be an integer"):
+        policy.on_trial(make_trial(), block=1, config=config)
+    assert policy.hits == 0
+
+
 def test_none_policy_never_rewards() -> None:
     config = WebGridConfig(reward_policy="none")
     policy = build_reward_policy(config)
@@ -89,8 +100,9 @@ def test_policy_config_validation_and_cli() -> None:
         WebGridConfig(reward_policy="magic").validate()
     with pytest.raises(ValueError, match="reward_ratio"):
         WebGridConfig(reward_ratio=0).validate()
+    WebGridConfig(reward_magnitude=0).validate()
     with pytest.raises(ValueError, match="reward_magnitude"):
-        WebGridConfig(reward_magnitude=0).validate()
+        load_config(build_parser().parse_args(["--reward", "serial", "--reward-magnitude", "0"]))
     with pytest.raises(ValueError, match="reward_unit"):
         WebGridConfig(reward_unit="").validate()
     WebGridConfig(reward="off", reward_magnitude=0).validate()

@@ -71,7 +71,7 @@ interface ConfigStore {
   rewardDevices: Record<string, RewardDeviceSchema>;
   rewardForms: Record<string, RewardFormSchema>;
   rewardDeviceConfig: Record<string, unknown>;
-  baseRewardDeviceConfig: Record<string, unknown>;
+  baseRewardDeviceConfigs: Record<string, Record<string, unknown>>;
   control: boolean;
   busy: boolean;
   error: string;
@@ -96,7 +96,7 @@ export const form = reactive<ConfigStore>({
   rewardDevices: {},
   rewardForms: {},
   rewardDeviceConfig: {},
-  baseRewardDeviceConfig: {},
+  baseRewardDeviceConfigs: {},
   control: true,
   busy: false,
   error: "",
@@ -129,7 +129,17 @@ export function defaultDeviceConfig(kind: string): Record<string, unknown> {
     form.rewardForms[kind]?.config_fields ??
     form.rewardDevices[kind]?.config_fields ??
     [];
-  return Object.fromEntries(fields.map((field) => [field.name, field.default]));
+  return {
+    ...Object.fromEntries(fields.map((field) => [field.name, field.default])),
+    ...form.baseRewardDeviceConfigs[kind],
+  };
+}
+
+export function rewardDeviceOverrides(): Record<string, unknown> {
+  const base = defaultDeviceConfig(String(form.values.reward ?? ""));
+  return Object.fromEntries(
+    Object.entries(form.rewardDeviceConfig).filter(([name, value]) => !Object.is(value, base[name])),
+  );
 }
 
 export function setRewardDeviceConfig(values: Record<string, unknown>): void {
@@ -182,7 +192,7 @@ export function resetConfig(): void {
   form.values = { ...form.baseValues };
   form.sources = { ...form.baseSources };
   form.sourceFiles = { ...form.baseSourceFiles };
-  form.rewardDeviceConfig = { ...form.baseRewardDeviceConfig };
+  form.rewardDeviceConfig = defaultDeviceConfig(String(form.values.reward ?? ""));
   rewardDeviceConfigs.clear();
   applyRewardForm(String(form.values.reward ?? ""));
   form.error = "";
@@ -214,6 +224,7 @@ export async function loadConfig(): Promise<void> {
       reward_forms?: Record<string, RewardFormSchema>;
       reward_device_config?: Record<string, unknown>;
       base_reward_device_config?: Record<string, unknown>;
+      base_reward_device_configs?: Record<string, Record<string, unknown>>;
       control: boolean;
     };
     form.schema = data.schema;
@@ -230,12 +241,16 @@ export async function loadConfig(): Promise<void> {
     form.editable = { ...(data.editable ?? {}) };
     form.rewardDevices = { ...(data.reward_devices ?? {}) };
     form.rewardForms = { ...(data.reward_forms ?? {}) };
-    form.rewardDeviceConfig = { ...(data.reward_device_config ?? {}) };
-    form.baseRewardDeviceConfig = {
-      ...(data.base_reward_device_config ?? data.reward_device_config ?? {}),
+    const baseKind = String(form.baseValues.reward ?? "");
+    form.baseRewardDeviceConfigs = {
+      [baseKind]: data.base_reward_device_config ?? data.reward_device_config ?? {},
+      ...data.base_reward_device_configs,
+    };
+    form.rewardDeviceConfig = {
+      ...defaultDeviceConfig(String(form.values.reward ?? "")),
+      ...data.reward_device_config,
     };
     rewardDeviceConfigs.clear();
-    rewardDeviceConfigs.set(String(form.baseValues.reward ?? ""), form.baseRewardDeviceConfig);
     applyRewardForm(String(form.values.reward ?? ""));
     form.control = data.control;
     form.loaded = true;
@@ -253,7 +268,7 @@ function payload(): Record<string, unknown> {
       body[field.name] = value;
     }
   }
-  body.reward_device_config = { ...form.rewardDeviceConfig };
+  body.reward_device_config = rewardDeviceOverrides();
   return body;
 }
 

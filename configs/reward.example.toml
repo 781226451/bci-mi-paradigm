@@ -11,14 +11,7 @@
 # experiment configuration; this file only describes how the pulse is encoded
 # and where it is sent.
 
-# Serial port of the Arduino.  Find it in Windows Device Manager
-# ("USB-SERIAL CH340 (COM3)") or list them in the web panel.
-reward_port = "COM3"
-reward_baud = 115200
-
-# Digital pin used by the timed-TTL firmware.  Pin 13 encodes as byte 0x6E.
-reward_pin = 13
-
-# Private settings for the selected reward backend.  For serial these mirror
-# the legacy top-level fields above; the panel edits this table.
+# Edit the port, baud rate and timed-TTL output pin in this table.
+# Find the Arduino port in Windows Device Manager or the web panel.
+# Pin 13 encodes as byte 0x6E.
 reward_device_config = { reward_port = "COM3", reward_baud = 115200, reward_pin = 13 }

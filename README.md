@@ -364,7 +364,7 @@ uv run webgrid --reward test --reward-policy ratio --reward-ratio 3 `
 
 **奖励强度**：
 
-- `reward_magnitude` 是正的物理量，`reward_unit` 必须匹配所选设备的 `RewardCapabilities.unit`。
+- `reward_magnitude` 是有限数值，具体范围由所选后端声明。`reward_unit` 必须匹配设备的 `RewardCapabilities.unit`。
 - 范围由设备的 capabilities 决定（串口定时 TTL 当前为 1–65535 ms）；非法值在 session 打开 backend 时报错。
 - `reward_pin` 是 Arduino 的定时 TTL 输出引脚，默认 13；它属于设备配置，不是实验强度。
 
@@ -409,7 +409,7 @@ reward_device_config = { pellet_port = "COM5", pellet_timeout_ms = 1500 }
 
 默认串口参数：`COM3`、115200 波特、定时 TTL 引脚 13；串口打不开时**直接拒绝启动并报错**，不会静默降级为 `test`。
 
-串口发送是异步的：主线程只把命令放进有界队列（`queued`），专用 background writer 线程负责写串口（`dispatched`），写失败记为 `error`，队列满/关闭丢弃记为 `dropped`。session 结束时最多等待 2 秒；若 writer 仍在写，in-flight 命令记为 `error`（`backend close timeout; delivery unknown`），不会留下 pending。`RewardSystem.poll()` 在每个 trial 和会话结束时收集这些结果，写入 `reward_delivery.csv` 和 `summary.json`；`reward_count/reward_total` 统计已接受/入队的奖励，`reward_dispatched` 单独统计已下发次数。没有设备 ACK，因此 `dispatched` 只是主机侧已写出。
+主线程把奖励放入有界队列（`queued`），写线程独占串口，负责打开、写入和关闭。发送缓冲区确认排空后记为 `dispatched`，写失败记为 `error`，队列满时记为 `dropped`。正常结束时最多等待 2 秒排空队列，中止时立即将尚未开始写入的奖励记为 `dropped`。到达关闭时限后，仍在写入或等待排空的奖励记为 `error`，原因标为 `delivery unknown`。如果写线程仍占用串口，同一端口上的新会话需等它释放。`RewardSystem` 收集结果写入 `reward_delivery.csv` 和 `summary.json`。`reward_count/reward_total` 统计已接受的奖励，`reward_dispatched` 统计串口下发次数。没有设备 ACK，`dispatched` 表示主机侧发送完成。
 
 ```powershell
 # 接到真实 Arduino
@@ -472,6 +472,7 @@ uv run webgrid `
 | `off` | `奖励已关闭，不发送` | 无（“测试一次”也禁用） |
 
 - 选择 serial 后点“设备配置…”：字段由 backend 的 `config_fields` 生成（串口、波特率、`reward_pin`），保存后写入本次 session 的 `reward_device_config`。
+- 以 `test` 或 `off` 启动后切换到 `serial`，面板会载入由 TOML 和显式命令行参数确定的串口设置。面板只覆盖本次修改的字段。
 - 串口是**每个 session 独占**的：实验启动时打开，实验结束关闭；面板不保留长期连接，所以不同 session 的发送队列、报告和计数不会串。WebUI 里的端口/波特率/引脚只在当前表单中，不会写回 TOML；长期配置请编辑 `configs/reward.toml`。
 - 部分 Arduino 在串口打开时会因 DTR 复位；如果奖励设备需要预热/初始化，请在硬件侧确认或在启动流程中留出稳定时间。
 - 切到 `test` / `off` 时不会打开串口，也不会校验串口字段。
@@ -480,7 +481,7 @@ uv run webgrid `
 **奖励策略与强度**（每场实验）
 
 - 发放策略：`per_hit` / `ratio` / `none`
-- 每 N 次命中（ratio）
+- 每 N 次命中（ratio），N 为 1–100 的整数。
 - 奖励强度 `reward_magnitude` 与单位 `reward_unit` 由当前设备能力决定；单位在页面上是只读的。
 
 “测试一次”在实验会话外执行。选择 `test` 时，面板显示「已模拟发放奖励」。选择 `serial` 时，面板显示串口指令和状态，例如 `已下发：35 6E 32 00（serial）`。`queued` 表示已入队、尚未写出。串口打开失败时会显示错误。

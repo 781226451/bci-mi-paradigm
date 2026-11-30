@@ -16,7 +16,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-from ..core.config import BaseConfig
+from ..core.config import BaseConfig, parse_config_int
 from ..core.paradigm import Paradigm
 from ..core.settings import REWARD_MODES, REWARD_UNITS, THEMES
 from ..paradigms import get_paradigm
@@ -133,8 +133,10 @@ def coerce_params(
     payload: Mapping[str, Any],
     base: BaseConfig,
     paradigm: Paradigm | None = None,
+    *,
+    validate: bool = True,
 ) -> BaseConfig:
-    """Build a validated config from form values layered over ``base``."""
+    """Layer form values over ``base``, validating unless more fields must be merged."""
     resolved = _paradigm(paradigm)
     fields = fields_by_name(resolved)
     unknown = sorted(set(payload) - set(fields))
@@ -147,11 +149,17 @@ def coerce_params(
         try:
             if kind == "bool":
                 values[name] = bool(raw)
+            elif name == "reward_ratio":
+                values[name] = parse_config_int(raw, name)
             elif kind == "int":
                 values[name] = int(raw)
             elif kind == "float":
+                if name == "reward_magnitude" and isinstance(raw, bool):
+                    raise ValueError("reward_magnitude must be a number")
                 values[name] = float(raw)
             elif kind == "choice":
+                if name in ("reward", "reward_policy", "reward_unit") and not isinstance(raw, str):
+                    raise ValueError(f"{name} must be a string")
                 text = str(raw)
                 options: Sequence[str] = field["options"]
                 if text not in options:
@@ -159,8 +167,9 @@ def coerce_params(
                 values[name] = text
             else:
                 values[name] = str(raw).strip()
-        except (TypeError, ValueError) as exc:
+        except (TypeError, ValueError, OverflowError) as exc:
             raise ValueError(f"{field['label']}: {exc}") from exc
     config = type(base)(**{**base.to_dict(), **values})
-    config.validate()
+    if validate:
+        config.validate()
     return config

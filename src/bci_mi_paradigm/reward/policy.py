@@ -11,7 +11,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Protocol
 
-from ..core.config import BaseConfig
+from ..core.config import BaseConfig, validate_reward_ratio
 from ..core.protocols import TrialOutcome
 
 
@@ -90,8 +90,8 @@ class RatioPolicy:
     ) -> RewardDecision | None:
         if not trial.correct:
             return None
+        ratio = validate_reward_ratio(config.reward_ratio)
         self._hits += 1
-        ratio = max(1, int(config.reward_ratio))
         if self._hits % ratio:
             return None
         return RewardDecision(reason=f"hit_fr{ratio}")

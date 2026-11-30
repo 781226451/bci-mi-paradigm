@@ -14,19 +14,23 @@ grid geometry and selection rule of the web-grid paradigm).
 from __future__ import annotations
 
 import dataclasses
+import json
+import math
 import re
 import tomllib
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import Any, ClassVar
+from typing import Any, ClassVar, Self
 
 from .settings import (
     CONFIG_FILE_FIELDS,
     DEVICE_FIELDS,
     EXPERIMENT_FIELDS,
+    MAX_REWARD_MAGNITUDE,
     MAX_REWARD_PIN,
+    MIN_REWARD_MAGNITUDE,
     MIN_REWARD_PIN,
     THEMES,
 )
@@ -34,6 +38,55 @@ from .settings import (
 _SAFE_LABEL = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 _INPUT_MODES = ("mouse", "demo", "joystick", "lsl")
 _LANGUAGES = ("zh", "en")
+
+
+def parse_config_int(value: object, name: str) -> int:
+    """Accept integers and integer strings without truncating a value."""
+    if isinstance(value, bool) or not isinstance(value, (int, str)):
+        raise ValueError(f"{name} must be an integer")
+    try:
+        return int(value)
+    except ValueError as exc:
+        raise ValueError(f"{name} must be an integer") from exc
+
+
+def validate_reward_ratio(value: object) -> int:
+    ratio = parse_config_int(value, "reward_ratio")
+    if not 1 <= ratio <= 100:
+        raise ValueError("reward_ratio must be between 1 and 100")
+    return ratio
+
+
+def validate_finite_number(value: object, name: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"{name} must be a number")
+    try:
+        number = float(value)
+    except OverflowError as exc:
+        raise ValueError(f"{name} must be finite") from exc
+    if not math.isfinite(number):
+        raise ValueError(f"{name} must be finite")
+    return number
+
+
+def validate_reward_magnitude_range(
+    magnitude: object, minimum: float, maximum: float, kind: str
+) -> None:
+    value = validate_finite_number(magnitude, "reward_magnitude")
+    if not minimum <= value <= maximum:
+        raise ValueError(
+            f"reward_magnitude {value:g} is outside [{minimum:g}, {maximum:g}] "
+            f"for {kind!r}"
+        )
+
+
+def normalize_config_text(value: object, name: str) -> str:
+    if not isinstance(value, str):
+        raise ValueError(f"{name} must be a string")
+    text = value.strip()
+    if not text:
+        raise ValueError(f"{name} must not be empty")
+    return text
 
 
 @dataclass(frozen=True)
@@ -137,8 +190,44 @@ class BaseConfig:
     def from_dict(cls, data: Mapping[str, Any]) -> BaseConfig:
         """Build and validate a configuration from a flat key/value mapping."""
         config = cls(**dict(data))
+        if config.reward == "serial":
+            config = config.resolve_serial_settings()
+        config = dataclasses.replace(
+            config, reward_ratio=validate_reward_ratio(config.reward_ratio)
+        )
         config.validate()
+        if config.reward in ("serial", "test"):
+            validate_reward_magnitude_range(
+                config.reward_magnitude,
+                MIN_REWARD_MAGNITUDE,
+                MAX_REWARD_MAGNITUDE,
+                config.reward,
+            )
         return config
+
+    def resolve_serial_settings(self) -> Self:
+        """Apply present inline serial settings over the legacy fields."""
+        supplied = self.reward_device_config
+        if not isinstance(supplied, Mapping):
+            raise ValueError("reward_device_config must be a table")
+        settings = {
+            "reward_port": normalize_config_text(
+                supplied.get("reward_port", self.reward_port), "reward_port"
+            ),
+            "reward_baud": parse_config_int(
+                supplied.get("reward_baud", self.reward_baud), "reward_baud"
+            ),
+            "reward_pin": parse_config_int(
+                supplied.get("reward_pin", self.reward_pin), "reward_pin"
+            ),
+        }
+        return dataclasses.replace(
+            self,
+            reward_device_config={
+                name: settings.get(name, value) for name, value in supplied.items()
+            },
+            **settings,
+        )
 
     # ------------------------------------------------------------------
     def validate(self) -> None:
@@ -202,27 +291,36 @@ class BaseConfig:
             raise ValueError("dashboard_port must be between 0 and 65535")
         if not self.dashboard_host.strip():
             raise ValueError("dashboard_host must not be empty")
-        if not self.reward.strip():
-            raise ValueError("reward device must not be empty")
+        normalize_config_text(self.reward, "reward device")
         if self.reward_policy not in ("per_hit", "ratio", "none"):
             raise ValueError("reward_policy must be one of ('per_hit', 'ratio', 'none')")
-        if not 1 <= self.reward_ratio <= 100:
-            raise ValueError("reward_ratio must be between 1 and 100")
-        if self.reward != "off" and self.reward_magnitude <= 0:
-            raise ValueError("reward_magnitude must be > 0")
-        if not self.reward_unit.strip():
-            raise ValueError("reward_unit must not be empty")
+        validate_reward_ratio(self.reward_ratio)
+        validate_finite_number(self.reward_magnitude, "reward_magnitude")
+        normalize_config_text(self.reward_unit, "reward_unit")
         if self.reward == "serial":
-            if not self.reward_port.strip():
-                raise ValueError("reward_port must not be empty in serial mode")
-            if not 300 <= self.reward_baud <= 2_000_000:
+            normalize_config_text(self.reward_port, "reward_port")
+            baud = parse_config_int(self.reward_baud, "reward_baud")
+            if not 300 <= baud <= 2_000_000:
                 raise ValueError("reward_baud must be between 300 and 2000000")
-            if not MIN_REWARD_PIN <= self.reward_pin <= MAX_REWARD_PIN:
+            pin = parse_config_int(self.reward_pin, "reward_pin")
+            if not MIN_REWARD_PIN <= pin <= MAX_REWARD_PIN:
                 raise ValueError(
                     f"reward_pin must be between {MIN_REWARD_PIN} and {MAX_REWARD_PIN}"
                 )
+        elif any(
+            isinstance(value, float) and not math.isfinite(value)
+            for value in (self.reward_port, self.reward_baud, self.reward_pin)
+        ):
+            raise ValueError("standby serial settings must contain only finite numbers")
         if not isinstance(self.reward_device_config, Mapping):
             raise ValueError("reward_device_config must be a table")
+        for name, value in self.reward_device_config.items():
+            try:
+                json.dumps(value, allow_nan=False, default=str)
+            except (TypeError, ValueError) as exc:
+                raise ValueError(
+                    f"reward_device_config.{name} must be JSON-compatible and finite"
+                ) from exc
 
     # ------------------------------------------------------------------
     @property

@@ -244,6 +244,32 @@ def test_reward_system_polls_queued_delivery_reports() -> None:
     assert system.state().pending == 0
 
 
+def test_reward_system_closes_pending_rewards_when_backend_omits_report() -> None:
+    class MissingReportBackend(OffRewardBackend):
+        active = True
+
+        def validate(self, magnitude: float) -> None:
+            return None
+
+        def deliver(self, transport: object) -> DeliveryStatus:
+            return DeliveryStatus.QUEUED
+
+    reports: list[DeliveryReport] = []
+    system = RewardSystem(
+        WebGridConfig(), backend=MissingReportBackend(), delivery_journal=reports.append
+    )
+    assert system.deliver(1.0, RewardDecision(reason="hit")).status == "queued"
+    system.close()
+    system.close()
+    assert [(report.reward_id, report.status) for report in reports] == [
+        (1, DeliveryStatus.ERROR)
+    ]
+    assert reports[0].utc.endswith("+00:00")
+    assert "delivery unknown" in (reports[0].error or "")
+    assert system.state().pending == 0
+    assert system.state().errors == 1
+
+
 def test_async_delivery_outcome_is_logged(tmp_path: Path) -> None:
     class AsyncBackend:
         device_id = "serial"
@@ -342,8 +368,9 @@ def test_reward_config_validation() -> None:
     with pytest.raises(ValueError, match="reward_pin"):
         WebGridConfig(reward="serial", reward_pin=159).validate()
     WebGridConfig(reward="test", reward_port="", reward_baud=0, reward_pin=159).validate()
+    WebGridConfig(reward="test", reward_magnitude=0).validate()
     with pytest.raises(ValueError, match="reward_magnitude"):
-        WebGridConfig(reward="test", reward_magnitude=0).validate()
+        load_config(build_parser().parse_args(["--reward", "test", "--reward-magnitude", "0"]))
     with pytest.raises(ValueError, match="reward_unit"):
         WebGridConfig(reward="test", reward_unit="").validate()
     with pytest.raises(ValueError, match="reward_port"):

@@ -76,7 +76,23 @@ def test_device_example_modules_partition_device_fields() -> None:
         data = tomllib.loads((configs / name).read_text(encoding="utf-8"))
         assert not (set(data) & seen), f"{name} overlaps another module"
         seen |= set(data)
-    assert seen == set(DEVICE_FIELDS)
+    legacy_serial_fields = {"reward_port", "reward_baud", "reward_pin"}
+    assert seen == set(DEVICE_FIELDS) - legacy_serial_fields
+    reward = tomllib.loads((configs / "reward.example.toml").read_text(encoding="utf-8"))
+    assert set(reward["reward_device_config"]) == legacy_serial_fields
+
+
+@pytest.mark.parametrize("mode", ["serial", "test"])
+@pytest.mark.parametrize("magnitude", [0, 65536])
+def test_direct_toml_load_rejects_out_of_range_builtin_strength(
+    tmp_path: Path, mode: str, magnitude: int
+) -> None:
+    path = tmp_path / "experiment.toml"
+    path.write_text(
+        f'reward = "{mode}"\nreward_magnitude = {magnitude}\n', encoding="utf-8"
+    )
+    with pytest.raises(ValueError, match=r"reward_magnitude .* is outside"):
+        WebGridConfig.from_toml(path)
 
 
 def test_reward_device_config_inline_table_round_trip(tmp_path: Path) -> None:

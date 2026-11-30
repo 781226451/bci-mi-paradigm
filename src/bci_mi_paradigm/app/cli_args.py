@@ -34,13 +34,7 @@ from ..paradigms import (
     get_paradigm,
     paradigm_names,
 )
-from ..reward.sink import (
-    device_config_defaults,
-    reward_devices,
-    reward_units,
-    validate_device_config,
-    validate_reward_selection,
-)
+from ..reward.sink import resolve_reward_config, reward_devices, reward_units
 
 DESCRIPTION = """\
 BCI MI: a PsychoPy framework for BCI experimental paradigms.
@@ -523,22 +517,26 @@ def load_config_resolved(
         sources[field_name] = SOURCE_CLI
         config_files.pop(field_name, None)
     config = dataclasses.replace(config, **overrides)
-    config.validate()
-    if config.reward == "off":
-        config = dataclasses.replace(config, reward_device_config={})
-    else:
-        if config.reward in ("serial", "test") and config.reward_device_config:
-            # The backend prefers the inline table over the legacy fields.
-            # Keep explicit CLI overrides when a setting exists in both.
-            device_config = dict(config.reward_device_config)
-            for name in ("reward_port", "reward_baud", "reward_pin"):
-                if name in device_config and name in overrides:
-                    device_config[name] = overrides[name]
-            config = dataclasses.replace(config, reward_device_config=device_config)
-        validate_device_config(config.reward, device_config_defaults(config))
-        validate_reward_selection(
-            config.reward, config.reward_unit, config.reward_magnitude
-        )
+    if not isinstance(config.reward_device_config, Mapping):
+        raise ValueError("reward_device_config must be a table")
+    serial_fields = ("reward_port", "reward_baud", "reward_pin")
+    if config.reward in ("serial", "test", "off") and config.reward_device_config:
+        # Preserve the serial settings for a later device change in the panel.
+        device_config = dict(config.reward_device_config)
+        for name in serial_fields:
+            if name in device_config and name in overrides:
+                device_config[name] = overrides[name]
+        config = dataclasses.replace(config, reward_device_config=device_config)
+
+    config, _ = resolve_reward_config(config)
+    if config.reward == "serial":
+        for name in serial_fields:
+            if name in config.reward_device_config and name not in overrides:
+                sources[name] = sources["reward_device_config"]
+                config_files.pop(name, None)
+                if "reward_device_config" in config_files:
+                    config_files[name] = config_files["reward_device_config"]
+
     return ResolvedConfig(
         config=config,
         paradigm=resolved,

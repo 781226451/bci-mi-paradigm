@@ -14,9 +14,9 @@ does not import the recording or panel layers; callers pass callbacks.
 
 from __future__ import annotations
 
-import time
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Any, Protocol
 
 from loguru import logger
@@ -282,13 +282,22 @@ class RewardSystem:
 
     def _drain(self) -> list[DeliveryReport]:
         reports = self.backend.poll()
+        self._apply_reports(reports)
+        return reports
+
+    def _apply_reports(self, reports: list[DeliveryReport]) -> None:
         for report in reports:
-            magnitude = self._pending.pop(report.reward_id, None)
+            if report.status == DeliveryStatus.QUEUED:
+                continue
+            magnitude = self._pending.get(report.reward_id)
             if magnitude is None:
                 logger.debug(
                     "ignoring stale reward delivery for id {}", report.reward_id
                 )
                 continue
+            if self.delivery_journal is not None:
+                self.delivery_journal(report)
+            del self._pending[report.reward_id]
             if report.status == DeliveryStatus.DISPATCHED:
                 self.dispatched += 1
                 self.dispatched_total += magnitude
@@ -301,25 +310,41 @@ class RewardSystem:
                 )
             elif report.status == DeliveryStatus.DROPPED:
                 self.dropped += 1
-            if self.delivery_journal is not None:
-                self.delivery_journal(report)
+            elif report.status == DeliveryStatus.SIMULATED:
+                self.simulated += 1
         if reports:
             self._notify()
-        return reports
 
-    def close(self) -> None:
-        """Close the session-owned backend and flush its remaining reports."""
+    def close(self, *, aborted: bool = False) -> None:
+        """Close the backend and ensure every accepted reward has a final outcome."""
         if self._closed:
             return
+        self._closed = True
         try:
-            self.backend.close()
+            abort = getattr(self.backend, "abort", None) if aborted else None
+            if callable(abort):
+                abort()
+            else:
+                self.backend.close()
         except Exception:  # noqa: BLE001 - teardown must not fail
             logger.exception("could not close the reward backend")
-        self._drain()
-        # The backend reports its in-flight command as ERROR on close timeout;
-        # give that report a short, bounded window to land.
-        deadline = time.monotonic() + 0.2
-        while self._pending and time.monotonic() < deadline:
-            time.sleep(0.005)
-            self._drain()
-        self._closed = True
+        try:
+            reports = self.backend.poll()
+        except Exception:
+            logger.exception("could not read final reward reports")
+            reports = []
+        self._apply_reports(reports)
+        if self._pending:
+            utc = datetime.now(UTC).isoformat(timespec="milliseconds")
+            self._apply_reports(
+                [
+                    DeliveryReport(
+                        status=DeliveryStatus.ERROR,
+                        device_id=self.device_id,
+                        error="backend closed without a final report; delivery unknown",
+                        utc=utc,
+                        reward_id=reward_id,
+                    )
+                    for reward_id in self._pending
+                ]
+            )

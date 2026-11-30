@@ -3,6 +3,60 @@ import { expect, test } from "@playwright/test";
 import { choose } from "./helpers";
 
 test.describe("control panel shell", () => {
+  test("disables reward controls on a read-only panel", async ({ page }) => {
+    await page.route("**/api/config", async (route) => {
+      const response = await route.fetch();
+      const config = await response.json();
+      await route.fulfill({ response, json: { ...config, control: false } });
+    });
+    await page.goto("/");
+
+    const reward = page.locator(".device[data-device=reward]");
+    await expect(reward.locator(".status")).toBeVisible();
+    await expect(reward.getByRole("button", { name: "设备配置…" })).toBeDisabled();
+    await expect(reward.getByRole("button", { name: "测试一次" })).toBeDisabled();
+  });
+
+  for (const startupMode of ["test", "off"]) {
+    test(`uses the startup serial settings when switching from ${startupMode}`, async ({ page }) => {
+      await page.route("**/api/config", async (route) => {
+        const response = await route.fetch();
+        const config = await response.json();
+        await route.fulfill({
+          response,
+          json: {
+            ...config,
+            values: { ...config.values, reward: startupMode },
+            base_values: { ...config.base_values, reward: startupMode },
+            reward_device_config: {},
+            base_reward_device_config: {},
+          },
+        });
+      });
+      await page.route("**/api/reward/test", (route) =>
+        route.fulfill({ json: { status: "dispatched", backend: "serial" } }),
+      );
+      await page.route("**/api/start", (route) => route.fulfill({ json: {} }));
+      await page.goto("/");
+      await choose(page, "reward", "serial");
+
+      const reward = page.locator(".device[data-device=reward]");
+      await expect(reward.locator(".status")).toContainText("COM_REWARD @ 57600");
+      const selfTest = page.waitForRequest("**/api/reward/test");
+      await reward.getByRole("button", { name: "测试一次" }).click();
+      expect((await selfTest).postDataJSON()).toMatchObject({
+        reward: "serial",
+        reward_device_config: {},
+      });
+      const start = page.waitForRequest("**/api/start");
+      await page.getByRole("button", { name: "启动实验" }).click();
+      expect((await start).postDataJSON()).toMatchObject({
+        reward: "serial",
+        reward_device_config: {},
+      });
+    });
+  }
+
   test("restores the serial configuration after switching reward modes", async ({ page }) => {
     await page.route("**/api/reward/test", (route) => {
       const backend = route.request().postDataJSON().reward;
@@ -17,11 +71,7 @@ test.describe("control panel shell", () => {
     await expect(reward.locator(".status")).toContainText("COM_REWARD @ 57600");
     const request = page.waitForRequest("**/api/reward/test");
     await reward.getByRole("button", { name: "测试一次" }).click();
-    expect((await request).postDataJSON().reward_device_config).toEqual({
-      reward_port: "COM_REWARD",
-      reward_baud: 57600,
-      reward_pin: 8,
-    });
+    expect((await request).postDataJSON().reward_device_config).toEqual({});
 
     await reward.getByRole("button", { name: "设备配置…" }).click();
     const dialog = page.locator(".n-dialog").filter({ hasText: "serial 设备配置" });
@@ -39,7 +89,6 @@ test.describe("control panel shell", () => {
     const startRequest = page.waitForRequest("**/api/start");
     await page.getByRole("button", { name: "启动实验" }).click();
     expect((await startRequest).postDataJSON().reward_device_config).toEqual({
-      reward_port: "COM_REWARD",
       reward_baud: 38400,
       reward_pin: 9,
     });
