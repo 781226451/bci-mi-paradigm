@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import math
 import statistics
+from collections import deque
 from dataclasses import dataclass, field
 
 
@@ -25,6 +26,24 @@ def bits_per_target(n_cells: int) -> float:
     if n_cells < 1:
         raise ValueError("n_cells must be >= 1")
     return math.log2(n_cells)
+
+
+@dataclass
+class RollingTrialBps:
+    """Sample successes in the last 60 active seconds at each trial end."""
+
+    bits_per_hit: float
+    value: float | None = field(init=False, default=None)
+    _hit_times: deque[float] = field(init=False, default_factory=deque)
+
+    def record_trial(self, active_s: float, *, hit: bool) -> None:
+        window_s = 60.0
+        cutoff = active_s - window_s
+        while self._hit_times and self._hit_times[0] <= cutoff:
+            self._hit_times.popleft()
+        if hit:
+            self._hit_times.append(active_s)
+        self.value = len(self._hit_times) * self.bits_per_hit / window_s
 
 
 @dataclass

@@ -21,6 +21,7 @@ FORM_LAYOUT: tuple[tuple[str, tuple[str, ...]], ...] = (
             "require_clean_git",
         ),
     ),
+    ("运行表现", ("bps_mode",)),
 )
 
 TRIAL_FIELDS: tuple[str, ...] = (

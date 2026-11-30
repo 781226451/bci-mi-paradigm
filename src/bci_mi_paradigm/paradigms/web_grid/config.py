@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from ...core.config import BaseConfig
-from ...core.params import CONDITION, EXPERIMENT, Form, param
+from ...core.params import CONDITION, EXPERIMENT, HOST, Form, param
 
 
 @dataclass(frozen=True)
@@ -47,6 +47,12 @@ class WebGridConfig(BaseConfig):
         0.0, scope=EXPERIMENT, replay=CONDITION, min=0, max=60,
         form=Form("Trial 间休息 (s)", hint="0 = 无", step=0.5),
         help="inter-trial rest after a trial: empty grid, no target",
+    )
+
+    bps_mode: str = param(
+        "cumulative", scope=EXPERIMENT, replay=HOST,
+        choices=("cumulative", "rolling_60s"),
+        form=Form("BPS 计算方式"), help="live dashboard BPS calculation mode",
     )
 
     title = "BCI Web-Grid"

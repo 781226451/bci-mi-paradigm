@@ -61,6 +61,7 @@ export interface StationState {
   dwell_progress?: number | null;
   block_elapsed?: number | null;
   block_bps?: number | null;
+  bps_mode?: "cumulative" | "rolling_60s";
   fps?: number | null;
   flash_until?: number | null;
   aborted?: boolean | null;

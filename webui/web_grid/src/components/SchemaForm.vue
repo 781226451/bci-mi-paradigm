@@ -21,7 +21,10 @@ const groups = computed(() =>
     .filter((group) => group.fields.length > 0),
 );
 
-function optionLabels(family: string | undefined): Record<string, string> | undefined {
+function optionLabels(name: string, family: string | undefined): Record<string, string> | undefined {
+  if (name === "bps_mode") {
+    return { cumulative: "累计计算", rolling_60s: "最近 60 秒有效时间" };
+  }
   if (!family) return undefined;
   const devices = form.families[family]?.devices ?? {};
   return Object.fromEntries(Object.entries(devices).map(([kind, spec]) => [kind, spec.label]));
@@ -55,7 +58,7 @@ function optionLabels(family: string | undefined): Record<string, string> | unde
             :field="field"
             :model-value="fieldValue(field.name)"
             :disabled="fieldDisabled(field.name)"
-            :option-labels="optionLabels(field.family)"
+            :option-labels="optionLabels(field.name, field.family)"
             :serial-ports="form.serialPorts"
             @update:model-value="setValue(field.name, $event)"
           />

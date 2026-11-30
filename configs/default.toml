@@ -31,6 +31,9 @@ countdown_seconds = 2.0
 seed = 20261107
 require_clean_git = false    # true = refuse to start from a dirty worktree
 
+# --- performance ------------------------------------------------------
+bps_mode = "cumulative"      # cumulative | rolling_60s
+
 # --- input ------------------------------------------------------------
 input = "mouse"              # mouse | demo | joystick | lsl
 

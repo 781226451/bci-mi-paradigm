@@ -507,6 +507,7 @@ class WebGridApp:
         block_elapsed = (
             engine.elapsed(now) if engine.session_start is not None else None
         )
+        live_bps = engine.live_bps
         flash_until = self.renderer.cursor_flash_until
         self.monitor.update(
             phase=phase,
@@ -517,11 +518,8 @@ class WebGridApp:
             block_elapsed=(
                 round(block_elapsed, 2) if block_elapsed is not None else None
             ),
-            block_bps=(
-                round(engine.summary(now)["bps"], 3)
-                if engine.stats.attempts
-                else None
-            ),
+            block_bps=round(live_bps, 3) if live_bps is not None else None,
+            bps_mode=self.cfg.bps_mode,
             flash_until=(
                 time.time() + (flash_until - now) if flash_until > now else None
             ),

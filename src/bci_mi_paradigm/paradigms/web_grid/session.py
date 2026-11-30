@@ -15,7 +15,7 @@ from enum import Enum
 
 from .config import WebGridConfig
 from .geometry import Cell, Layout, TargetBag
-from .scoring import SessionStats
+from .scoring import RollingTrialBps, SessionStats, bits_per_target
 
 
 class Phase(str, Enum):
@@ -84,6 +84,11 @@ class SessionEngine:
         self.config = config
         self.layout = layout
         self.stats = SessionStats()
+        self._rolling_bps = (
+            RollingTrialBps(bits_per_target(config.n_cells))
+            if config.bps_mode == "rolling_60s"
+            else None
+        )
         self.phase = Phase.READY
         self.target: Target | None = None
         self.session_start: float | None = None
@@ -255,6 +260,8 @@ class SessionEngine:
             dwell=dwell,
         )
         self.stats.add_trial(hit=trial.correct, rt=rt, efficiency=efficiency)
+        if self._rolling_bps is not None:
+            self._rolling_bps.record_trial(self._active_s, hit=trial.correct)
         # Finish the trial and go straight to the optional inter-trial
         # interval (zero means the next target starts on the next frame).
         # The last trial ends the block immediately, so no ITI follows it.
@@ -331,6 +338,14 @@ class SessionEngine:
             return 0.0
         end = self.session_end if self.session_end is not None else now
         return max(0.0, end - self.session_start)
+
+    @property
+    def live_bps(self) -> float | None:
+        if self._rolling_bps is not None:
+            return self._rolling_bps.value
+        if not self.stats.attempts:
+            return None
+        return self.stats.bps(self._active_s, self.config.n_cells)
 
     def summary(self, now: float) -> dict:
         data = self.stats.summary(self._active_s, self.config.n_cells)

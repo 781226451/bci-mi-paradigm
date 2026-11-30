@@ -63,7 +63,7 @@ const elapsed = computed(() => {
     <div class="meta">
       {{ fmt(station.state.fps, 0) }} fps
       <template v-if="bps !== null">
-        · 本 block {{ fmt(bps) }} BPS
+        · {{ station.state.bps_mode === "rolling_60s" ? "最近 60 秒" : "本 block" }} {{ fmt(bps) }} BPS
       </template>
     </div>
   </div>

@@ -276,3 +276,34 @@ def test_no_iti_after_last_trial_and_zero_iti_skips() -> None:
     engine.begin(0.0)
     _hit(engine, 0.3)
     assert engine.advance(10.0) is not None  # straight to the next target
+
+
+def test_rolling_bps_samples_trial_ends_on_active_time() -> None:
+    engine = make_engine(bps_mode="rolling_60s", iti=5.0, trial_timeout=60.0)
+    first = engine.begin(0.0)
+    assert engine.live_bps is None
+
+    wrong = next(cell for cell in engine.layout.iter_cells() if cell != first.cell)
+    engine.update(0.5, *centre(engine, wrong), [1])
+    engine.update(1.0, *centre(engine), [1])
+    assert engine.live_bps == pytest.approx(4 / 60)
+    assert engine.summary(1.0)["bps"] == 0.0
+
+    assert engine.advance(6.0) is not None
+    engine.update(8.0, *centre(engine), [1])
+    assert engine.live_bps == pytest.approx(8 / 60)
+
+    assert engine.advance(13.0) is not None
+    assert engine.update(72.0, *centre(engine)).trial is None
+    assert engine.live_bps == pytest.approx(8 / 60)
+
+    result = engine.update(73.0, *centre(engine))
+    assert result.trial is not None and result.trial.outcome == "timeout"
+    # Active time is 63 s. The hit at exactly 3 s falls outside the window.
+    assert engine.live_bps == 0.0
+    assert engine.summary(73.0)["duration_s"] == pytest.approx(63.0)
+    assert engine.summary(73.0)["bps"] == pytest.approx(4 / 63)
+
+    next_block = make_engine(bps_mode="rolling_60s")
+    next_block.begin(100.0)
+    assert next_block.live_bps is None
