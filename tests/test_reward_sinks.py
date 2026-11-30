@@ -50,25 +50,24 @@ def test_build_reward_backend_selects_backend(tmp_path: Path) -> None:
         build_reward_backend(WebGridConfig(reward="bogus"), tmp_path)
 
 
-def test_dry_run_backend_records_exact_bytes(tmp_path: Path) -> None:
+def test_dry_run_backend_simulates_without_a_transport(tmp_path: Path) -> None:
     backend = build_reward_backend(WebGridConfig(reward="test"), tmp_path)
-    backend.deliver(backend.encode(50).transport)
-    backend.deliver(backend.encode(20).transport)
+    reward = backend.encode(50)
+    assert reward.transport is None
+    assert reward.audit.wire == ""
+    assert backend.deliver(reward.transport) is DeliveryStatus.SIMULATED
     backend.close()
-    assert (tmp_path / "reward_out.txt").read_text(encoding="utf-8") == (
-        "35 6E 32 00\n35 6E 14 00\n"
-    )
-    assert backend.dispatched == 2
+    assert not (tmp_path / "reward_out.txt").exists()
 
 
 def test_backend_validates_unit_range_and_pin() -> None:
-    backend = DryRunRewardBackend(None, pin=13)
+    backend = DryRunRewardBackend()
     with pytest.raises(ValueError, match="outside"):
         backend.validate(0)
     with pytest.raises(ValueError, match="outside"):
         backend.validate(65536)
     with pytest.raises(ValueError, match="reward_pin"):
-        DryRunRewardBackend(None, pin=159)
+        SerialRewardBackend("COM7", pin=159)
 
 
 def test_serial_backend_writes_timed_ttl_packet(

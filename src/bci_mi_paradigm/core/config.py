@@ -212,14 +212,15 @@ class BaseConfig:
             raise ValueError("reward_magnitude must be > 0")
         if not self.reward_unit.strip():
             raise ValueError("reward_unit must not be empty")
-        if self.reward == "serial" and not self.reward_port.strip():
-            raise ValueError("reward_port must not be empty in serial mode")
-        if not 300 <= self.reward_baud <= 2_000_000:
-            raise ValueError("reward_baud must be between 300 and 2000000")
-        if not MIN_REWARD_PIN <= self.reward_pin <= MAX_REWARD_PIN:
-            raise ValueError(
-                f"reward_pin must be between {MIN_REWARD_PIN} and {MAX_REWARD_PIN}"
-            )
+        if self.reward == "serial":
+            if not self.reward_port.strip():
+                raise ValueError("reward_port must not be empty in serial mode")
+            if not 300 <= self.reward_baud <= 2_000_000:
+                raise ValueError("reward_baud must be between 300 and 2000000")
+            if not MIN_REWARD_PIN <= self.reward_pin <= MAX_REWARD_PIN:
+                raise ValueError(
+                    f"reward_pin must be between {MIN_REWARD_PIN} and {MAX_REWARD_PIN}"
+                )
         if not isinstance(self.reward_device_config, Mapping):
             raise ValueError("reward_device_config must be a table")
 

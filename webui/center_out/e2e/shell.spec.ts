@@ -3,6 +3,62 @@ import { expect, test } from "@playwright/test";
 import { choose } from "./helpers";
 
 test.describe("control panel shell", () => {
+  test("restores the serial configuration after switching reward modes", async ({ page }) => {
+    await page.route("**/api/reward/test", (route) => {
+      const backend = route.request().postDataJSON().reward;
+      const status = backend === "test" ? "simulated" : "dispatched";
+      return route.fulfill({ json: { status, backend } });
+    });
+    await page.route("**/api/start", (route) => route.fulfill({ json: {} }));
+    await page.goto("/");
+    await choose(page, "reward", "test");
+    await choose(page, "reward", "serial");
+    const reward = page.locator(".device[data-device=reward]");
+    await expect(reward.locator(".status")).toContainText("COM_REWARD @ 57600");
+    const request = page.waitForRequest("**/api/reward/test");
+    await reward.getByRole("button", { name: "测试一次" }).click();
+    expect((await request).postDataJSON().reward_device_config).toEqual({
+      reward_port: "COM_REWARD",
+      reward_baud: 57600,
+      reward_pin: 8,
+    });
+
+    await reward.getByRole("button", { name: "设备配置…" }).click();
+    const dialog = page.locator(".n-dialog").filter({ hasText: "serial 设备配置" });
+    const baud = dialog.locator(".n-form-item").filter({ hasText: "波特率" }).locator("input");
+    await baud.fill("38400");
+    await baud.press("Tab");
+    const pin = dialog.locator(".n-form-item").filter({ hasText: "定时 TTL 引脚" }).locator("input");
+    await pin.fill("9");
+    await pin.press("Tab");
+    await dialog.getByRole("button", { name: "保存" }).click();
+
+    await choose(page, "reward", "off");
+    await choose(page, "reward", "serial");
+    await expect(reward.locator(".status")).toContainText("COM_REWARD @ 38400");
+    const startRequest = page.waitForRequest("**/api/start");
+    await page.getByRole("button", { name: "启动实验" }).click();
+    expect((await startRequest).postDataJSON().reward_device_config).toEqual({
+      reward_port: "COM_REWARD",
+      reward_baud: 38400,
+      reward_pin: 9,
+    });
+
+    const magnitude = page.locator("[data-field=reward_magnitude] input");
+    await magnitude.fill("125");
+    await magnitude.press("Tab");
+    await choose(page, "reward", "test");
+    const dryRun = page.waitForRequest("**/api/reward/test");
+    await reward.getByRole("button", { name: "测试一次" }).click();
+    expect((await dryRun).postDataJSON()).toMatchObject({
+      reward: "test",
+      reward_magnitude: 125,
+      reward_device_config: {},
+    });
+    await expect(reward.getByText("已模拟发放奖励", { exact: true })).toBeVisible();
+    await expect(reward.getByRole("button", { name: "设备配置…" })).toHaveCount(0);
+  });
+
   test("renders the parameter form from the server schema", async ({ page }) => {
     await page.goto("/");
 

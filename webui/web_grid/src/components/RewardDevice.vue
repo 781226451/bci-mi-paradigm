@@ -36,7 +36,7 @@ const statusText = computed(() => {
     return "奖励已关闭，不发送";
   }
   if (mode.value === "test") {
-    return "test 模式：只写入 reward_out.txt，不使用串口";
+    return "test 模式：记录模拟奖励";
   }
   if (current.error !== null) {
     return `${mode.value} 初始化失败：${current.error}`;

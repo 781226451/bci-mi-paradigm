@@ -166,21 +166,12 @@ class SerialPulseTransport:
     enqueued_at: float = 0.0
 
 
-@dataclass(frozen=True, slots=True)
-class TestTransport:
-    """Transport object owned by the dry-run backend."""
-
-    reward_id: int
-    packet: bytes
-    pin: int
-    duration_ms: int
-
-
 class DeliveryStatus(str, Enum):
     """Where one reward is in the host-side delivery pipeline."""
 
     QUEUED = "queued"
     DISPATCHED = "dispatched"
+    SIMULATED = "simulated"
     ERROR = "error"
     DROPPED = "dropped"
 
@@ -292,28 +283,17 @@ class OffRewardBackend:
 
 
 class DryRunRewardBackend:
-    """Dry run: records the exact timed-TTL bytes instead of sending them."""
+    """Simulate reward delivery for the session journal."""
 
     device_id = "test"
     capabilities = RewardCapabilities(
-        "test", UNIT, MIN_MAGNITUDE, MAX_MAGNITUDE, default_magnitude=50.0
+        "test",
+        UNIT,
+        MIN_MAGNITUDE,
+        MAX_MAGNITUDE,
+        default_magnitude=50.0,
     )
     active = True
-
-    def __init__(
-        self,
-        directory: Path | None = None,
-        *,
-        pin: int = DEFAULT_PIN,
-    ) -> None:
-        self.pin = _validate_pin(pin)
-        self.path: Path | None = None
-        if directory is not None:
-            directory.mkdir(parents=True, exist_ok=True)
-            self.path = directory / "reward_out.txt"
-        self.dispatched = 0
-        self.errors = 0
-        self.dropped = 0
 
     def validate(self, magnitude: float) -> None:
         _validate_magnitude(
@@ -325,43 +305,15 @@ class DryRunRewardBackend:
 
     def encode(self, magnitude: float, *, reward_id: int = 0) -> EncodedReward:
         self.validate(magnitude)
-        duration_ms = max(1, int(round(float(magnitude))))
-        packet = encode_timed_ttl(self.pin, duration_ms)
-        wire = format_packet(packet)
         return EncodedReward(
-            transport=TestTransport(
-                reward_id=reward_id,
-                packet=packet,
-                pin=self.pin,
-                duration_ms=duration_ms,
-            ),
-            audit=RewardAudit(
-                payload={
-                    "pin": self.pin,
-                    "duration_ms": duration_ms,
-                },
-                wire=wire,
-                description=f"timed_ttl pin={self.pin} duration={duration_ms}ms",
-                schema="timed_ttl/v1",
-            ),
+            transport=None,
+            audit=RewardAudit(description="Simulated reward", schema="simulated/v1"),
         )
 
     def deliver(self, transport: object) -> DeliveryStatus:
-        if not isinstance(transport, TestTransport):
+        if transport is not None:
             raise TypeError("test backend received an invalid transport")
-        wire = format_packet(transport.packet)
-        logger.info(
-            "[reward:test] {} (pin={}, duration={}ms)",
-            wire,
-            transport.pin,
-            transport.duration_ms,
-        )
-        if self.path is not None:
-            with self.path.open("a", encoding="utf-8") as handle:
-                handle.write(wire + "\n")
-                handle.flush()
-        self.dispatched += 1
-        return DeliveryStatus.DISPATCHED
+        return DeliveryStatus.SIMULATED
 
     def poll(self) -> list[DeliveryReport]:
         return []
@@ -463,20 +415,11 @@ class SerialRewardBackend:
         self.validate(magnitude)
         duration_ms = max(1, int(round(float(magnitude))))
         packet = encode_timed_ttl(self.pin, duration_ms)
-        wire = format_packet(packet)
         return EncodedReward(
-            transport=SerialPulseTransport(
-                reward_id=reward_id,
-                packet=packet,
-                pin=self.pin,
-                duration_ms=duration_ms,
-            ),
+            transport=SerialPulseTransport(reward_id, packet, self.pin, duration_ms),
             audit=RewardAudit(
-                payload={
-                    "pin": self.pin,
-                    "duration_ms": duration_ms,
-                },
-                wire=wire,
+                payload={"pin": self.pin, "duration_ms": duration_ms},
+                wire=format_packet(packet),
                 description=f"timed_ttl pin={self.pin} duration={duration_ms}ms",
                 schema="timed_ttl/v1",
             ),
@@ -816,9 +759,7 @@ def _build_serial(config: Any, device_config: dict[str, Any], directory: Path | 
 
 
 def _build_test(config: Any, device_config: dict[str, Any], directory: Path | None) -> RewardBackend:
-    return DryRunRewardBackend(
-        directory, pin=int(getattr(config, "reward_pin", DEFAULT_PIN))
-    )
+    return DryRunRewardBackend()
 
 
 def _build_off(config: Any, device_config: dict[str, Any], directory: Path | None) -> RewardBackend:
@@ -831,15 +772,20 @@ register_backend("off", OffRewardBackend.capabilities, _build_off)
 
 
 def device_config_defaults(config: Any) -> dict[str, Any]:
-    """Resolve legacy serial fields into the generic device-config mapping."""
+    """Resolve the selected backend's settings and legacy TTL defaults."""
     raw = dict(getattr(config, "reward_device_config", None) or {})
-    if getattr(config, "reward", None) == "serial":
+    kind = getattr(config, "reward", None)
+    if kind == "serial":
         raw = {
             "reward_port": getattr(config, "reward_port", "COM3"),
             "reward_baud": getattr(config, "reward_baud", DEFAULT_BAUD),
             "reward_pin": getattr(config, "reward_pin", DEFAULT_PIN),
             **raw,
         }
+    elif kind == "test":
+        raw.pop("reward_port", None)
+        raw.pop("reward_baud", None)
+        raw.pop("reward_pin", None)
     return raw
 
 

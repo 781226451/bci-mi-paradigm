@@ -17,8 +17,10 @@ from bci_mi_paradigm.panel import Station
 from bci_mi_paradigm.paradigms.web_grid.config import WebGridConfig
 from bci_mi_paradigm.reward.sink import (
     DeviceConfigField,
+    DeliveryStatus,
     OffRewardBackend,
     RewardCapabilities,
+    build_reward_backend,
     register_backend,
     serial_ports,
 )
@@ -75,6 +77,75 @@ def test_cli_device_config_and_precedence(tmp_path: Path) -> None:
     assert config.reward == "off"
 
 
+@pytest.mark.parametrize(
+    ("flags", "expected"),
+    [
+        ([], ("COM7", 9600, 8)),
+        (["--reward-port", "COM9"], ("COM9", 9600, 8)),
+        (
+            ["--reward-port", "COM9", "--reward-baud", "57600", "--reward-pin", "12"],
+            ("COM9", 57600, 12),
+        ),
+    ],
+)
+def test_cli_overrides_inline_serial_config(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    flags: list[str],
+    expected: tuple[str, int, int],
+) -> None:
+    path = write(
+        tmp_path / "reward.toml",
+        'reward_device_config = { reward_port = "COM7", '
+        "reward_baud = 9600, reward_pin = 8 }\n",
+    )
+    config = load_config(
+        build_parser().parse_args(["--device-config", str(path), *flags])
+    )
+    opened: list[tuple[str, int]] = []
+
+    def open_serial(port: str, baud: int, _write_timeout: float) -> FakePort:
+        opened.append((port, baud))
+        return FakePort()
+
+    monkeypatch.setattr("bci_mi_paradigm.reward.sink._open_serial", open_serial)
+    backend = build_reward_backend(config)
+    try:
+        port, baud, pin = expected
+        assert opened == [(port, baud)]
+        assert backend.encode(50).audit.payload["pin"] == pin
+    finally:
+        backend.close()
+
+
+def test_cli_dry_run_accepts_inline_serial_config(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    path = write(
+        tmp_path / "reward.toml",
+        'reward_device_config = { reward_port = "COM7", '
+        "reward_baud = 0, reward_pin = -1 }\n",
+    )
+
+    def unexpected_serial(*_args: object) -> None:
+        pytest.fail("dry run attempted to open the serial port")
+
+    monkeypatch.setattr(
+        "bci_mi_paradigm.reward.sink._open_serial", unexpected_serial
+    )
+    args = ["--device-config", str(path), "--reward", "test"]
+    config = load_config(build_parser().parse_args(args))
+    backend = build_reward_backend(config, tmp_path)
+    try:
+        reward = backend.encode(50)
+        assert reward.audit.wire == ""
+        assert backend.deliver(reward.transport) is DeliveryStatus.SIMULATED
+    finally:
+        backend.close()
+    assert not (tmp_path / "reward_out.txt").exists()
+
+
 def test_missing_device_config_file_is_an_error(tmp_path: Path) -> None:
     with pytest.raises(FileNotFoundError):
         load_config(
@@ -82,6 +153,105 @@ def test_missing_device_config_file_is_an_error(tmp_path: Path) -> None:
                 ["--device-config", str(tmp_path / "nope.toml")]
             )
         )
+
+
+@pytest.mark.parametrize(
+    ("flags", "expected"),
+    [
+        (["--reward-magnitude", "50"], ("serial", 50.0)),
+        (["--reward", "off"], ("off", 0.0)),
+    ],
+)
+def test_reward_config_validates_after_cli_overrides(
+    tmp_path: Path, flags: list[str], expected: tuple[str, float]
+) -> None:
+    path = write(
+        tmp_path / "experiment.toml", 'reward = "serial"\nreward_magnitude = 0\n'
+    )
+    config = load_config(build_parser().parse_args(["--config", str(path), *flags]))
+    assert (config.reward, config.reward_magnitude) == expected
+
+
+def test_panel_distinguishes_simulated_rewards_from_serial_packets(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    startup = {"reward_port": "COM7", "reward_baud": 38400, "reward_pin": 8}
+    station = Station(
+        "127.0.0.1",
+        0,
+        base_config=WebGridConfig(reward_device_config=startup),
+        open_browser=False,
+    )
+    port = FakePort()
+    opened: list[tuple[object, ...]] = []
+
+    def open_serial(*args: object) -> FakePort:
+        opened.append(args)
+        return port
+
+    monkeypatch.setattr("bci_mi_paradigm.reward.sink._open_serial", open_serial)
+    try:
+        params = {"reward_magnitude": 257.5}
+        serial = station.reward_self_test({**params, "reward": "serial"})
+        dry_run = station.reward_self_test({**params, "reward": "test"})
+        wire = "35 69 02 01"
+        assert serial["command"] == wire
+        assert dry_run["command"] == ""
+        assert dry_run["status"] == "simulated"
+        assert port.wait_for(bytes.fromhex(wire)) == [bytes.fromhex(wire)]
+
+        direct = WebGridConfig(reward="test", reward_device_config=startup)
+        session = WebGridConfig.from_dict(station.start({**params, "reward": "test"}))
+        assert session.reward_device_config == {}
+        for config in (direct, session):
+            backend = build_reward_backend(config, tmp_path)
+            try:
+                assert backend.deliver(backend.encode(257.5).transport) is DeliveryStatus.SIMULATED
+            finally:
+                backend.close()
+        assert not (tmp_path / "reward_out.txt").exists()
+        assert len(opened) == 1
+    finally:
+        station.close()
+
+
+def test_panel_merges_partial_reward_overrides(monkeypatch: pytest.MonkeyPatch) -> None:
+    startup = {"reward_port": "COM7", "reward_baud": 38400, "reward_pin": 8}
+    station = Station(
+        "127.0.0.1",
+        0,
+        base_config=WebGridConfig(reward_device_config=startup),
+        open_browser=False,
+    )
+    opened: list[tuple[str, int]] = []
+
+    def open_serial(port: str, baud: int, _write_timeout: float) -> FakePort:
+        opened.append((port, baud))
+        return FakePort()
+
+    monkeypatch.setattr("bci_mi_paradigm.reward.sink._open_serial", open_serial)
+    try:
+        assert station.reward_status()["port"] == "COM7"
+        assert station.reward_status()["baud"] == 38400
+        station.connect_reward(port="COM8")
+        assert station.disconnect_reward()["port"] == "COM7"
+        assert station.reward_self_test({"reward_device_config": {}})["port"] == "COM7"
+
+        payload = {"reward_device_config": {"reward_port": "COM9"}}
+        result = station.reward_self_test(payload)
+        assert opened == [("COM7", 38400), ("COM9", 38400)]
+        assert result["command"] == "35 69 32 00"
+        config = station.start(payload)
+        effective = {**startup, "reward_port": "COM9"}
+        assert config["reward_device_config"] == effective
+
+        station._begin_run(WebGridConfig.from_dict(config), "web")
+        assert station.reward_status()["port"] == "COM9"
+        form = station.run_config()
+        assert form["reward_device_config"] == effective
+        assert form["base_reward_device_config"] == startup
+    finally:
+        station.close()
 
 
 # ---------------------------------------------------------------- port list
@@ -176,10 +346,10 @@ def test_reward_self_test_in_dry_run_mode(station: Station) -> None:
     )
     assert status == 200
     assert payload["backend"] == "test"
-    assert payload["command"] == "35 6E 28 00"
+    assert payload["command"] == ""
     assert payload["magnitude"] == 40.0
     assert payload["unit"] == "pulse_ms"
-    assert payload["status"] == "dispatched"
+    assert payload["status"] == "simulated"
 
 
 class FakePort:

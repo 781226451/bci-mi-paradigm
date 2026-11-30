@@ -79,6 +79,8 @@ interface ConfigStore {
   starting: boolean;
 }
 
+const rewardDeviceConfigs = new Map<string, Record<string, unknown>>();
+
 export const form = reactive<ConfigStore>({
   loaded: false,
   schema: [],
@@ -161,14 +163,18 @@ export function applyRewardForm(
 }
 
 export function setValue(name: string, value: string | number | boolean): void {
+  const previousReward = String(form.values.reward ?? "");
   form.values[name] = value;
   form.sources[name] = "webui";
   delete form.sourceFiles[name];
-  if (name === "reward") {
-    form.rewardDeviceConfig = defaultDeviceConfig(String(value));
-    // A device change also changes the physical unit, so keep the old number
-    // would silently reinterpret it (1 pellet != 1 pulse_ms).
-    applyRewardForm(String(value), { resetMagnitude: true });
+  if (name === "reward" && String(value) !== previousReward) {
+    const kind = String(value);
+    rewardDeviceConfigs.set(previousReward, form.rewardDeviceConfig);
+    form.rewardDeviceConfig = rewardDeviceConfigs.get(kind) ?? defaultDeviceConfig(kind);
+    const betweenTtlModes =
+      (previousReward === "serial" && kind === "test") ||
+      (previousReward === "test" && kind === "serial");
+    applyRewardForm(kind, { resetMagnitude: !betweenTtlModes });
   }
 }
 
@@ -177,6 +183,7 @@ export function resetConfig(): void {
   form.sources = { ...form.baseSources };
   form.sourceFiles = { ...form.baseSourceFiles };
   form.rewardDeviceConfig = { ...form.baseRewardDeviceConfig };
+  rewardDeviceConfigs.clear();
   applyRewardForm(String(form.values.reward ?? ""));
   form.error = "";
   form.message = "";
@@ -206,6 +213,7 @@ export async function loadConfig(): Promise<void> {
       reward_devices?: Record<string, RewardDeviceSchema>;
       reward_forms?: Record<string, RewardFormSchema>;
       reward_device_config?: Record<string, unknown>;
+      base_reward_device_config?: Record<string, unknown>;
       control: boolean;
     };
     form.schema = data.schema;
@@ -223,7 +231,11 @@ export async function loadConfig(): Promise<void> {
     form.rewardDevices = { ...(data.reward_devices ?? {}) };
     form.rewardForms = { ...(data.reward_forms ?? {}) };
     form.rewardDeviceConfig = { ...(data.reward_device_config ?? {}) };
-    form.baseRewardDeviceConfig = { ...(data.reward_device_config ?? {}) };
+    form.baseRewardDeviceConfig = {
+      ...(data.base_reward_device_config ?? data.reward_device_config ?? {}),
+    };
+    rewardDeviceConfigs.clear();
+    rewardDeviceConfigs.set(String(form.baseValues.reward ?? ""), form.baseRewardDeviceConfig);
     applyRewardForm(String(form.values.reward ?? ""));
     form.control = data.control;
     form.loaded = true;

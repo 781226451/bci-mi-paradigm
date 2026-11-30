@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 
 import pytest
+from loguru import logger
 
 from bci_mi_paradigm.app.cli_args import build_parser, load_config
 from bci_mi_paradigm.panel import form_schema
@@ -34,7 +35,7 @@ def make_reporter(tmp_path: Path, **config: object) -> Reporter:
     )
     recorder = SessionRecorder(cfg, trial_fields=TRIAL_FIELDS)
     layout = Layout.create(800, 600, cfg.rows, cfg.cols)
-    backend = DryRunRewardBackend(recorder.dir, pin=cfg.reward_pin)
+    backend = DryRunRewardBackend()
     reporter = Reporter(
         cfg, layout, recorder=recorder, reward_backend=backend
     )
@@ -46,12 +47,17 @@ def test_reward_system_writes_csv_event_and_counters(tmp_path: Path) -> None:
     reporter = make_reporter(
         tmp_path, reward="test", reward_magnitude=40.0
     )
-    reporter.reward_system.deliver(
-        1.5, RewardDecision(reason="hit"), trial_index=3
-    )
-    reporter.reward_system.deliver(
-        2.5, RewardDecision(reason="hit"), trial_index=4
-    )
+    messages: list[str] = []
+    log_sink = logger.add(messages.append, format="{message}")
+    try:
+        reporter.reward_system.deliver(
+            1.5, RewardDecision(reason="hit"), trial_index=3
+        )
+        reporter.reward_system.deliver(
+            2.5, RewardDecision(reason="hit"), trial_index=4
+        )
+    finally:
+        logger.remove(log_sink)
     recorder = reporter.recorder
 
     with recorder.rewards_path.open(encoding="utf-8-sig", newline="") as handle:
@@ -60,14 +66,11 @@ def test_reward_system_writes_csv_event_and_counters(tmp_path: Path) -> None:
     assert rows[0]["magnitude"] == "40.0"
     assert rows[0]["unit"] == "pulse_ms"
     assert rows[0]["device_id"] == "test"
-    assert json.loads(rows[0]["payload"]) == {
-        "pin": 13,
-        "duration_ms": 40,
-    }
-    assert rows[0]["wire"] == "35 6E 28 00"
-    assert rows[0]["payload_schema"] == "timed_ttl/v1"
-    assert rows[0]["description"] == "timed_ttl pin=13 duration=40ms"
-    assert rows[0]["status"] == "dispatched"
+    assert json.loads(rows[0]["payload"]) == {}
+    assert rows[0]["wire"] == ""
+    assert rows[0]["payload_schema"] == "simulated/v1"
+    assert rows[0]["description"] == "Simulated reward"
+    assert rows[0]["status"] == "simulated"
     assert rows[0]["error"] == ""
     assert rows[0]["reason"] == "hit"
     assert rows[0]["trial_index"] == "3"
@@ -81,25 +84,27 @@ def test_reward_system_writes_csv_event_and_counters(tmp_path: Path) -> None:
     detail = json.loads(rewards[0]["detail"])
     assert detail["magnitude"] == 40.0
     assert detail["device_id"] == "test"
-    assert detail["wire"] == "35 6E 28 00"
-    assert detail["payload_schema"] == "timed_ttl/v1"
-    assert detail["description"] == "timed_ttl pin=13 duration=40ms"
-    assert detail["status"] == "dispatched"
+    assert detail["wire"] == ""
+    assert detail["payload_schema"] == "simulated/v1"
+    assert detail["description"] == "Simulated reward"
+    assert detail["status"] == "simulated"
     assert detail["reward_id"] == 1
 
     assert reporter.reward_system.accepted == 2
-    assert reporter.reward_system.dispatched == 2
+    assert reporter.reward_system.dispatched == 0
+    assert reporter.reward_system.state().as_dict()["simulated"] == 2
     assert reporter.reward_system.total == pytest.approx(80.0)
-    # The dry-run backend also wrote the wire bytes.
-    assert (recorder.dir / "reward_out.txt").read_text(encoding="utf-8").count(
-        "35 6E 28 00"
-    ) == 2
+    assert not (recorder.dir / "reward_out.txt").exists()
+    assert [message.strip() for message in messages] == [
+        "Simulated reward: trial=3, magnitude=40 pulse_ms, reason=hit",
+        "Simulated reward: trial=4, magnitude=40 pulse_ms, reason=hit",
+    ]
     reporter.close()
     recorder.close()
 
 
-def test_reporter_without_recorder_still_delivers(tmp_path: Path) -> None:
-    backend = DryRunRewardBackend(tmp_path, pin=13)
+def test_reporter_without_recorder_still_simulates() -> None:
+    backend = DryRunRewardBackend()
     reporter = Reporter(
         WebGridConfig(reward="test"),
         Layout.create(800, 600, 4, 4),
@@ -107,7 +112,7 @@ def test_reporter_without_recorder_still_delivers(tmp_path: Path) -> None:
         reward_backend=backend,
     )
     reporter.reward_system.deliver(0.5, RewardDecision(reason="hit"))
-    assert backend.dispatched == 1
+    assert reporter.reward_system.state().simulated == 1
     assert reporter.reward_system.total == pytest.approx(50.0)
     reporter.close()
 
@@ -321,7 +326,7 @@ def test_reward_system_rejects_a_unit_the_backend_does_not_support() -> None:
     with pytest.raises(ValueError, match="reward_unit"):
         RewardSystem(
             WebGridConfig(reward="test", reward_unit="pulse_ms"),
-            backend=VolumeBackend(None),
+            backend=VolumeBackend(),
         )
 
 
@@ -335,7 +340,8 @@ def test_reward_config_validation() -> None:
     with pytest.raises(ValueError, match="reward device"):
         WebGridConfig(reward=" ").validate()
     with pytest.raises(ValueError, match="reward_pin"):
-        WebGridConfig(reward="test", reward_pin=159).validate()
+        WebGridConfig(reward="serial", reward_pin=159).validate()
+    WebGridConfig(reward="test", reward_port="", reward_baud=0, reward_pin=159).validate()
     with pytest.raises(ValueError, match="reward_magnitude"):
         WebGridConfig(reward="test", reward_magnitude=0).validate()
     with pytest.raises(ValueError, match="reward_unit"):

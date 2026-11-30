@@ -43,6 +43,7 @@ class RewardState:
     dropped: int
     pending: int
     unit: str
+    simulated: int = 0
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -50,6 +51,7 @@ class RewardState:
             "total": self.total,
             "dispatched": self.dispatched,
             "dispatched_total": self.dispatched_total,
+            "simulated": self.simulated,
             "errors": self.errors,
             "dropped": self.dropped,
             "pending": self.pending,
@@ -62,6 +64,18 @@ StateCallback = Callable[[RewardState], None]
 
 DeliveryJournal = Callable[[DeliveryReport], None]
 """Called for each asynchronous backend outcome."""
+
+
+def log_simulated_reward(
+    *, magnitude: float, unit: str, reason: str, trial_index: int | None = None
+) -> None:
+    logger.info(
+        "Simulated reward: trial={}, magnitude={:g} {}, reason={}",
+        trial_index if trial_index is not None else "-",
+        magnitude,
+        unit,
+        reason,
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -77,7 +91,7 @@ class RewardRecord:
     description: str
     payload_schema: str
     reason: str
-    status: str = "queued"  # queued | dispatched | error | dropped
+    status: str = "queued"  # queued | dispatched | simulated | error | dropped
     error: str | None = None
 
     def as_detail(self) -> dict[str, Any]:
@@ -135,6 +149,7 @@ class RewardSystem:
         self.total = 0.0
         self.dispatched = 0
         self.dispatched_total = 0.0
+        self.simulated = 0
         self.errors = 0
         self.dropped = 0
         self._next_id = 0
@@ -160,6 +175,7 @@ class RewardSystem:
             dropped=self.dropped,
             pending=len(self._pending),
             unit=self.unit,
+            simulated=self.simulated,
         )
 
     def _notify(self) -> None:
@@ -230,12 +246,22 @@ class RewardSystem:
             status=status.value,
             error=error,
         )
-        if status in (DeliveryStatus.QUEUED, DeliveryStatus.DISPATCHED):
+        if status in (
+            DeliveryStatus.QUEUED, DeliveryStatus.DISPATCHED, DeliveryStatus.SIMULATED
+        ):
             self.accepted += 1
             self.total += magnitude
         if status == DeliveryStatus.DISPATCHED:
             self.dispatched += 1
             self.dispatched_total += magnitude
+        elif status == DeliveryStatus.SIMULATED:
+            self.simulated += 1
+            log_simulated_reward(
+                magnitude=magnitude,
+                unit=self.unit,
+                reason=decision.reason,
+                trial_index=trial_index,
+            )
         elif status == DeliveryStatus.QUEUED:
             self._pending[reward_id] = magnitude
         elif status == DeliveryStatus.DROPPED:

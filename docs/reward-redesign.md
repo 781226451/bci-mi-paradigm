@@ -3,6 +3,8 @@
 > 2026-11-27 实现更新：串口后端已改为 Pump_arduino 的 4 字节 timed-TTL 协议
 > （`0x35, 97+pin, uint16le(duration_ms)`），设备配置使用 `reward_pin` 取代
 > 旧的 `reward_amount`。本文中涉及 `reward_amount` 的段落是历史设计记录。
+> 当前 `test` 后端输出模拟奖励日志，以 `simulated` 状态记录在通用会话数据中。
+> 下文关于 `test` 输出 `reward_out.txt` 的内容是历史设计记录。
 
 > 状态：已实现（`refactor/reward-system`，未合并）
 > 基线：`dev`（`b891f3a`）

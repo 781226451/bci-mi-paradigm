@@ -41,7 +41,9 @@ const items = computed(() => {
         "（ITI 不计；Nuyujukian 2021, Eqn. 2；无 delete 键故用 log2 N）",
     },
     { label: "奖励请求", value: String(station.state.reward_count ?? 0), color: "var(--purple)" },
-    { label: "已下发", value: String(station.state.reward_dispatched ?? 0), color: "var(--purple)" },
+    station.state.reward_mode === "test"
+      ? { label: "已模拟发放奖励", value: String(station.state.reward_simulated ?? 0), color: "var(--purple)" }
+      : { label: "已下发", value: String(station.state.reward_dispatched ?? 0), color: "var(--purple)" },
     { label: `累计请求${unit}`, value: String(station.state.reward_total ?? 0), color: "var(--purple)" },
     { label: "奖励错误", value: String(station.state.reward_errors ?? 0), color: "var(--red)" },
     { label: "奖励丢弃", value: String(station.state.reward_dropped ?? 0), color: "var(--orange)" },

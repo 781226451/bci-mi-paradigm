@@ -35,6 +35,7 @@ from ..paradigms import (
     paradigm_names,
 )
 from ..reward.sink import (
+    device_config_defaults,
     reward_devices,
     reward_units,
     validate_device_config,
@@ -339,8 +340,7 @@ def build_parser(
     reward.add_argument(
         "--reward",
         choices=reward_devices(),
-        help="reward device (default: serial); 'test' writes the bytes to "
-        "reward_out.txt instead of a serial port",
+        help="reward device (default: serial); 'test' logs simulated rewards",
     )
     reward.add_argument("--reward-port", help="serial port (default: COM3)")
     reward.add_argument(
@@ -475,7 +475,7 @@ def load_config_resolved(
     if args.config:
         table = read_config_table(args.config, resolved.config_class)
         _reject_device_keys_in_config(args.config, table, resolved)
-        config = resolved.config_class.from_dict(table)
+        config = dataclasses.replace(config, **table)
         logger.info(
             "configuration file {}: {} key(s)", args.config, len(table)
         )
@@ -527,7 +527,15 @@ def load_config_resolved(
     if config.reward == "off":
         config = dataclasses.replace(config, reward_device_config={})
     else:
-        validate_device_config(config.reward, config.reward_device_config)
+        if config.reward in ("serial", "test") and config.reward_device_config:
+            # The backend prefers the inline table over the legacy fields.
+            # Keep explicit CLI overrides when a setting exists in both.
+            device_config = dict(config.reward_device_config)
+            for name in ("reward_port", "reward_baud", "reward_pin"):
+                if name in device_config and name in overrides:
+                    device_config[name] = overrides[name]
+            config = dataclasses.replace(config, reward_device_config=device_config)
+        validate_device_config(config.reward, device_config_defaults(config))
         validate_reward_selection(
             config.reward, config.reward_unit, config.reward_magnitude
         )
