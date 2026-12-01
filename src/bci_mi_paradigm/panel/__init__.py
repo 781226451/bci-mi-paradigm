@@ -8,20 +8,26 @@ files from ``<paradigm>.webui/static`` and never bundles a UI of its own.
 
 Endpoints:
 
-======  ==================================================================
-GET     ``/``            the page (parameter form + live monitoring)
-GET     ``/events``      Server-Sent Events stream (live updates)
-GET     ``/api/state``   full JSON snapshot (scripts, debugging)
-GET     ``/api/config``  form schema, defaults and the last used values
-POST    ``/api/start``   validate the submitted parameters and start a run
-POST    ``/api/stop``    abort the running session (same as pressing Esc)
-POST    ``/api/lsl``     enable/disable the LSL state stream
-======  ==================================================================
+======  ==========================================  ==============================
+GET     ``/``                                       the page
+GET     ``/events``                                 Server-Sent Events (live state)
+GET     ``/api/state``                              full JSON snapshot
+GET     ``/api/config``                             form schema, draft values and sources
+GET     ``/api/runs/<id>/session-config``           download a run's snapshot
+POST    ``/api/start``                              start a run (edits over the draft)
+POST    ``/api/stop``                               abort the running session
+POST    ``/api/lsl``                                switch the state stream while running
+POST    ``/api/devices/validate``                   check a device dialog
+POST    ``/api/reward/test``                        send one test reward
+POST    ``/api/config/import``                      layer a TOML file over the draft
+POST    ``/api/config/reset``                       restore the process configuration
+POST    ``/api/config/export?format=...``           download experiment/device/session TOML
+======  ==========================================  ==============================
 
 Modules:
 
-``schema``      parameter form description and validation
-``state``       run queue, live snapshot, per-run ``SessionView``
+``schema``      form groups and device dialogs generated from the declarations
+``state``       draft configuration, run queue, live snapshot, ``SessionView``
 ``server``      HTTP routes, SSE stream and the page asset
 ``lsl_state``   the LSL state stream publisher
 
@@ -33,7 +39,7 @@ never disturbs stimulus timing.
 from __future__ import annotations
 
 from .lsl_state import LslStatePublisher
-from .schema import coerce_params, fields_by_name, form_groups, form_schema
+from .schema import form_field_names, form_groups, form_schema
 from .server import start_station
 from .state import SessionView, Station
 
@@ -41,8 +47,7 @@ __all__ = [
     "LslStatePublisher",
     "SessionView",
     "Station",
-    "coerce_params",
-    "fields_by_name",
+    "form_field_names",
     "form_groups",
     "form_schema",
     "start_station",
