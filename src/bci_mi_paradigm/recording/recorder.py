@@ -49,10 +49,11 @@ _REWARD_FIELDS = [
     "monotonic_s",
     "magnitude",
     "unit",
-    "amount",
-    "duration_ms",
-    "backend",
-    "command",
+    "device_id",
+    "payload",
+    "wire",
+    "description",
+    "payload_schema",
     "status",
     "error",
     "reason",
@@ -63,6 +64,7 @@ _REWARD_DELIVERY_FIELDS = [
     "subject",
     "session_id",
     "block",
+    "device_id",
     "reward_id",
     "status",
     "error",
@@ -73,6 +75,14 @@ _REWARD_DELIVERY_FIELDS = [
 
 def _utc_now() -> str:
     return datetime.now(UTC).isoformat(timespec="milliseconds")
+
+
+def _payload_text(payload: object) -> str:
+    if payload is None:
+        return ""
+    if isinstance(payload, str):
+        return payload
+    return json.dumps(payload, ensure_ascii=False, default=str)
 
 
 class SessionRecorder:
@@ -221,10 +231,11 @@ class SessionRecorder:
         *,
         magnitude: float,
         unit: str,
-        amount: int | None,
-        duration_ms: int | None,
-        backend: str,
-        command: str,
+        device_id: str,
+        payload: object,
+        wire: str,
+        description: str,
+        payload_schema: str,
         status: str,
         error: str | None,
         reason: str = "",
@@ -245,10 +256,11 @@ class SessionRecorder:
                 "monotonic_s": f"{t:.6f}",
                 "magnitude": magnitude,
                 "unit": unit,
-                "amount": amount if amount is not None else "",
-                "duration_ms": duration_ms if duration_ms is not None else "",
-                "backend": backend,
-                "command": command,
+                "device_id": device_id,
+                "payload": _payload_text(payload),
+                "wire": wire,
+                "description": description,
+                "payload_schema": payload_schema,
                 "status": status,
                 "error": error or "",
                 "reason": reason,
@@ -259,6 +271,7 @@ class SessionRecorder:
     def reward_delivery(
         self,
         *,
+        device_id: str,
         reward_id: int,
         status: str,
         error: str | None,
@@ -273,6 +286,7 @@ class SessionRecorder:
                 "subject": self.config.subject,
                 "session_id": self.session_id,
                 "block": self.block,
+                "device_id": device_id,
                 "reward_id": reward_id,
                 "status": status,
                 "error": error or "",

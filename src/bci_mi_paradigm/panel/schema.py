@@ -16,9 +16,11 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-from ..core.config import BaseConfig
+from ..core.config import BaseConfig, parse_config_int
 from ..core.paradigm import Paradigm
-from ..core.settings import REWARD_MODES, REWARD_UNITS, THEMES
+from ..core.reward_config import RewardSchemas, reward_devices, reward_units
+from ..reward.sink import get_reward_catalog
+from ..core.settings import THEMES
 from ..paradigms import get_paradigm
 
 # ----------------------------------------------------------------------
@@ -78,11 +80,11 @@ _FORM: tuple[dict[str, Any], ...] = (
     {"name": "lsl", "label": "发布 LSL 标记", "type": "bool", "group": "标记"},
     {"name": "lsl_stream", "label": "标记流名称", "type": "text", "group": "标记"},
     # --- reward part 1: the external device -----------------------------
-    # Port, baud rate and the firmware amount are protocol details of the
-    # device, so they are asked for in the "连接…" dialog / device TOML.
-    {"name": "reward", "label": "交付方式", "type": "choice",
-     "options": list(REWARD_MODES), "group": "奖励设备",
-     "hint": "serial = 每个 session 打开串口；test = 只写文件；off = 不发"},
+    # Port, baud rate and the timed-TTL pin are protocol details of the
+    # device, so they are asked for in the "设备配置…" dialog / device TOML.
+    {"name": "reward", "label": "奖励设备", "type": "choice",
+     "group": "奖励设备",
+     "hint": "选择当前 session 使用的 reward backend"},
     # --- reward part 2: the schedule and magnitude -----------------------
     {"name": "reward_policy", "label": "发放策略", "type": "choice",
      "options": ["per_hit", "ratio", "none"], "group": "奖励策略",
@@ -90,10 +92,10 @@ _FORM: tuple[dict[str, Any], ...] = (
     {"name": "reward_ratio", "label": "每 N 次命中 (ratio)", "type": "int",
      "min": 1, "max": 100, "group": "奖励策略"},
     {"name": "reward_magnitude", "label": "奖励强度", "type": "float", "min": 1,
-     "max": 5000, "step": 1, "group": "奖励策略",
+     "max": 65535, "step": 1, "group": "奖励策略",
      "hint": "物理量；单位由奖励设备决定"},
     {"name": "reward_unit", "label": "强度单位", "type": "choice",
-     "options": list(REWARD_UNITS), "group": "奖励策略"},
+     "group": "奖励策略"},
 )
 
 # Group order after the paradigm's own groups.
@@ -106,12 +108,21 @@ def _paradigm(paradigm: Paradigm | None = None) -> Paradigm:
     return paradigm or get_paradigm()
 
 
-def form_schema(paradigm: Paradigm | None = None) -> list[dict[str, Any]]:
+def form_schema(
+    paradigm: Paradigm | None = None, *, reward_schemas: RewardSchemas | None = None
+) -> list[dict[str, Any]]:
     """Field descriptions, in display order, with their group."""
     resolved = _paradigm(paradigm)
+    schemas = get_reward_catalog().schemas if reward_schemas is None else reward_schemas
     session = [dict(field) for field in _FORM if field["group"] == _SESSION_GROUP]
     rest = [dict(field) for field in _FORM if field["group"] != _SESSION_GROUP]
-    return session + [dict(field) for field in resolved.form_fields] + rest
+    fields = session + [dict(field) for field in resolved.form_fields] + rest
+    for field in fields:
+        if field["name"] == "reward":
+            field["options"] = list(reward_devices(schemas))
+        elif field["name"] == "reward_unit":
+            field["options"] = list(reward_units(schemas))
+    return fields
 
 
 def form_groups(paradigm: Paradigm | None = None) -> list[str]:
@@ -120,19 +131,25 @@ def form_groups(paradigm: Paradigm | None = None) -> list[str]:
     return [_SESSION_GROUP, *resolved.form_groups, *BASE_GROUPS]
 
 
-def fields_by_name(paradigm: Paradigm | None = None) -> dict[str, dict[str, Any]]:
+def fields_by_name(
+    paradigm: Paradigm | None = None, *, reward_schemas: RewardSchemas | None = None
+) -> dict[str, dict[str, Any]]:
     """Form entries keyed by config field name."""
-    return {field["name"]: field for field in form_schema(paradigm)}
+    return {field["name"]: field for field in form_schema(paradigm, reward_schemas=reward_schemas)}
 
 
 def coerce_params(
     payload: Mapping[str, Any],
     base: BaseConfig,
     paradigm: Paradigm | None = None,
+    *,
+    validate: bool = True,
+    reward_schemas: RewardSchemas | None = None,
 ) -> BaseConfig:
-    """Build a validated config from form values layered over ``base``."""
+    """Layer form values over ``base``, validating unless more fields must be merged."""
     resolved = _paradigm(paradigm)
-    fields = fields_by_name(resolved)
+    schemas = get_reward_catalog().schemas if reward_schemas is None else reward_schemas
+    fields = fields_by_name(resolved, reward_schemas=schemas)
     unknown = sorted(set(payload) - set(fields))
     if unknown:
         raise ValueError(f"未知参数: {', '.join(unknown)}")
@@ -143,11 +160,17 @@ def coerce_params(
         try:
             if kind == "bool":
                 values[name] = bool(raw)
+            elif name == "reward_ratio":
+                values[name] = parse_config_int(raw, name)
             elif kind == "int":
                 values[name] = int(raw)
             elif kind == "float":
+                if name == "reward_magnitude" and isinstance(raw, bool):
+                    raise ValueError("reward_magnitude must be a number")
                 values[name] = float(raw)
             elif kind == "choice":
+                if name in ("reward", "reward_policy", "reward_unit") and not isinstance(raw, str):
+                    raise ValueError(f"{name} must be a string")
                 text = str(raw)
                 options: Sequence[str] = field["options"]
                 if text not in options:
@@ -155,8 +178,9 @@ def coerce_params(
                 values[name] = text
             else:
                 values[name] = str(raw).strip()
-        except (TypeError, ValueError) as exc:
+        except (TypeError, ValueError, OverflowError) as exc:
             raise ValueError(f"{field['label']}: {exc}") from exc
     config = type(base)(**{**base.to_dict(), **values})
-    config.validate()
+    if validate:
+        config.validate(reward_schemas=schemas)
     return config

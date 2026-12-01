@@ -69,6 +69,7 @@ export interface StationState {
   reward_count?: number | null;
   reward_total?: number | null;
   reward_dispatched?: number | null;
+  reward_simulated?: number | null;
   reward_unit?: string | null;
   reward_errors?: number | null;
   reward_dropped?: number | null;

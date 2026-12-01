@@ -1,8 +1,215 @@
 import { expect, test } from "@playwright/test";
 
-import { choose } from "./helpers";
+import { choose, numberInput } from "./helpers";
 
 test.describe("control panel shell", () => {
+  test("restores reward magnitudes and accepts the device's fractional step", async ({ page }) => {
+    await page.route("**/api/config", async (route) => {
+      const response = await route.fetch();
+      const config = await response.json();
+      config.values = { ...config.values, reward: "off", reward_magnitude: 0 };
+      config.base_values = { ...config.base_values, reward: "serial", reward_magnitude: 180 };
+      config.base_sources.reward_magnitude = "config";
+      config.base_source_files.reward_magnitude = "experiment.toml";
+      const field = (config.schema as { name: string; options?: string[] }[]).find(
+        (item) => item.name === "reward",
+      );
+      if (field) field.options = [...(field.options ?? []), "micro"];
+      config.reward_forms.micro = {
+        kind: "micro",
+        unit: "uL",
+        magnitude: {
+          label: "奖励强度",
+          type: "float",
+          min: 0.001,
+          max: 1,
+          step: 0.001,
+          default: 0.002,
+        },
+        config_fields: [],
+      };
+      await route.fulfill({ response, json: config });
+    });
+    await page.route("**/api/start", (route) => route.fulfill({ json: {} }));
+    await page.goto("/");
+
+    const field = page.locator("[data-field=reward_magnitude]");
+    const magnitude = field.locator("input");
+    await choose(page, "reward", "serial");
+    await expect(magnitude).toHaveValue("180");
+    await choose(page, "reward", "test");
+    await expect(magnitude).toHaveValue("180");
+    await choose(page, "reward", "off");
+    await expect(magnitude).toHaveValue("0");
+    await choose(page, "reward", "serial");
+    await expect(magnitude).toHaveValue("180");
+    await expect(field.locator(".source")).toHaveAttribute("title", /experiment\.toml/);
+
+    await choose(page, "reward", "micro");
+    await expect(magnitude).toHaveValue("0.002");
+    await magnitude.fill("0.003");
+    await magnitude.press("Tab");
+    await expect(magnitude).toHaveValue("0.003");
+    await magnitude.press("ArrowUp");
+    await expect(magnitude).toHaveValue("0.004");
+    await choose(page, "reward", "serial");
+    await expect(magnitude).toHaveValue("180");
+    await choose(page, "reward", "micro");
+    await expect(magnitude).toHaveValue("0.004");
+
+    const [request] = await Promise.all([
+      page.waitForRequest("**/api/start"),
+      page.getByRole("button", { name: "启动实验" }).click(),
+    ]);
+    expect(request.postDataJSON()).toMatchObject({
+      reward: "micro",
+      reward_unit: "uL",
+      reward_magnitude: 0.004,
+    });
+  });
+
+  test("device configuration keeps invalid values in the dialog for correction", async ({ page }) => {
+    await page.goto("/");
+    await numberInput(page, "reward_magnitude", "45");
+    const reward = page.locator(".device[data-device=reward]");
+    await reward.getByRole("button", { name: "设备配置…" }).click();
+    const dialog = page.locator(".n-dialog").filter({ hasText: "serial 设备配置" });
+    const field = dialog.locator(".n-form-item").filter({ hasText: "定时 TTL 引脚" });
+    const pin = field.locator("input");
+    const save = dialog.getByRole("button", { name: "保存" });
+    await pin.fill("8.5");
+    await pin.press("Tab");
+    const [validation] = await Promise.all([
+      page.waitForRequest("**/api/reward/config/validate"),
+      save.click(),
+    ]);
+    expect(validation.postDataJSON()).toMatchObject({
+      reward: "serial",
+      reward_unit: "pulse_ms",
+      reward_magnitude: 45,
+    });
+    await expect(field.getByText("reward_pin must be an integer")).toBeVisible();
+    await expect(pin).toHaveValue("8.5");
+    await expect(reward.getByText("serial 设备配置已保存", { exact: false })).toHaveCount(0);
+
+    await pin.fill("9");
+    await pin.press("Tab");
+    await page.route("**/api/reward/config/validate", (route) => route.fulfill({
+      status: 400,
+      json: { field: "reward_magnitude", error: "Selected device rejects this magnitude" },
+    }), { times: 1 });
+    await save.click();
+    await expect(dialog.getByRole("alert")).toHaveText("Selected device rejects this magnitude");
+    await save.click();
+    await expect(dialog).toBeHidden();
+    await expect(reward.getByText("serial 设备配置已保存", { exact: false })).toBeVisible();
+  });
+
+  test("disables reward controls on a read-only panel", async ({ page }) => {
+    await page.route("**/api/config", async (route) => {
+      const response = await route.fetch();
+      const config = await response.json();
+      await route.fulfill({ response, json: { ...config, control: false } });
+    });
+    await page.goto("/");
+
+    const reward = page.locator(".device[data-device=reward]");
+    await expect(reward.locator(".status")).toBeVisible();
+    await expect(reward.getByRole("button", { name: "设备配置…" })).toBeDisabled();
+    await expect(reward.getByRole("button", { name: "测试一次" })).toBeDisabled();
+  });
+
+  for (const startupMode of ["test", "off"]) {
+    test(`uses the startup serial settings when switching from ${startupMode}`, async ({ page }) => {
+      await page.route("**/api/config", async (route) => {
+        const response = await route.fetch();
+        const config = await response.json();
+        await route.fulfill({
+          response,
+          json: {
+            ...config,
+            values: { ...config.values, reward: startupMode },
+            base_values: { ...config.base_values, reward: startupMode },
+            reward_device_config: {},
+            base_reward_device_config: {},
+          },
+        });
+      });
+      await page.route("**/api/reward/test", (route) =>
+        route.fulfill({ json: { status: "dispatched", backend: "serial" } }),
+      );
+      await page.route("**/api/start", (route) => route.fulfill({ json: {} }));
+      await page.goto("/");
+      await choose(page, "reward", "serial");
+
+      const reward = page.locator(".device[data-device=reward]");
+      await expect(reward.locator(".status")).toContainText("COM_REWARD @ 57600");
+      const selfTest = page.waitForRequest("**/api/reward/test");
+      await reward.getByRole("button", { name: "测试一次" }).click();
+      expect((await selfTest).postDataJSON()).toMatchObject({
+        reward: "serial",
+        reward_device_config: {},
+      });
+      const start = page.waitForRequest("**/api/start");
+      await page.getByRole("button", { name: "启动实验" }).click();
+      expect((await start).postDataJSON()).toMatchObject({
+        reward: "serial",
+        reward_device_config: {},
+      });
+    });
+  }
+
+  test("restores the serial configuration after switching reward modes", async ({ page }) => {
+    await page.route("**/api/reward/test", (route) => {
+      const backend = route.request().postDataJSON().reward;
+      const status = backend === "test" ? "simulated" : "dispatched";
+      return route.fulfill({ json: { status, backend } });
+    });
+    await page.route("**/api/start", (route) => route.fulfill({ json: {} }));
+    await page.goto("/");
+    await choose(page, "reward", "test");
+    await choose(page, "reward", "serial");
+    const reward = page.locator(".device[data-device=reward]");
+    await expect(reward.locator(".status")).toContainText("COM_REWARD @ 57600");
+    const request = page.waitForRequest("**/api/reward/test");
+    await reward.getByRole("button", { name: "测试一次" }).click();
+    expect((await request).postDataJSON().reward_device_config).toEqual({});
+
+    await reward.getByRole("button", { name: "设备配置…" }).click();
+    const dialog = page.locator(".n-dialog").filter({ hasText: "serial 设备配置" });
+    const baud = dialog.locator(".n-form-item").filter({ hasText: "波特率" }).locator("input");
+    await baud.fill("38400");
+    await baud.press("Tab");
+    const pin = dialog.locator(".n-form-item").filter({ hasText: "定时 TTL 引脚" }).locator("input");
+    await pin.fill("9");
+    await pin.press("Tab");
+    await dialog.getByRole("button", { name: "保存" }).click();
+
+    await choose(page, "reward", "off");
+    await choose(page, "reward", "serial");
+    await expect(reward.locator(".status")).toContainText("COM_REWARD @ 38400");
+    const startRequest = page.waitForRequest("**/api/start");
+    await page.getByRole("button", { name: "启动实验" }).click();
+    expect((await startRequest).postDataJSON().reward_device_config).toEqual({
+      reward_baud: 38400,
+      reward_pin: 9,
+    });
+
+    const magnitude = page.locator("[data-field=reward_magnitude] input");
+    await magnitude.fill("125");
+    await magnitude.press("Tab");
+    await choose(page, "reward", "test");
+    const dryRun = page.waitForRequest("**/api/reward/test");
+    await reward.getByRole("button", { name: "测试一次" }).click();
+    expect((await dryRun).postDataJSON()).toMatchObject({
+      reward: "test",
+      reward_magnitude: 125,
+      reward_device_config: {},
+    });
+    await expect(reward.getByText("已模拟发放奖励", { exact: true })).toBeVisible();
+    await expect(reward.getByRole("button", { name: "设备配置…" })).toHaveCount(0);
+  });
+
   test("renders the parameter form from the server schema", async ({ page }) => {
     await page.goto("/");
 
@@ -26,7 +233,10 @@ test.describe("control panel shell", () => {
     await page.goto("/");
 
     await choose(page, "input", "joystick");
-    await page.getByRole("button", { name: "配置…" }).click();
+    await page
+      .locator(".device[data-device=input]")
+      .getByRole("button", { name: "配置…" })
+      .click();
     await expect(page.getByText("配置串口摇杆")).toBeVisible();
     await expect(page.getByText("波特率", { exact: true })).toBeVisible();
     await expect(page.getByText("X 轴反向", { exact: true })).toBeVisible();
@@ -34,7 +244,10 @@ test.describe("control panel shell", () => {
     await page.getByRole("button", { name: "取消" }).click();
 
     await choose(page, "input", "lsl");
-    await page.getByRole("button", { name: "配置…" }).click();
+    await page
+      .locator(".device[data-device=input]")
+      .getByRole("button", { name: "配置…" })
+      .click();
     await expect(page.getByText("配置LSL 速度流")).toBeVisible();
     await expect(page.getByText("速度流名称", { exact: true })).toBeVisible();
     await page.getByRole("button", { name: "取消" }).click();
@@ -44,7 +257,10 @@ test.describe("control panel shell", () => {
     await page.goto("/");
 
     await choose(page, "input", "joystick");
-    await page.getByRole("button", { name: "配置…" }).click();
+    await page
+      .locator(".device[data-device=input]")
+      .getByRole("button", { name: "配置…" })
+      .click();
     const dialog = page.locator(".n-modal");
     await dialog.locator("input").first().fill("COM9");
     await page.getByRole("button", { name: "确定" }).click();
@@ -56,7 +272,7 @@ test.describe("control panel shell", () => {
   test("joystick invert toggles are reflected in the summary", async ({ page }) => {
     await page.goto("/");
     await choose(page, "input", "joystick");
-    await page.getByRole("button", { name: "配置…" }).click();
+    await page.getByRole("button", { name: "配置…", exact: true }).click();
     const dialog = page.locator(".n-modal");
     await dialog.locator("[data-field=joystick_invert_x] .n-switch").click();
     await page.getByRole("button", { name: "确定" }).click();
@@ -78,7 +294,10 @@ test.describe("control panel shell", () => {
 
     await page.goto("/");
     await choose(page, "input", "joystick");
-    await page.getByRole("button", { name: "配置…" }).click();
+    await page
+      .locator(".device[data-device=input]")
+      .getByRole("button", { name: "配置…" })
+      .click();
     await page.locator(".n-modal input").first().fill("COM9");
     await page.getByRole("button", { name: "确定" }).click();
     await page.getByRole("button", { name: "启动实验" }).click();
@@ -92,7 +311,10 @@ test.describe("control panel shell", () => {
     await page.goto("/");
 
     await choose(page, "input", "lsl");
-    await page.getByRole("button", { name: "配置…" }).click();
+    await page
+      .locator(".device[data-device=input]")
+      .getByRole("button", { name: "配置…" })
+      .click();
     const inputs = page.locator(".n-modal input");
     await inputs.nth(0).fill("");
     await page.getByRole("button", { name: "确定" }).click();
@@ -134,7 +356,10 @@ test.describe("control panel shell", () => {
     );
 
     await choose(page, "input", "joystick");
-    await page.getByRole("button", { name: "配置…" }).click();
+    await page
+      .locator(".device[data-device=input]")
+      .getByRole("button", { name: "配置…" })
+      .click();
     const port = page.locator('.n-modal [data-field="joystick_port"]');
     await expect(port.locator(".source")).toHaveText("设备配置");
     await expect(port.locator(".source")).toHaveAttribute(

@@ -29,7 +29,9 @@ THEMES = ("dark", "classic")
 REWARD_MODES = ("serial", "test", "off")
 REWARD_UNITS = ("pulse_ms",)
 MIN_REWARD_MAGNITUDE = 1.0
-MAX_REWARD_MAGNITUDE = 5000.0
+MAX_REWARD_MAGNITUDE = 65535.0
+MIN_REWARD_PIN = 0
+MAX_REWARD_PIN = 158
 
 # Process/network settings: changing these requires restarting the panel.
 BOOTSTRAP_FIELDS = frozenset(
@@ -94,9 +96,7 @@ DEVICE_FIELDS = frozenset(
         "lsl_state",
         "lsl_state_stream",
         "lsl_state_rate",
-        "reward_port",
-        "reward_baud",
-        "reward_amount",
+        "reward_device_config",
     }
 )
 

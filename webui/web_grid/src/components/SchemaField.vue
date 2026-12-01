@@ -39,7 +39,7 @@ const choices = computed(() =>
     :min="field.min"
     :max="field.max"
     :step="field.step ?? (field.type === 'int' ? 1 : 0.1)"
-    :precision="field.type === 'float' ? 2 : 0"
+    :precision="field.name === 'reward_magnitude' ? undefined : field.type === 'float' ? 2 : 0"
     :disabled="disabled"
     class="number"
     @update:value="emit('update:modelValue', $event ?? 0)"

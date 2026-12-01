@@ -15,7 +15,7 @@ export function device(): DeviceStatus {
     station.rewardDevice ?? {
       session_owned: true,
       port: "",
-      baud: 9600,
+      baud: 115200,
       error: null,
       ports: [],
     }
@@ -54,6 +54,9 @@ export async function testReward(payload: Record<string, unknown>): Promise<stri
     };
     if (!response.ok) {
       throw new Error(data.error ?? response.statusText);
+    }
+    if (data.status === "simulated") {
+      return "已模拟发放奖励";
     }
     const label =
       data.status === "dispatched"

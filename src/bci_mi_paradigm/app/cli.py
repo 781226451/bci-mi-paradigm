@@ -21,6 +21,7 @@ from ..core.config import BaseConfig
 from ..core.paradigm import Paradigm
 from ..paradigms import DEFAULT_PARADIGM, get_paradigm
 from ..recording.recorder import SessionRecorder
+from ..reward.sink import RewardCatalog, get_reward_catalog, use_reward_catalog
 from .cli_args import build_parser, load_config_resolved
 from .log import add_session_log, setup_logging
 from .provenance import (
@@ -56,6 +57,7 @@ def _run(
     paradigm: Paradigm | None = None,
     sources: Mapping[str, str] | None = None,
     config_files: Mapping[str, str] | None = None,
+    reward_catalog: RewardCatalog | None = None,
 ) -> dict[str, Any]:
     """Run one session; ``view`` receives live progress for the web panel."""
     import psychopy
@@ -123,7 +125,8 @@ def _run(
             )
         if config.lsl:
             logger.info("LSL marker stream: {}", config.lsl_stream)
-        return run_experiment(config, recorder, monitor=view, paradigm=resolved)
+        with use_reward_catalog(reward_catalog or get_reward_catalog()):
+            return run_experiment(config, recorder, monitor=view, paradigm=resolved)
     finally:
         recorder.close()
         logger.remove(sink_id)
@@ -136,6 +139,7 @@ def _serve(
     paradigm: Paradigm,
     sources: dict[str, str] | None = None,
     config_files: dict[str, str] | None = None,
+    reward_catalog: RewardCatalog | None = None,
 ) -> int:
     """Start the web control panel and run whatever the page asks for."""
     from ..panel import start_station
@@ -147,6 +151,7 @@ def _serve(
         base_sources=sources,
         base_config_files=config_files,
         paradigm=paradigm,
+        reward_catalog=reward_catalog,
         control=True,
         open_browser=config.dashboard_open,
     )
@@ -157,6 +162,7 @@ def _serve(
             paradigm=paradigm,
             sources=sources,
             config_files=config_files,
+            reward_catalog=reward_catalog,
         )
         return 0
     logger.info("open {} and press 启动实验 (Ctrl+C quits)", station.url)
@@ -226,6 +232,7 @@ def main(
                 paradigm=selected,
                 sources=resolved.sources,
                 config_files=resolved.config_files,
+                reward_catalog=resolved.reward_catalog,
             )
             return 0
         return _serve(
@@ -234,6 +241,7 @@ def main(
             paradigm=selected,
             sources=resolved.sources,
             config_files=resolved.config_files,
+            reward_catalog=resolved.reward_catalog,
         )
     except KeyboardInterrupt:
         logger.warning("interrupted")

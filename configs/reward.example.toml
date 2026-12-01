@@ -1,7 +1,8 @@
-# Device module: reward hardware.
+# Device module: timed-TTL reward pump.
 #
 # Copy to configs/reward.toml (gitignored) and edit per machine.
-# It is flat: every key is a WebGridConfig field.
+# Top-level keys are WebGridConfig fields; reward_device_config is an inline
+# table with private settings grouped by backend.
 #
 #   uv run webgrid --config configs/default.toml \
 #       --device-config configs/reward.toml
@@ -10,11 +11,7 @@
 # experiment configuration; this file only describes how the pulse is encoded
 # and where it is sent.
 
-# Serial port of the Arduino.  Find it in Windows Device Manager
-# ("USB-SERIAL CH340 (COM3)") or list them in the web panel.
-reward_port = "COM3"
-reward_baud = 9600
-
-# Firmware encoding: units handed to the Arduino per pulse.  This is a device
-# detail, not the experiment's physical reward magnitude.
-reward_amount = 1
+# Edit the port, baud rate and timed-TTL output pin in this table.
+# Find the Arduino port in Windows Device Manager or the web panel.
+# Pin 13 encodes as byte 0x6E.
+reward_device_config = { serial = { reward_port = "COM3", reward_baud = 115200, reward_pin = 13 } }

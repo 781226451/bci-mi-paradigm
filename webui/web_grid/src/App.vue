@@ -71,16 +71,22 @@ const paradigmLabel = computed(() => {
 
 const info = computed(() => {
   const config = cfg.value;
+  const deviceConfig = (config.reward_device_config ?? {}) as Record<
+    string,
+    any
+  >;
   const reward =
     config.reward === "serial"
-      ? station.rewardDevice?.port
-        ? `串口 ${station.rewardDevice.port} @ ${station.rewardDevice.baud}（运行时打开）`
+      ? (deviceConfig.reward_port ?? config.reward_port)
+        ? `串口 ${deviceConfig.reward_port ?? config.reward_port} @ ${deviceConfig.reward_baud ?? config.reward_baud}（运行时打开）`
         : "串口（未配置）"
       : config.reward === "test"
         ? "test（不占用串口）"
         : config.reward === "off"
           ? "关闭"
-          : "–";
+          : config.reward
+            ? `${config.reward}（设备后端初始化）`
+            : "–";
   return [
     ["Grid", station.state.grid ? `${station.state.grid.rows} × ${station.state.grid.cols}` : "–"],
     ["Block × Trial", `${config.blocks ?? 1} × ${config.targets ?? 0}`],

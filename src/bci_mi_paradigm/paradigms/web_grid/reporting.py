@@ -89,23 +89,33 @@ class Reporter:
         backend = reward_backend or build_reward_backend(
             config, recorder.dir if recorder is not None else None
         )
-        self.reward_system = RewardSystem(
-            config,
-            backend=backend,
-            journal=self._reward_record,
-            delivery_journal=self._reward_delivery,
-            on_state=self._reward_state,
-        )
-        self.monitor.update(
-            reward_mode=backend.name,
-            reward_policy=config.reward_policy,
-            reward_count=0,
-            reward_total=0,
-            reward_dispatched=0,
-            reward_unit=backend.unit,
-            reward_errors=0,
-            reward_dropped=0,
-        )
+        try:
+            self.reward_system = RewardSystem(
+                config,
+                backend=backend,
+                journal=self._reward_record,
+                delivery_journal=self._reward_delivery,
+                on_state=self._reward_state,
+                validate_configured_magnitude=reward_backend is not None,
+            )
+            self.monitor.update(
+                reward_mode=backend.device_id,
+                reward_policy=config.reward_policy,
+                reward_count=0,
+                reward_total=0,
+                reward_dispatched=0,
+                reward_simulated=0,
+                reward_unit=backend.capabilities.unit,
+                reward_errors=0,
+                reward_dropped=0,
+            )
+        except BaseException:
+            if reward_backend is None:
+                try:
+                    backend.close()
+                except Exception:
+                    logger.exception("could not close reward backend after reporter setup failed")
+            raise
 
     # ------------------------------------------------------------------
     # session / block lifecycle
@@ -355,10 +365,11 @@ class Reporter:
                 now,
                 magnitude=record.magnitude,
                 unit=record.unit,
-                amount=record.amount,
-                duration_ms=record.duration_ms,
-                backend=record.backend,
-                command=record.command,
+                device_id=record.device_id,
+                payload=record.payload,
+                wire=record.wire,
+                description=record.description,
+                payload_schema=record.payload_schema,
                 status=record.status,
                 error=record.error,
                 reason=record.reason,
@@ -375,6 +386,7 @@ class Reporter:
     def _reward_delivery(self, report: DeliveryReport) -> None:
         if self.rec is not None:
             self.rec.reward_delivery(
+                device_id=report.device_id,
                 reward_id=report.reward_id,
                 status=report.status.value,
                 error=report.error,
@@ -384,10 +396,11 @@ class Reporter:
 
     def _reward_state(self, state: RewardState) -> None:
         self.monitor.update(
-            reward_mode=self.reward_system.backend.name,
+            reward_mode=self.reward_system.device_id,
             reward_count=state.accepted,
             reward_total=state.total,
             reward_dispatched=state.dispatched,
+            reward_simulated=state.simulated,
             reward_errors=state.errors,
             reward_dropped=state.dropped,
             reward_unit=state.unit,
@@ -395,7 +408,7 @@ class Reporter:
 
     # ------------------------------------------------------------------
     def session_end(self, now: float, summary: dict[str, Any], *, aborted: bool) -> None:
-        self.reward_system.close()
+        self.reward_system.close(aborted=aborted)
         summary["reward"] = self.reward_system.state().as_dict()
         if self.rec is not None:
             self.rec.write_summary(summary)
@@ -439,7 +452,7 @@ class Reporter:
         except Exception:  # noqa: BLE001 - teardown must not fail
             logger.exception("error closing event markers")
         try:
-            self.reward_system.close()
+            self.reward_system.close(aborted=True)
         except Exception:  # noqa: BLE001 - teardown must not fail
             logger.exception("error closing the reward system")
 

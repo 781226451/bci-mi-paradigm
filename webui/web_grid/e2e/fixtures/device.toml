@@ -2,4 +2,5 @@
 # Keep this file stable: the e2e tests assert that source badges point at it.
 
 joystick_port = "COM_TEST"
+reward_device_config = { serial = { reward_port = "COM_REWARD", reward_baud = 57600, reward_pin = 8 } }
 lsl = false

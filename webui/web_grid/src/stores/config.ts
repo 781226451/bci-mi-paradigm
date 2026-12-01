@@ -20,6 +20,45 @@ export interface FieldSchema {
   dialog?: string;
 }
 
+export interface DeviceConfigField {
+  name: string;
+  label: string;
+  type: "text" | "int" | "float" | "bool" | "choice" | "serial_port";
+  default: unknown;
+  min?: number | null;
+  max?: number | null;
+  step?: number | null;
+  options?: string[];
+  hint?: string;
+}
+
+export interface RewardDeviceSchema {
+  kind: string;
+  unit: string;
+  min_magnitude: number;
+  max_magnitude: number;
+  supports_ack: boolean;
+  async_delivery: boolean;
+  active: boolean;
+  config_fields: DeviceConfigField[];
+}
+
+export interface RewardMagnitudeSchema {
+  label: string;
+  type: string;
+  min: number;
+  max: number;
+  step: number;
+  default: number;
+}
+
+export interface RewardFormSchema {
+  kind: string;
+  unit: string;
+  magnitude: RewardMagnitudeSchema;
+  config_fields: DeviceConfigField[];
+}
+
 interface ConfigStore {
   loaded: boolean;
   schema: FieldSchema[];
@@ -32,11 +71,37 @@ interface ConfigStore {
   baseSourceFiles: Record<string, string | null>;
   scopes: Record<string, string>;
   editable: Record<string, boolean>;
+  rewardDevices: Record<string, RewardDeviceSchema>;
+  rewardForms: Record<string, RewardFormSchema>;
+  rewardDeviceConfig: Record<string, unknown>;
+  baseRewardDeviceConfigs: Record<string, Record<string, unknown>>;
   control: boolean;
   busy: boolean;
   error: string;
   message: string;
   starting: boolean;
+}
+
+const rewardDeviceConfigs = new Map<string, Record<string, unknown>>();
+const rewardMagnitudes = new Map<
+  string,
+  { value: number; source?: string; sourceFile?: string | null }
+>();
+
+function rewardMagnitudeKey(kind: string): string {
+  // The dry run simulates a serial reward at the same pulse duration.
+  return kind === "test" ? "serial" : kind;
+}
+
+function rememberRewardMagnitude(
+  kind: string,
+  value: string | number | boolean,
+  source?: string,
+  sourceFile?: string | null,
+): void {
+  if (typeof value === "number" && Number.isFinite(value)) {
+    rewardMagnitudes.set(rewardMagnitudeKey(kind), { value, source, sourceFile });
+  }
 }
 
 export const form = reactive<ConfigStore>({
@@ -51,6 +116,10 @@ export const form = reactive<ConfigStore>({
   baseSourceFiles: {},
   scopes: {},
   editable: {},
+  rewardDevices: {},
+  rewardForms: {},
+  rewardDeviceConfig: {},
+  baseRewardDeviceConfigs: {},
   control: true,
   busy: false,
   error: "",
@@ -104,16 +173,95 @@ export function sourceTitle(name: string): string {
   return file ? `当前值来源：${label}（${file}）` : `当前值来源：${label}`;
 }
 
+export function defaultDeviceConfig(kind: string): Record<string, unknown> {
+  const fields =
+    form.rewardForms[kind]?.config_fields ??
+    form.rewardDevices[kind]?.config_fields ??
+    [];
+  return {
+    ...Object.fromEntries(fields.map((field) => [field.name, field.default])),
+    ...form.baseRewardDeviceConfigs[kind],
+  };
+}
+
+export function rewardDeviceOverrides(): Record<string, unknown> {
+  const base = defaultDeviceConfig(String(form.values.reward ?? ""));
+  return Object.fromEntries(
+    Object.entries(form.rewardDeviceConfig).filter(([name, value]) => !Object.is(value, base[name])),
+  );
+}
+
+export function setRewardDeviceConfig(values: Record<string, unknown>): void {
+  form.rewardDeviceConfig = { ...values };
+}
+
+/** Apply the server-resolved capability schema to the experiment values. */
+export function applyRewardForm(
+  kind: string,
+  options: { resetMagnitude?: boolean } = {},
+): void {
+  const resetMagnitude = options.resetMagnitude ?? false;
+  const schema = form.rewardForms[kind];
+  if (!schema) return;
+  if (form.values.reward_unit !== schema.unit) {
+    form.values.reward_unit = schema.unit;
+    form.sources.reward_unit = "webui";
+    delete form.sourceFiles.reward_unit;
+  }
+  const magnitude = Number(form.values.reward_magnitude);
+  if (
+    resetMagnitude ||
+    !Number.isFinite(magnitude) ||
+    magnitude < schema.magnitude.min ||
+    magnitude > schema.magnitude.max
+  ) {
+    form.values.reward_magnitude = schema.magnitude.default;
+    form.sources.reward_magnitude = "webui";
+    delete form.sourceFiles.reward_magnitude;
+  }
+}
+
 export function setValue(name: string, value: string | number | boolean): void {
+  const previousReward = String(form.values.reward ?? "");
   form.values[name] = value;
   form.sources[name] = "webui";
   delete form.sourceFiles[name];
+  if (name === "reward" && String(value) !== previousReward) {
+    const kind = String(value);
+    rewardDeviceConfigs.set(previousReward, form.rewardDeviceConfig);
+    form.rewardDeviceConfig = rewardDeviceConfigs.get(kind) ?? defaultDeviceConfig(kind);
+    rememberRewardMagnitude(
+      previousReward,
+      form.values.reward_magnitude,
+      form.sources.reward_magnitude,
+      form.sourceFiles.reward_magnitude,
+    );
+    const magnitude = rewardMagnitudes.get(rewardMagnitudeKey(kind));
+    if (magnitude) {
+      form.values.reward_magnitude = magnitude.value;
+      if (magnitude.source !== undefined) {
+        form.sources.reward_magnitude = magnitude.source;
+      } else {
+        delete form.sources.reward_magnitude;
+      }
+      if (magnitude.sourceFile !== undefined) {
+        form.sourceFiles.reward_magnitude = magnitude.sourceFile;
+      } else {
+        delete form.sourceFiles.reward_magnitude;
+      }
+    }
+    applyRewardForm(kind, { resetMagnitude: !magnitude });
+  }
 }
 
 export function resetConfig(): void {
   form.values = { ...form.baseValues };
   form.sources = { ...form.baseSources };
   form.sourceFiles = { ...form.baseSourceFiles };
+  form.rewardDeviceConfig = defaultDeviceConfig(String(form.values.reward ?? ""));
+  rewardDeviceConfigs.clear();
+  rewardMagnitudes.clear();
+  applyRewardForm(String(form.values.reward ?? ""));
   form.error = "";
   form.message = "";
 }
@@ -139,6 +287,11 @@ export async function loadConfig(): Promise<void> {
       base_source_files?: Record<string, string | null>;
       scopes?: Record<string, string>;
       editable?: Record<string, boolean>;
+      reward_devices?: Record<string, RewardDeviceSchema>;
+      reward_forms?: Record<string, RewardFormSchema>;
+      reward_device_config?: Record<string, unknown>;
+      base_reward_device_config?: Record<string, unknown>;
+      base_reward_device_configs?: Record<string, Record<string, unknown>>;
       control: boolean;
     };
     form.schema = data.schema;
@@ -153,6 +306,26 @@ export async function loadConfig(): Promise<void> {
     };
     form.scopes = { ...(data.scopes ?? {}) };
     form.editable = { ...(data.editable ?? {}) };
+    form.rewardDevices = { ...(data.reward_devices ?? {}) };
+    form.rewardForms = { ...(data.reward_forms ?? {}) };
+    const baseKind = String(form.baseValues.reward ?? "");
+    form.baseRewardDeviceConfigs = {
+      [baseKind]: data.base_reward_device_config ?? data.reward_device_config ?? {},
+      ...data.base_reward_device_configs,
+    };
+    form.rewardDeviceConfig = {
+      ...defaultDeviceConfig(String(form.values.reward ?? "")),
+      ...data.reward_device_config,
+    };
+    rewardDeviceConfigs.clear();
+    rewardMagnitudes.clear();
+    rememberRewardMagnitude(
+      baseKind,
+      form.baseValues.reward_magnitude,
+      form.baseSources.reward_magnitude,
+      form.baseSourceFiles.reward_magnitude,
+    );
+    applyRewardForm(String(form.values.reward ?? ""));
     form.control = data.control;
     form.loaded = true;
     form.error = "";
@@ -161,14 +334,15 @@ export async function loadConfig(): Promise<void> {
   }
 }
 
-function payload(): Record<string, string | number | boolean> {
-  const body: Record<string, string | number | boolean> = {};
+function payload(): Record<string, unknown> {
+  const body: Record<string, unknown> = {};
   for (const field of form.schema) {
     const value = form.values[field.name];
     if (value !== undefined) {
       body[field.name] = value;
     }
   }
+  body.reward_device_config = rewardDeviceOverrides();
   return body;
 }
 

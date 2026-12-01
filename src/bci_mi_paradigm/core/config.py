@@ -14,28 +14,78 @@ grid geometry and selection rule of the web-grid paradigm).
 from __future__ import annotations
 
 import dataclasses
+import json
+import math
 import re
 import tomllib
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import Any, ClassVar
+from typing import TYPE_CHECKING, Any, ClassVar, Self
 
 from .settings import (
     CONFIG_FILE_FIELDS,
     DEVICE_FIELDS,
     EXPERIMENT_FIELDS,
-    MAX_REWARD_MAGNITUDE,
-    MIN_REWARD_MAGNITUDE,
-    REWARD_MODES,
-    REWARD_UNITS,
     THEMES,
 )
+
+if TYPE_CHECKING:
+    from .reward_config import RewardSchemas
 
 _SAFE_LABEL = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 _INPUT_MODES = ("mouse", "demo", "joystick", "lsl")
 _LANGUAGES = ("zh", "en")
+
+
+def parse_config_int(value: object, name: str) -> int:
+    """Accept integers and integer strings without truncating a value."""
+    if isinstance(value, bool) or not isinstance(value, (int, str)):
+        raise ValueError(f"{name} must be an integer")
+    try:
+        return int(value)
+    except ValueError as exc:
+        raise ValueError(f"{name} must be an integer") from exc
+
+
+def validate_reward_ratio(value: object) -> int:
+    ratio = parse_config_int(value, "reward_ratio")
+    if not 1 <= ratio <= 100:
+        raise ValueError("reward_ratio must be between 1 and 100")
+    return ratio
+
+
+def validate_finite_number(value: object, name: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"{name} must be a number")
+    try:
+        number = float(value)
+    except OverflowError as exc:
+        raise ValueError(f"{name} must be finite") from exc
+    if not math.isfinite(number):
+        raise ValueError(f"{name} must be finite")
+    return number
+
+
+def validate_reward_magnitude_range(
+    magnitude: object, minimum: float, maximum: float, kind: str
+) -> None:
+    value = validate_finite_number(magnitude, "reward_magnitude")
+    if not minimum <= value <= maximum:
+        raise ValueError(
+            f"reward_magnitude {value:g} is outside [{minimum:g}, {maximum:g}] "
+            f"for {kind!r}"
+        )
+
+
+def normalize_config_text(value: object, name: str) -> str:
+    if not isinstance(value, str):
+        raise ValueError(f"{name} must be a string")
+    text = value.strip()
+    if not text:
+        raise ValueError(f"{name} must not be empty")
+    return text
 
 
 @dataclass(frozen=True)
@@ -97,18 +147,14 @@ class BaseConfig:
     lsl_state_rate: float = 10.0  # snapshots per second
 
     # --- reward -----------------------------------------------------------
-    # Three orthogonal concerns: reward_policy decides *when*, reward decides
-    # *how* the reward reaches the hardware, and magnitude/unit describe *how
-    # much* in device-independent terms.  reward_amount is the firmware's
-    # encoding detail and lives in the device configuration.
-    reward: str = "serial"  # serial | test | off
+    # reward selects the device backend (registry in reward/sink.py);
+    # reward_policy decides *when*, magnitude/unit describe *how much*.
+    reward: str = "serial"  # selected reward-device kind
     reward_policy: str = "per_hit"  # per_hit | ratio | none
     reward_ratio: int = 2  # used by the "ratio" policy (FR-n)
     reward_magnitude: float = 50.0  # physical quantity requested per payout
     reward_unit: str = "pulse_ms"  # physical unit of reward_magnitude
-    reward_port: str = "COM3"
-    reward_baud: int = 9600
-    reward_amount: int = 1  # firmware encoding: units per pulse
+    reward_device_config: dict[str, dict[str, Any]] = field(default_factory=dict)
 
     # --- live web dashboard -----------------------------------------------
     dashboard: bool = True
@@ -128,25 +174,40 @@ class BaseConfig:
 
     # ------------------------------------------------------------------
     @classmethod
-    def from_toml(cls, path: str | Path) -> BaseConfig:
+    def from_toml(cls, path: str | Path, *, reward_schemas: RewardSchemas | None = None) -> Self:
         """Load a configuration from a flat TOML file.
 
         Only top-level ``key = value`` pairs are accepted; sections are
         rejected so every file has exactly one shape.  Unknown keys are
         rejected so typos cannot silently change a session.
         """
-        return cls.from_dict(read_config_table(path, cls))
+        return cls.from_dict(read_config_table(path, cls), reward_schemas=reward_schemas)
 
     @classmethod
-    def from_dict(cls, data: Mapping[str, Any]) -> BaseConfig:
+    def from_dict(cls, data: Mapping[str, Any], *, reward_schemas: RewardSchemas | None = None) -> Self:
         """Build and validate a configuration from a flat key/value mapping."""
-        config = cls(**dict(data))
-        config.validate()
+        # The reward registry itself imports the base config and its validators.
+        from .reward_config import BUILTIN_REWARD_SCHEMAS, resolve_reward_config
+
+        config, _ = resolve_reward_config(
+            cls(**dict(data)),
+            explicit_fields=data.keys(),
+            schemas=BUILTIN_REWARD_SCHEMAS if reward_schemas is None else reward_schemas,
+        )
         return config
 
     # ------------------------------------------------------------------
-    def validate(self) -> None:
+    def validate(self, *, reward_schemas: RewardSchemas | None = None) -> None:
         """Raise ``ValueError`` when a setting cannot produce a valid run."""
+        from .reward_config import BUILTIN_REWARD_SCHEMAS, validate_reward_config
+
+        self.validate_experiment()
+        validate_reward_config(
+            self, BUILTIN_REWARD_SCHEMAS if reward_schemas is None else reward_schemas
+        )
+
+    def validate_experiment(self) -> None:
+        """Validate the shared and paradigm-specific experiment settings."""
         if not _SAFE_LABEL.match(self.subject):
             raise ValueError("subject must match [A-Za-z0-9][A-Za-z0-9._-]*")
         if self.session and not _SAFE_LABEL.match(self.session):
@@ -206,25 +267,6 @@ class BaseConfig:
             raise ValueError("dashboard_port must be between 0 and 65535")
         if not self.dashboard_host.strip():
             raise ValueError("dashboard_host must not be empty")
-        if self.reward not in REWARD_MODES:
-            raise ValueError(f"reward must be one of {REWARD_MODES}")
-        if self.reward_policy not in ("per_hit", "ratio", "none"):
-            raise ValueError("reward_policy must be one of ('per_hit', 'ratio', 'none')")
-        if not 1 <= self.reward_ratio <= 100:
-            raise ValueError("reward_ratio must be between 1 and 100")
-        if not MIN_REWARD_MAGNITUDE <= self.reward_magnitude <= MAX_REWARD_MAGNITUDE:
-            raise ValueError(
-                "reward_magnitude must be between "
-                f"{MIN_REWARD_MAGNITUDE:g} and {MAX_REWARD_MAGNITUDE:g}"
-            )
-        if self.reward_unit not in REWARD_UNITS:
-            raise ValueError(f"reward_unit must be one of {REWARD_UNITS}")
-        if self.reward == "serial" and not self.reward_port.strip():
-            raise ValueError("reward_port must not be empty in serial mode")
-        if not 300 <= self.reward_baud <= 2_000_000:
-            raise ValueError("reward_baud must be between 300 and 2000000")
-        if not 1 <= self.reward_amount <= 255:
-            raise ValueError("reward_amount must be between 1 and 255")
 
     # ------------------------------------------------------------------
     @property
@@ -283,12 +325,15 @@ def read_config_table(
 
     Nested tables (``[web_grid]``, ``[reward]``, ``[device]`` ...) and unknown
     keys are rejected: a file must use exactly one shape, and every key must
-    be a real setting of the selected paradigm.
+    be a real setting of the selected paradigm.  ``reward_device_config`` is
+    the single allowed inline table; it carries private backend settings.
     """
     path = Path(path)
     data = tomllib.loads(path.read_text(encoding="utf-8-sig"))
     nested = sorted(
-        name for name, value in data.items() if isinstance(value, Mapping)
+        name
+        for name, value in data.items()
+        if isinstance(value, Mapping) and name != "reward_device_config"
     )
     if nested:
         labels = ", ".join(f"[{name}]" for name in nested)
@@ -309,5 +354,13 @@ def _toml_value(value: Any) -> str:
         return str(value)
     if isinstance(value, float):
         return repr(value)
+    if isinstance(value, Mapping):
+        items = []
+        for key, item in value.items():
+            name = str(key)
+            if not re.fullmatch(r"[A-Za-z0-9_-]+", name):
+                name = json.dumps(name, ensure_ascii=False)
+            items.append(f"{name} = {_toml_value(item)}")
+        return "{ " + ", ".join(items) + " }"
     text = str(value).replace("\\", "\\\\").replace('"', '\\"')
     return f'"{text}"'

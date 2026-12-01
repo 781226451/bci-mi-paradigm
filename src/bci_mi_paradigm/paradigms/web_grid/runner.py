@@ -21,9 +21,11 @@ from psychopy import core, event
 
 from ...core.i18n import Strings
 from ...core.monitor import NullMonitor, SessionMonitor
+from ...core.reward_config import resolve_reward_config
 from ...presentation.themes import get_theme
 from ...presentation.window import create_window
 from ...recording.markers import MarkerSink, build_marker_sink
+from ...reward.sink import get_reward_catalog
 from ...velocity_inputs.router import InputReader
 from .config import WebGridConfig
 from .geometry import Cell, Layout
@@ -592,7 +594,7 @@ def run_grid_session(
     monitor: SessionMonitor | None = None,
 ) -> dict[str, Any]:
     """Run one grid session and return its summary."""
-    config.validate()
+    config, _ = resolve_reward_config(config, schemas=get_reward_catalog().schemas)
     marker_sink = build_marker_sink(config)
     try:
         app = WebGridApp(

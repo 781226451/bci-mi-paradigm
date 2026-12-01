@@ -88,7 +88,7 @@ webgrid-config-sub-07-20261123-164500.zip
   },
   "device_modules": {
     "velocity_input": ["demo_speed", "joystick_port", "..."],
-    "reward": ["reward_amount", "reward_port", "reward_baud"],
+    "reward": ["reward_pin", "reward_port", "reward_baud"],
     "lsl_outputs": ["lsl", "lsl_stream", "..."]
   },
   "capabilities": {
@@ -125,14 +125,14 @@ DEVICE_MODULES: dict[str, frozenset[str]] = {
 - 并集严格等于 `DEVICE_FIELDS`；
 - 每次新增/移动设备字段必须同步更新，测试断言。
 
-奖励重构后的 `reward` 模块只包含 `reward_amount` / `reward_port` / `reward_baud`；`reward`、`reward_policy`、`reward_ratio`、`reward_magnitude`、`reward_unit` 属于 experiment，出现在 `config.toml`。
+奖励重构后的 `reward` 模块只包含 `reward_pin` / `reward_port` / `reward_baud`；`reward`、`reward_policy`、`reward_ratio`、`reward_magnitude`、`reward_unit` 属于 experiment，出现在 `config.toml`。
 
 ### 4.1 目标模块划分（奖励重构后）
 
 | 模块 | 字段 |
 | --- | --- |
 | `velocity_input` | `demo_speed`、`joystick_port`、`joystick_baud`、`joystick_address`、`joystick_speed`、`joystick_speed_factor`、`joystick_invert_x`、`joystick_invert_y`、`joystick_stale_after`、`lsl_velocity_stream`、`lsl_velocity_type`、`lsl_velocity_timeout`、`lsl_velocity_stale_after` |
-| `reward` | `reward_amount`、`reward_port`、`reward_baud` |
+| `reward` | `reward_pin`、`reward_port`、`reward_baud` |
 | `lsl_outputs` | `lsl`、`lsl_stream`、`lsl_state`、`lsl_state_stream`、`lsl_state_rate` |
 
 约定：
@@ -342,7 +342,7 @@ POST /api/config/import?include_device=0
 
 1. 奖励重构思定后：
    - `reward` / policy / ratio / magnitude / unit → experiment；
-   - `reward_amount` / port / baud → device；
+   - `reward_pin` / port / baud → device；
    - `DEVICE_MODULES["reward"]` 只剩编码/接线字段。
 2. bundle 的 `config.toml` 含奖励协议；`device/reward.toml` 只含编码/接线。
 3. manifest `capabilities.reward_units/backends` 让导入判断目标是否支持该协议。
