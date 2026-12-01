@@ -1,18 +1,23 @@
-"""Session data files: config snapshot, event log, trial table and summary.
+"""Session data files: event log, trial table, reward journals and summary.
 
 The recorder is paradigm-agnostic.  Events are free-form (their payload lives
 in ``detail``); the trial table is the one place where a paradigm contributes
 its own columns, passed as ``trial_fields`` when the recorder is created.  The
 paradigm therefore owns the columns and the recorder owns the files.
+
+The configuration snapshot (``session-config.toml``) is written by the session
+start (:mod:`bci_mi_paradigm.app.session`) before this recorder exists; the
+summary refers to it by name and hash instead of embedding the values again.
 """
 
 from __future__ import annotations
 
 import csv
 import json
-import platform
-import sys
-from collections.abc import Mapping, Sequence
+import threading
+import time
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Self
@@ -86,45 +91,27 @@ def _payload_text(payload: object) -> str:
 
 
 class SessionRecorder:
-    """Writes one self-contained directory per session."""
+    """Writes the data files of one session into an allocated directory."""
 
     def __init__(
         self,
         config: BaseConfig,
         *,
+        directory: Path,
+        session_id: str,
         trial_fields: Sequence[str] = (),
-        paradigm: str = "",
-        psychopy_version: str = "",
-        session_id: str | None = None,
         created_utc: str | None = None,
-        sources: Mapping[str, str] | None = None,
-        config_files: Mapping[str, str] | None = None,
+        config_file: str = "",
+        config_sha256: str = "",
     ) -> None:
         self.config = config
-        self.sources = dict(sources or {})
-        self.config_files = dict(config_files or {})
         self.trial_fields = tuple(trial_fields)
-        self.session_id = session_id or config.session_id
+        self.session_id = session_id
         self.start_utc = created_utc or _utc_now()
-        self.dir = self._allocate_dir(
-            config.output_dir / config.subject / f"ses-{self.session_id}"
-        )
-        self.dir.mkdir(parents=True, exist_ok=False)
-
-        meta = {
-            "session_id": self.session_id,
-            "created_utc": self.start_utc,
-            "paradigm": paradigm,
-            "python_version": sys.version,
-            "psychopy_version": psychopy_version,
-            "platform": platform.platform(),
-            "config": config.to_dict(),
-            "config_sources": self.sources,
-            "config_files": self.config_files,
-        }
-        (self.dir / "config.json").write_text(
-            json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8"
-        )
+        self.config_file = config_file
+        self.config_sha256 = config_sha256
+        self.dir = Path(directory)
+        self.dir.mkdir(parents=True, exist_ok=True)
 
         self.events_path = self.dir / "events.csv"
         self.trials_path = self.dir / "trials.csv"
@@ -158,19 +145,38 @@ class SessionRecorder:
         self._rewards_file.flush()
         self._reward_delivery_file.flush()
         self._closed = False
+        self._lock = threading.Lock()  # the panel may log events from its thread
+        # Clock of the ``monotonic_s`` column.  The paradigm runner sets it to
+        # its stimulus clock before writing anything, so events written by the
+        # recorder itself or by the panel share the time base of the trial events.
+        self.clock: Callable[[], float] = time.monotonic
         self.closed_utc = ""
         self.block = 1  # current block, written into every row
 
-    @staticmethod
-    def _allocate_dir(preferred: Path) -> Path:
-        if not preferred.exists():
-            return preferred
-        for index in range(2, 1000):
-            candidate = preferred.with_name(f"{preferred.name}-{index}")
-            if not candidate.exists():
-                return candidate
-        raise RuntimeError(
-            f"could not allocate a session directory next to {preferred}"
+    # ------------------------------------------------------------------
+    def now(self) -> float:
+        """The current time on this session's event clock."""
+        return self.clock()
+
+    def window_opened(self, *, width: int, height: int, screen: int, fullscreen: bool) -> None:
+        """Record the window the session actually got (it may differ from the request)."""
+        self.event(
+            "window_opened",
+            self.now(),
+            detail={
+                "width": int(width),
+                "height": int(height),
+                "screen": int(screen),
+                "fullscreen": bool(fullscreen),
+            },
+        )
+
+    def startup_failed(self, stage: str, error: BaseException) -> None:
+        """Record which component could not be opened."""
+        self.event(
+            "startup_failed",
+            self.now(),
+            detail={"stage": stage, "error": f"{type(error).__name__}: {error}"},
         )
 
     # ------------------------------------------------------------------
@@ -192,25 +198,28 @@ class SessionRecorder:
             detail_text = json.dumps(detail, ensure_ascii=False)
         else:
             detail_text = detail or ""
-        self._events.writerow(
-            {
-                "subject": self.config.subject,
-                "session_id": self.session_id,
-                "utc": _utc_now(),
-                "monotonic_s": f"{t:.6f}",
-                "event": name,
-                "block": self.block,
-                "target_index": target_index if target_index is not None else "",
-                "cell": cell.label if cell else "",
-                "row": cell.row + 1 if cell else "",
-                "col": cell.col + 1 if cell else "",
-                "x_norm": f"{x:.6f}" if x is not None else "",
-                "y_norm": f"{y:.6f}" if y is not None else "",
-                "button": button if button is not None else "",
-                "detail": detail_text,
-            }
-        )
-        self._events_file.flush()
+        with self._lock:
+            if self._closed:
+                return
+            self._events.writerow(
+                {
+                    "subject": self.config.subject,
+                    "session_id": self.session_id,
+                    "utc": _utc_now(),
+                    "monotonic_s": f"{t:.6f}",
+                    "event": name,
+                    "block": self.block,
+                    "target_index": target_index if target_index is not None else "",
+                    "cell": cell.label if cell else "",
+                    "row": cell.row + 1 if cell else "",
+                    "col": cell.col + 1 if cell else "",
+                    "x_norm": f"{x:.6f}" if x is not None else "",
+                    "y_norm": f"{y:.6f}" if y is not None else "",
+                    "button": button if button is not None else "",
+                    "detail": detail_text,
+                }
+            )
+            self._events_file.flush()
 
     def trial(self, row: Mapping[str, Any]) -> None:
         """One row of ``trials.csv``; ``row`` supplies the paradigm's columns."""
@@ -222,8 +231,11 @@ class SessionRecorder:
             "block": self.block,
             **row,
         }
-        self._trials.writerow(payload)
-        self._trials_file.flush()
+        with self._lock:
+            if self._closed:
+                return
+            self._trials.writerow(payload)
+            self._trials_file.flush()
 
     def reward(
         self,
@@ -245,28 +257,31 @@ class SessionRecorder:
         """One row per reward attempt (including immediate failures)."""
         if self._closed:
             return
-        self._rewards.writerow(
-            {
-                "subject": self.config.subject,
-                "session_id": self.session_id,
-                "block": self.block,
-                "trial_index": trial_index if trial_index is not None else "",
-                "reward_id": reward_id,
-                "utc": _utc_now(),
-                "monotonic_s": f"{t:.6f}",
-                "magnitude": magnitude,
-                "unit": unit,
-                "device_id": device_id,
-                "payload": _payload_text(payload),
-                "wire": wire,
-                "description": description,
-                "payload_schema": payload_schema,
-                "status": status,
-                "error": error or "",
-                "reason": reason,
-            }
-        )
-        self._rewards_file.flush()
+        with self._lock:
+            if self._closed:
+                return
+            self._rewards.writerow(
+                {
+                    "subject": self.config.subject,
+                    "session_id": self.session_id,
+                    "block": self.block,
+                    "trial_index": trial_index if trial_index is not None else "",
+                    "reward_id": reward_id,
+                    "utc": _utc_now(),
+                    "monotonic_s": f"{t:.6f}",
+                    "magnitude": magnitude,
+                    "unit": unit,
+                    "device_id": device_id,
+                    "payload": _payload_text(payload),
+                    "wire": wire,
+                    "description": description,
+                    "payload_schema": payload_schema,
+                    "status": status,
+                    "error": error or "",
+                    "reason": reason,
+                }
+            )
+            self._rewards_file.flush()
 
     def reward_delivery(
         self,
@@ -281,22 +296,25 @@ class SessionRecorder:
         """Asynchronous backend outcome for one reward, keyed by ``reward_id``."""
         if self._closed:
             return
-        self._reward_delivery.writerow(
-            {
-                "subject": self.config.subject,
-                "session_id": self.session_id,
-                "block": self.block,
-                "device_id": device_id,
-                "reward_id": reward_id,
-                "status": status,
-                "error": error or "",
-                "latency_ms": (
-                    f"{latency_ms:.3f}" if latency_ms is not None else ""
-                ),
-                "utc": utc,
-            }
-        )
-        self._reward_delivery_file.flush()
+        with self._lock:
+            if self._closed:
+                return
+            self._reward_delivery.writerow(
+                {
+                    "subject": self.config.subject,
+                    "session_id": self.session_id,
+                    "block": self.block,
+                    "device_id": device_id,
+                    "reward_id": reward_id,
+                    "status": status,
+                    "error": error or "",
+                    "latency_ms": (
+                        f"{latency_ms:.3f}" if latency_ms is not None else ""
+                    ),
+                    "utc": utc,
+                }
+            )
+            self._reward_delivery_file.flush()
 
     def write_summary(self, summary: dict[str, Any]) -> Path:
         self.closed_utc = _utc_now()
@@ -304,7 +322,8 @@ class SessionRecorder:
             "session_id": self.session_id,
             "created_utc": self.start_utc,
             "closed_utc": self.closed_utc,
-            "config": self.config.to_dict(),
+            "config_file": self.config_file,
+            "config_sha256": self.config_sha256,
             "results": summary,
         }
         self._write_json(self.summary_path, payload)
@@ -316,16 +335,33 @@ class SessionRecorder:
         )
 
     def close(self) -> None:
-        if self._closed:
-            return
-        self._closed = True
-        self._events_file.close()
-        self._trials_file.close()
-        self._rewards_file.close()
-        self._reward_delivery_file.close()
+        with self._lock:
+            if self._closed:
+                return
+            self._closed = True
+            self._events_file.close()
+            self._trials_file.close()
+            self._rewards_file.close()
+            self._reward_delivery_file.close()
 
     def __enter__(self) -> Self:
         return self
 
     def __exit__(self, *exc: object) -> None:
         self.close()
+
+
+@contextmanager
+def startup_stage(recorder: SessionRecorder | None, stage: str) -> Iterator[None]:
+    """Record ``startup_failed`` with ``stage`` when opening a component fails.
+
+    The paradigm runners open the window, input device, reward backend and
+    marker stream; wrapping each in this context manager tells the session's
+    ``events.csv`` which one could not be opened.
+    """
+    try:
+        yield
+    except Exception as exc:
+        if recorder is not None:
+            recorder.startup_failed(stage, exc)
+        raise
