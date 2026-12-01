@@ -13,6 +13,7 @@ from psychopy.colors import Color
 
 from ...core.i18n import Strings
 from ...presentation.themes import Theme
+from ...velocity_inputs.registry import input_summary
 from .config import CenterOutConfig
 from .geometry import Field
 
@@ -190,19 +191,7 @@ class Stimuli:
         self.intro_subtitle.text = strings["subtitle"]
         self.intro_instructions.text = instruction
         self.intro_formula.text = strings["instr_metrics"]
-        mode = config.input
-        if mode == "mouse":
-            self.intro_mode.text = strings["mode_mouse"]
-        elif mode == "demo":
-            self.intro_mode.text = strings["mode_demo"]
-        elif mode == "joystick":
-            self.intro_mode.text = strings.format("mode_joystick", port=config.joystick_port)
-        elif mode == "lsl":
-            self.intro_mode.text = strings.format(
-                "mode_lsl", stream=config.lsl_velocity_stream
-            )
-        else:  # pragma: no cover - config validation rejects this
-            self.intro_mode.text = ""
+        self.intro_mode.text = input_summary(config)
         self.intro_start.text = strings["start_hint"]
 
     # ------------------------------------------------------------------

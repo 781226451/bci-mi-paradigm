@@ -8,21 +8,13 @@ reported in bits per second (BPS).
 
 from __future__ import annotations
 
-import argparse
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
 from ...core.config import BaseConfig
 from .config import WebGridConfig
-from .settings import (
-    CONFIG_FILE_FIELDS,
-    DEVICE_FIELDS,
-    FIELD_SCOPES,
-    FORM_FIELDS,
-    FORM_GROUPS,
-    TRIAL_FIELDS,
-)
+from .settings import FORM_LAYOUT, TRIAL_FIELDS
 
 
 class WebGridParadigm:
@@ -37,70 +29,9 @@ class WebGridParadigm:
         "subtract one, and throughput is reported in bits per second (BPS)."
     )
     config_class = WebGridConfig
-    field_scopes = FIELD_SCOPES
-    config_fields = CONFIG_FILE_FIELDS
-    device_fields = DEVICE_FIELDS
     trial_fields: Sequence[str] = TRIAL_FIELDS
-    form_fields: Sequence[Mapping[str, Any]] = FORM_FIELDS
-    form_groups: Sequence[str] = FORM_GROUPS
+    form_layout = FORM_LAYOUT
     webui_package = "bci_mi_paradigm.paradigms.web_grid.webui"
-
-    # ------------------------------------------------------------------
-    # command line
-    # ------------------------------------------------------------------
-    def add_cli_arguments(self, parser: argparse.ArgumentParser) -> None:
-        grid = parser.add_argument_group("grid and task")
-        grid.add_argument("--rows", type=int, help="grid rows (default: 12)")
-        grid.add_argument("--cols", type=int, help="grid columns (default: 12)")
-        grid.add_argument(
-            "--trials",
-            "--targets",
-            dest="targets",
-            type=int,
-            help="trials (targets) per block (default: 40)",
-        )
-        grid.add_argument(
-            "--selection", choices=("click", "dwell"), help="selection channel"
-        )
-        grid.add_argument(
-            "--clamp-cursor-to-grid",
-            dest="clamp_cursor_to_grid",
-            action=argparse.BooleanOptionalAction,
-            default=None,
-            help="keep the cursor inside the grid board (default: off)",
-        )
-        grid.add_argument(
-            "--dwell-time", type=float, metavar="S", help="dwell duration in seconds"
-        )
-        grid.add_argument(
-            "--trial-timeout",
-            type=float,
-            metavar="S",
-            help="per-target timeout (0 disables)",
-        )
-        grid.add_argument(
-            "--iti",
-            type=float,
-            metavar="S",
-            help="inter-trial rest after a trial: empty grid, no target (default: 0)",
-        )
-
-    def cli_overrides(self, args: argparse.Namespace) -> Mapping[str, Any]:
-        fields = {
-            "rows": "rows",
-            "cols": "cols",
-            "targets": "targets",
-            "selection": "selection",
-            "clamp_cursor_to_grid": "clamp_cursor_to_grid",
-            "dwell_time": "dwell_time",
-            "trial_timeout": "trial_timeout",
-            "iti": "iti",
-        }
-        return {
-            field: getattr(args, arg_name)
-            for arg_name, field in fields.items()
-            if getattr(args, arg_name) is not None
-        }
 
     # ------------------------------------------------------------------
     # panel / logging helpers
@@ -109,7 +40,7 @@ class WebGridParadigm:
         cfg = _grid_config(config)
         return {
             "blocks": cfg.blocks,
-            "trials_per_block": cfg.targets,
+            "trials_per_block": cfg.trials,
             "rows": cfg.rows,
             "cols": cfg.cols,
         }
@@ -118,7 +49,7 @@ class WebGridParadigm:
         cfg = _grid_config(config)
         return (
             f"grid={cfg.rows}x{cfg.cols} blocks={cfg.blocks} "
-            f"trials/block={cfg.targets} selection={cfg.selection}"
+            f"trials/block={cfg.trials} selection={cfg.selection}"
         )
 
     # ------------------------------------------------------------------
