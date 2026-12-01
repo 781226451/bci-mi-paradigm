@@ -1,26 +1,30 @@
 # Device module: demo, joystick and LSL velocity input.
 #
 # Copy to configs/velocity_input.toml (gitignored) and edit per machine.
-# It is flat: every key is a WebGridConfig field.
+# Each input source has its own table; `input` in the experiment file selects
+# which one is used.
 #
-#   uv run webgrid --config configs/default.toml \
+#   uv run webgrid run --config configs/default.toml \
 #       --device-config configs/velocity_input.toml
 
 # --- demo autopilot ---------------------------------------------------
-demo_speed = 2.2
+[input_devices.demo]
+speed = 2.2                  # normalised units per second
 
 # --- serial Hall joystick ---------------------------------------------
-joystick_port = "COM4"       # e.g. COM4; required for input = "joystick"
-joystick_baud = 9600
-joystick_address = 0         # 0 = universal frame; 1..64 = bus address
-joystick_speed = 560.0       # px/s at full deflection
-joystick_speed_factor = 1.0  # multiplier; 1.0 = the speed above
-joystick_invert_x = false    # reverse left/right
-joystick_invert_y = false    # reverse up/down
-joystick_stale_after = 0.4   # periodic-stream watchdog, seconds
+[input_devices.joystick]
+port = "COM4"                # required for input = "joystick"
+baud = 9600
+address = 0                  # 0 = universal frame; 1..64 = bus address
+speed = 560.0                # px/s at full deflection
+speed_factor = 1.0           # multiplier; 1.0 = the speed above
+invert_x = false             # reverse left/right
+invert_y = false             # reverse up/down
+stale_after = 0.4            # periodic-stream watchdog, seconds
 
 # --- LSL velocity decoder ---------------------------------------------
-lsl_velocity_stream = "BcimiVelocity"
-lsl_velocity_type = "Velocity"
-lsl_velocity_timeout = 5.0
-lsl_velocity_stale_after = 1.0
+[input_devices.lsl]
+stream = "BcimiVelocity"
+type = "Velocity"
+timeout = 5.0                # total name+type resolve timeout, seconds
+stale_after = 1.0

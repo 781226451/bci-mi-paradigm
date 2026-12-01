@@ -17,7 +17,6 @@ reward = "serial"
 reward_policy = "per_hit"
 reward_ratio = 2
 reward_magnitude = 50.0
-reward_unit = "pulse_ms"
 fullscreen = true
 window_width = 1280
 window_height = 800

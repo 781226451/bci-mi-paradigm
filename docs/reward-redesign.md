@@ -1,5 +1,7 @@
 # 奖励强度与奖励后端重构方案（草案）
 
+> 2026-12 更新：参数管理已按 [参数管理系统重构方案](session-config-refactor.md) 重写。本文中关于`reward_unit`、`reward_device_config`、`config_fields` 与 `--reward-port` 等参数的内容是历史设计记录，以新方案和 README 为准。
+
 > 2026-11-27 实现更新：串口后端已改为 Pump_arduino 的 4 字节 timed-TTL 协议
 > （`0x35, 97+pin, uint16le(duration_ms)`），设备配置使用 `reward_pin` 取代
 > 旧的 `reward_amount`。本文中涉及 `reward_amount` 的段落是历史设计记录。

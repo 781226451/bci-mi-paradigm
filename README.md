@@ -43,14 +43,14 @@ uv run webgrid --version
 ```powershell
 uv run webgrid                                   # 打开控制台，等你在页面上点启动
 uv run webgrid --config configs/default.toml     # 用配置文件预填参数
-uv run webgrid --no-open-dashboard               # 只启动服务、不自动开浏览器
+uv run webgrid --no-dashboard-open               # 只启动服务、不自动开浏览器
 ```
 
 页面左侧是参数表（被试、block 数、每 block trial 数、grid 行列、trial 间休息、选择方式、光标限制、输入源、LSL 等），右侧实时显示：网格中的当前目标与光标、block/trial 进度、命中/超时/误点/命中率/RT/BPS、反应时图、每个 block 的结果、最近 trial、历史运行和日志。“中止”按钮等同于按 Esc。
 
 输入方式下方的“输入设备”卡片会显示当前模式；点“配置…”只弹出该模式需要的参数（演示速度 / 摇杆串口等 / LSL 流参数），不再把摇杆和 LSL 的细节平铺在参数表里。
 
-非默认参数会显示来源标签（配置文件、设备配置、CLI 或 WebUI）；设备参数的来源 tooltip 会显示具体文件。点“重置为启动配置”可恢复启动时读到的值。
+不是程序默认值的参数都显示来源标签（设备默认值、配置文件、设备配置、CLI、WebUI、导入、重跑），来源是文件时 tooltip 显示具体路径。表单是服务端的草稿：每次运行后草稿变为该次运行的配置，所以不改表单再点启动就会用同样的参数和来源再跑一次。工具栏可以**导入**配置文件（实验文件、设备文件或某次会话的 `session-config.toml`）、**导出**当前表单（三种格式），或**重置**为启动时的配置。
 
 ![控制台](docs/dashboard.png)
 
@@ -58,14 +58,14 @@ uv run webgrid --no-open-dashboard               # 只启动服务、不自动�
 
 ```powershell
 # 不改参数，直接用命令行参数立即开始（仍可在页面上监控）
-uv run webgrid --run-now --input demo --targets 8 --auto-exit
+uv run webgrid --run-now --input demo --trials 8 --auto-exit
 
 # 完全不用网页
 uv run webgrid --no-dashboard --input mouse --lsl
 
 # 串口 Hall 摇杆 / LSL 速度解码器
-uv run webgrid --input joystick --joystick-port COM4
-uv run webgrid --input lsl --lsl-velocity-stream BcimiVelocity
+uv run webgrid --input joystick --input-joystick-port COM4
+uv run webgrid --input lsl --input-lsl-stream BcimiVelocity
 ```
 
 点“启动实验”（或 `--run-now`）后，范式窗口先显示开始页；在实验窗口内点击或按空格后才进入倒计时并开始试次；需要和 EEG 对齐时勾选“发布 LSL 标记”（或 `--lsl`）。
@@ -122,7 +122,7 @@ uv run webgrid --rows 10 --cols 10
    - **click** 模式：按下与目标颜色对应的鼠标/BCI 按键；**dwell** 模式：在目标格内连续停留 `dwell_time` 秒自动选择。
 4. 命中：立即进入下一个目标；如果设置了 `iti`，先显示空网格和光标。
 5. 点错：目标保留，可继续尝试；仅用视觉提示（光标/单元格闪红），不显示文字。
-6. 超时（默认 15 s）或达到 `targets` 个目标 / `max_seconds` 后结束。
+6. 超时（默认 15 s）或达到 `trials` 个目标 / `max_seconds` 后结束。
 7. 结束后显示空白屏；实验者按空格或 Esc 退出，数据路径打印在控制台。
 
 网格默认 **12×12**；`--rows/--cols` 可调。目标序列使用洗牌袋（每个格子在一个袋内出现一次），避免连续重复，同时保证空间覆盖均衡。
@@ -163,7 +163,7 @@ net = 19, NTPM = 9.5, bits/target = log2(144) ≈ 7.17, BPS ≈ 1.14
 ## 串口 Hall 效应摇杆
 
 ```powershell
-uv run webgrid --input joystick --joystick-port COM4 --joystick-baud 9600
+uv run webgrid --input joystick --input-joystick-port COM4 --input-joystick-baud 9600
 ```
 
 实验室摇杆是 USB 转串口的 HZL Hall 效应手柄（RS232/RS422/RS485），不是 HID 手柄，所以走串口协议而不是 `psychopy.hardware.joystick`。默认 **9600 8N1**、通用 9 字节帧：
@@ -180,14 +180,14 @@ FF YYH YYL XXH XXL ZZH ZZL Button CH
 
 | 参数 | 默认 | 说明 |
 | --- | --- | --- |
-| `--joystick-port` | 空 | 串口，如 `COM4`；`input=joystick` 时必填 |
-| `--joystick-baud` | 9600 | 波特率 |
-| `--joystick-address` | 0 | 0 = 通用 9 字节帧；1–64 = 总线寻址 10 字节帧 |
-| `--joystick-speed` | 560 | 满偏速度（px/s），按窗口尺寸换算成归一化速度 |
-| `--joystick-speed-factor` | 1.0 | 满偏速度倍率；1.0 = 原始速度，实际速度 = 满偏速度 × 系数 |
-| `--joystick-invert-x` / `--no-joystick-invert-x` | 关 | X 轴反向（左右） |
-| `--joystick-invert-y` / `--no-joystick-invert-y` | 关 | Y 轴反向（上下） |
-| `--joystick-stale-after` | 0.4 | 定时发送超过该时长无帧就停住光标（不保持最后速度） |
+| `--input-joystick-port` | 空 | 串口，如 `COM4`；`input=joystick` 时必填 |
+| `--input-joystick-baud` | 9600 | 波特率 |
+| `--input-joystick-address` | 0 | 0 = 通用 9 字节帧；1–64 = 总线寻址 10 字节帧 |
+| `--input-joystick-speed` | 560 | 满偏速度（px/s），按窗口尺寸换算成归一化速度 |
+| `--input-joystick-speed-factor` | 1.0 | 满偏速度倍率；1.0 = 原始速度，实际速度 = 满偏速度 × 系数 |
+| `--input-joystick-invert-x` / `--no-input-joystick-invert-x` | 关 | X 轴反向（左右） |
+| `--input-joystick-invert-y` / `--no-input-joystick-invert-y` | 关 | Y 轴反向（上下） |
+| `--input-joystick-stale-after` | 0.4 | 定时发送超过该时长无帧就停住光标（不保持最后速度） |
 
 串口读取在后台线程完成，渲染循环只排空队列，不会阻塞。`status()` 会给出帧数、无效帧、丢帧、延迟和 stale 状态。
 
@@ -196,7 +196,7 @@ FF YYH YYL XXH XXL ZZH ZZL Button CH
 ## LSL 速度解码器
 
 ```powershell
-uv run webgrid --input lsl --lsl-velocity-stream BcimiVelocity
+uv run webgrid --input lsl --input-lsl-stream BcimiVelocity
 ```
 
 外部解码器发布一个 LSL 流；必须**同时匹配名称 `BcimiVelocity` 和类型 `Velocity`** 才会连接。只匹配名称或只匹配类型都不会连接，这样不会误连到同名的其他类型流。每个样本是浮点数组：
@@ -208,14 +208,14 @@ uv run webgrid --input lsl --lsl-velocity-stream BcimiVelocity
 - `vx/vy`：归一化窗口单位/秒，`+x` 向右、`+y` 向上，`1.0` = 每秒半个窗口；
 - `timestamp`：信息字段，实际按接收时刻打时间戳；
 - `button`（可选第 4 通道）：0 = 松开，1/2/3 = 点击，只在上升沿产生一次选择；
-- 流中断超过 `--lsl-velocity-stale-after`（默认 1 s）后状态标 stale，光标不再移动。
+- 流中断超过 `--input-lsl-stale-after`（默认 1 s）后状态标 stale，光标不再移动。
 
 | 参数 | 默认 | 说明 |
 | --- | --- | --- |
-| `--lsl-velocity-stream` | `BcimiVelocity` | 流名称 |
-| `--lsl-velocity-type` | `Velocity` | 必须匹配的流类型 |
-| `--lsl-velocity-timeout` | 5 | 名称+类型匹配的总超时（秒） |
-| `--lsl-velocity-stale-after` | 1.0 | 多久没有样本算 stale |
+| `--input-lsl-stream` | `BcimiVelocity` | 流名称 |
+| `--input-lsl-type` | `Velocity` | 必须匹配的流类型 |
+| `--input-lsl-timeout` | 5 | 名称+类型匹配的总超时（秒） |
+| `--input-lsl-stale-after` | 1.0 | 多久没有样本算 stale |
 
 最小的发送端（Python，需要 `pylsl`）：
 
@@ -246,9 +246,9 @@ LSL 流为 `type="Markers"`、单通道 `int32`、`nominal_srate=0`；适合 Lab
 
 事件码只描述“发生了什么”，状态流则持续推送“当前是什么状态”，其他 LSL 客户端不必解码事件码：
 
-1. 打开控制台页面，在右上角“LSL 状态流”卡片里确认流名（默认 `BcimiState`）和频率（默认 10 Hz）；
-2. 点“启动”后卡片显示 `已启用 · 实验开始时打开流，结束后关闭`；
-3. 点“停止”则彻底关掉，之后每次运行都不再发布。
+1. 在参数表的“标记”分组里勾选“发布 LSL 状态流”，确认流名（默认 `BcimiState`）和频率（默认 10 Hz）；也可以用 `--lsl-state` 及配置文件中的 `lsl_state` / `lsl_state_stream` / `lsl_state_rate` 设置；
+2. 这三个值和其他参数一样写入本次会话的 `session-config.toml`；
+3. 实验运行中，“LSL 状态流”卡片可以临时关闭或重新打开状态流；每次开关都写入 `events.csv`（事件 `lsl_state_changed`，记录修改前后与是否生效）。空闲时卡片只显示状态，开关请改表单。
 
 **生命周期：流只在实验运行期间存在，结束页一出现立即关闭。**
 
@@ -264,7 +264,7 @@ LSL 流为 `type="Markers"`、单通道 `int32`、`nominal_srate=0`；适合 Lab
 
 ⚠️ 如果同时用 LabRecorder 记录这个流，流消失会被视为该流结束（对应记录文件收尾）。需要连续记录时，请只录 EEG 的流，或把状态流的开关留到实验结束之后再关。
 
-也可以在启动时就自动启用（同样是“运行时才开流”）：
+命令行启用（同样是“运行时才开流”）：
 
 ```powershell
 uv run webgrid --lsl-state
@@ -331,7 +331,7 @@ MATLAB（`lsl_loadlib`）、Unity、C#、C++ 等任何 LSL 客户端都能同样
 | 层 | 字段 / 模块 | 决定什么 |
 | --- | --- | --- |
 | **发放策略** | `reward_policy`、`reward_ratio` / [reward/policy.py](<src/bci_mi_paradigm/reward/policy.py>) | **何时发**：`per_hit` / `ratio` / `none` |
-| **奖励强度** | `reward_magnitude`、`reward_unit` | **发多少**：物理量 + 单位（首期 `pulse_ms`） |
+| **奖励强度** | `reward_magnitude` | **发多少**：物理量；单位和范围由所选设备声明（内置设备为 `pulse_ms`） |
 | **奖励设备** | `reward` / [reward/sink.py](<src/bci_mi_paradigm/reward/sink.py>) | **怎么发**：设备类型；内置 `serial` / `test` / `off` |
 
 `reward/policy.py` 只返回 `RewardDecision(reason, magnitude?)`，不碰硬件；`reward/sink.py` 只负责单位/范围校验、编码和发送；`reward/system.py` 的 `RewardSystem` 把两者组合起来，并统一计数和记录。
@@ -352,8 +352,7 @@ from bci_mi_paradigm.reward.system import RewardSystem
 三个角色可以任意组合，例如“每 3 次命中给一次、80 ms、先不接硬件”：
 
 ```powershell
-uv run webgrid --reward test --reward-policy ratio --reward-ratio 3 `
-  --reward-magnitude 80 --reward-unit pulse_ms
+uv run webgrid --reward test --reward-policy ratio --reward-ratio 3 --reward-magnitude 80
 ```
 
 | 发放策略 | 行为 |
@@ -366,9 +365,10 @@ uv run webgrid --reward test --reward-policy ratio --reward-ratio 3 `
 
 **奖励强度**：
 
-- `reward_magnitude` 是有限数值，具体范围由所选后端声明。`reward_unit` 必须匹配设备的 `RewardCapabilities.unit`。
-- 范围由设备的 capabilities 决定（串口定时 TTL 当前为 1–65535 ms）；非法值在 session 打开 backend 时报错。
-- `reward_pin` 是 Arduino 的定时 TTL 输出引脚，默认 13；它属于设备配置，不是实验强度。
+- 单位与范围由设备的 `RewardCapabilities` 声明（串口定时 TTL 为 1–65535 ms），没有单独的单位字段。
+- 没有任何地方设置强度时，取所选设备的默认强度（来源记为 `device_default`）；显式设置的强度一律保留，并在启动前按所选设备的范围检查，超出就报错并给出范围。
+- 不发放奖励的设备（`off`）只要求强度是有限数，所以 `reward_magnitude = 50` 配合 `--reward off` 可以正常启动。
+- `pin` 是 Arduino 的定时 TTL 输出引脚，默认 13；它属于设备参数，不是实验强度。
 
 | 交付后端 | 说明 |
 | --- | --- |
@@ -376,69 +376,62 @@ uv run webgrid --reward test --reward-policy ratio --reward-ratio 3 `
 | `test` | 每次触发时输出一条英文模拟奖励日志，实验数据标记为 `simulated` |
 | `off` | 丢弃奖励，同时不写 `rewards.csv`（不虚报奖励） |
 
-新增设备时实现 `RewardBackend` 并注册；设备私有参数通过 `config_fields` 声明：
+新增设备时实现 `RewardBackend` 并注册；设备私有参数用 `Param` 声明，每个参数都要写明类型、默认值和重跑类别（`HOST` = 接线/端口，可在重跑时覆盖；`CONDITION` = 实验条件，重跑时锁定）：
 
 ```python
 from bci_mi_paradigm.app.cli import main
-from bci_mi_paradigm.reward.sink import (
-    DeviceConfigField, RewardCapabilities, register_backend,
-)
+from bci_mi_paradigm.core.params import CONDITION, HOST, Form, Param
+from bci_mi_paradigm.reward.sink import RewardCapabilities, register_backend
 from my_pellet_driver import build_pellet_backend
 
 register_backend(
     "pellet",
     RewardCapabilities(
         "pellet", "pellet", 1, 10,
-        config_fields=(
-            DeviceConfigField("pellet_port", "颗粒机串口", "serial_port", "COM3"),
-            DeviceConfigField("pellet_timeout_ms", "ACK 超时", "int", 1000, min=100),
+        label="颗粒机",
+        params=(
+            Param("port", "serial_port", "COM3", HOST, form=Form("颗粒机串口")),
+            Param("timeout_ms", "int", 1000, CONDITION, min=100, form=Form("ACK 超时")),
         ),
     ),
-    build_pellet_backend,
+    build_pellet_backend,  # factory(config, params, directory)
 )
 
 if __name__ == "__main__":
     raise SystemExit(main(paradigm="web_grid"))
 ```
 
-将上述代码保存为 `pellet_launcher.py`，并在 `my_pellet_driver.py` 中实现工厂。启动器在同一进程内先注册扩展，再组装 CLI 和面板使用的设备目录。Python 直接读取扩展配置时，将 `get_reward_catalog().schemas` 传给 `from_toml(..., reward_schemas=...)`。
+将上述代码保存为 `pellet_launcher.py`，并在 `my_pellet_driver.py` 中实现工厂。启动器在同一进程内先注册扩展，CLI 参数（`--reward-pellet-port`、`--reward-pellet-timeout-ms`）、面板的设备对话框、配置文件分节和会话快照都会自动包含它。
 
-实验参数放在 `experiment.toml`，传给 `--config`。
+实验参数放在 `experiment.toml`，传给 `--config`：
 
 ```toml
 reward = "pellet"
-reward_unit = "pellet"
 reward_magnitude = 2
 ```
 
-设备参数放在 `pellet_device.toml`，传给 `--device-config`。
+设备参数放在 `pellet_device.toml`，传给 `--device-config`：
 
 ```toml
-reward_device_config = { pellet = { pellet_port = "COM5", pellet_timeout_ms = 1500 } }
+[reward_devices.pellet]
+port = "COM5"
+timeout_ms = 1500
 ```
 
 ```powershell
 uv run python pellet_launcher.py --config experiment.toml --device-config pellet_device.toml
 ```
 
-配置里的 `reward` 改成对应 kind；transport 由 backend 自己处理，audit 由记录层保存。WebUI 会根据 `config_fields` 自动显示“设备配置…”弹窗。
-
-设备可以在 `RewardCapabilities(..., validate_config=validate_pellet_config)` 中提供同步校验回调。共享校验器会先合并参数、补齐默认值、转换类型，并检查单字段和奖励强度。回调随后接收只读的 `ResolvedRewardConfig`，包括 `kind`、`unit`、`magnitude` 和 `device_settings`。通过时返回 `None`，拒绝时抛出 `DeviceConfigError` 并可指定出错字段。回调只检查数据，应保持无副作用，因为面板保存、CLI 加载、自检、会话启动和创建后端都可能调用它。
-
-例如，一个声明了 `mode` 和 `baud` 的扩展可使用以下组合规则。
+设备可以在 `RewardCapabilities(..., validate_config=validate_pellet_config)` 中提供同步校验回调。解析器先逐项转换并检查参数（类型、范围），再检查奖励强度，最后把只读的 `ResolvedRewardConfig`（`kind`、`unit`、`magnitude`、`device_settings`）交给回调；通过时返回 `None`，拒绝时抛出 `ValueError`。回调只检查数据，应保持无副作用。
 
 ```python
-from bci_mi_paradigm.core.reward_config import DeviceConfigError, ResolvedRewardConfig
+from bci_mi_paradigm.core.reward_config import ResolvedRewardConfig
 
 
 def validate_pellet_config(config: ResolvedRewardConfig) -> None:
-    mode = config.device_settings["mode"]
-    required_baud = {"legacy": 9600, "fast": 115200}[mode]
-    if config.device_settings["baud"] != required_baud:
-        raise DeviceConfigError(f"{mode} 模式要求波特率为 {required_baud}", field="baud")
+    if config.magnitude > 5 and config.device_settings["timeout_ms"] < 500:
+        raise ValueError("大剂量需要 timeout_ms ≥ 500")
 ```
-
-实验层的单位/强度也由后端生成：`/api/config` 返回每个设备的 `reward_forms`（`unit`、`magnitude.min/max/step/default`、`config_fields`）。页面选中设备后会锁定单位、按设备范围限制强度。
 
 默认串口参数：`COM3`、115200 波特、定时 TTL 引脚 13；串口打不开时**直接拒绝启动并报错**，不会静默降级为 `test`。
 
@@ -446,8 +439,8 @@ def validate_pellet_config(config: ResolvedRewardConfig) -> None:
 
 ```powershell
 # 接到真实 Arduino
-uv run webgrid --reward serial --reward-port COM3 --reward-baud 115200 `
-  --reward-magnitude 50 --reward-unit pulse_ms
+uv run webgrid --reward serial --reward-serial-port COM3 --reward-serial-baud 115200 `
+  --reward-magnitude 50
 
 # 通过模拟奖励核对策略何时触发
 uv run webgrid --reward test --reward-magnitude 50
@@ -477,17 +470,30 @@ uv run webgrid `
   --device-config configs/lsl_outputs.toml
 ```
 
+设备文件里，与设备选择无关的键（LSL 标记流与状态流）是平铺的；每个输入设备、奖励设备各占一个表：
+
+```toml
+lsl = false
+
+[input_devices.joystick]
+port = "COM4"
+
+[reward_devices.serial]
+port = "COM3"
+baud = 115200
+pin = 13
+```
+
 规则：
 
-- 每个设备文件只允许设备键（串口、波特率、LSL 流、奖励硬件等）；写错实验字段会直接报错。
-- 所有文件都是平铺 TOML，键名就是配置类字段名（web-grid 是 `WebGridConfig`）；没有 `[webgrid]`、`[reward]`、`[device]` 小节。
-- 不同设备文件不能设置同一个键；重叠会在启动时直接报错，不存在“后一个覆盖前一个”。
-- 没有隐式加载：`configs/reward.toml` 不再自动加载（旧文件会被忽略且不报错）；旧的 `--lab-config` / `--reward-config` 也不再识别。
-- 启动日志会列出每个 `--config` / `--device-config` 文件及键数，漏传时容易发现。
-- 设备参数的来源徽章 tooltip 会显示具体文件名（输入设备弹窗里的字段也会显示）。
-- 一个文件装全部设备键也可以，例如 `--device-config configs/lab.toml`，但同样要遵守上面的规则。
+- 实验文件（`--config`）只允许实验与启动键；设备文件（`--device-config`）只允许设备键和设备表。写错位置会直接报错，并指出字段和文件。
+- 每个值都按声明检查类型和范围：`fullscreen = "no"`、`blocks = 3.7`、`seed = "abc"` 都会被拒绝。
+- 不同设备文件不能设置同一个键或同一个设备参数；重叠会在启动时直接报错，不存在“后一个覆盖前一个”。
+- 没被选中的设备的表也会保留（例如 `reward = "test"` 时预置好串口），并照常检查类型和范围；选中该设备时才检查必填项。
+- 没有隐式加载：配置文件只在显式传入时读取。
+- 启动日志会列出每个配置文件；会话快照记录每个值来自哪个文件（含文件的 sha256）。
 
-优先级：**默认值 → `--config` → `--device-config`（互斥，无顺序）→ 命令行参数 → WebUI（仅本次运行）**。设备文件之间没有先后，所以临时换端口不用改文件：`uv run webgrid --reward-port COM9`。
+优先级：**默认值 → `--config` → `--device-config`（互斥，无顺序）→ 命令行参数 → WebUI**。临时换端口不用改文件：`uv run webgrid --reward-serial-port COM9`。设备参数的命令行参数写入该参数所属设备的表，不管当前是否选中这个设备。
 
 ### 在网页里配置与选择奖励方式
 
@@ -504,18 +510,17 @@ uv run webgrid `
 | `test` | `test 模式：记录模拟奖励` | 无 |
 | `off` | `奖励已关闭，不发送` | 无（“测试一次”也禁用） |
 
-- 选择 serial 后点“设备配置…”：字段由 backend 的 `config_fields` 生成（串口、波特率、`reward_pin`），保存后写入本次 session 的 `reward_device_config`。
-- 以 `test` 或 `off` 启动后切换到 `serial`，面板会载入由 TOML 和显式命令行参数确定的串口设置。面板只覆盖本次修改的字段。
-- 串口是**每个 session 独占**的：实验启动时打开，实验结束关闭；面板不保留长期连接，所以不同 session 的发送队列、报告和计数不会串。WebUI 里的端口/波特率/引脚只在当前表单中，不会写回 TOML；长期配置请编辑 `configs/reward.toml`。
+- 选择 serial 后点“设备配置…”：对话框由设备注册时声明的参数生成（串口、波特率、引脚），输入设备的“配置…”对话框用的是同一个组件。
+- 以 `test` 或 `off` 启动时，已配置的串口参数保留在草稿里；之后在面板上选择 `serial`，会使用这些值。
+- 串口是**每个 session 独占**的：实验启动时打开，实验结束关闭；面板不保留长期连接。面板上的修改只进入草稿和本次会话的快照，不会写回 TOML；需要长期保存时用“导出”。
 - 部分 Arduino 在串口打开时会因 DTR 复位；如果奖励设备需要预热/初始化，请在硬件侧确认或在启动流程中留出稳定时间。
-- 切到 `test` / `off` 时不会打开串口，也不会校验串口字段。
-- `reward_pin`（定时 TTL 输出引脚）属于设备配置，不再作为实验强度。
+- 切到 `test` / `off` 时不会打开串口，也不会检查串口必填项。
 
 **奖励策略与强度**（每场实验）
 
 - 发放策略：`per_hit` / `ratio` / `none`
 - 每 N 次命中（ratio），N 为 1–100 的整数。
-- 奖励强度 `reward_magnitude` 与单位 `reward_unit` 由当前设备能力决定；单位在页面上是只读的。
+- 奖励强度 `reward_magnitude` 的范围、步长和单位由当前设备决定；切换设备时表单把强度设为新设备的默认值。
 
 “测试一次”在实验会话外执行。选择 `test` 时，面板显示「已模拟发放奖励」。选择 `serial` 时，面板显示串口指令和状态，例如 `已下发：35 6E 32 00（serial）`。`queued` 表示已入队、尚未写出。串口打开失败时会显示错误。
 
@@ -523,13 +528,9 @@ uv run webgrid `
 
 | 方法 | 路径 | 作用 |
 | --- | --- | --- |
-| POST | `/api/reward/config/validate` | 校验并返回所选后端的有效设备参数，供设备弹窗保存时使用 |
-| POST | `/api/reward/test` | `{reward, reward_magnitude, reward_unit, reward_device_config}` 临时打开、发一次、关闭 |
-| POST | `/api/reward/connect` | 兼容旧调用：更新面板内存中的串口状态；新的 session 请用 `reward_device_config` |
-| POST | `/api/reward/disconnect` | 兼容旧调用：重置面板内存中的串口状态 |
-| GET | `/api/state` | 含 `reward_device`：端口/波特率、`session_owned=true`、配置错误、检测到的串口 |
-
-在 `--device-config` 文件的 `reward_device_config` 内联表中按后端名填写设置。例如 `reward_device_config = { serial = { reward_port = "COM7" }, pellet = { pellet_port = "COM9" } }`。显式串口 CLI 参数覆盖 `serial` 表中的对应字段。启动时检查后端名和字段名，选择后端时再校验该后端的字段值。
+| POST | `/api/devices/validate` | 校验设备对话框（输入设备和奖励设备共用），返回各设备族所选设备的有效参数 |
+| POST | `/api/reward/test` | 在草稿基础上应用请求中的修改，临时打开、发一次、关闭 |
+| GET | `/api/state` | 含 `reward_device`：当前运行（空闲时为草稿）所选奖励设备及其参数、配置错误、检测到的串口 |
 
 **串口协议**（内置固定，不可配置）：
 
@@ -577,7 +578,7 @@ void loop() {
 - 串口写入在**独立线程**里完成，渲染循环不会因为 UART 阻塞而掉帧。
 - 每次奖励尝试都会写 `rewards.csv` 和 `events.csv`（事件名 `reward`），包含 `reward_id/device_id/magnitude/unit/payload/wire/description/payload_schema/status/error`。异步的 `dispatched/error/dropped` 结果写入 `reward_delivery.csv`，包含 `device_id`、`latency_ms`（入队到写完成）和写出时的 `utc`，用 `reward_id` 关联。`test` 的记录状态为 `simulated`，`wire` 留空，汇总单独统计 `simulated` 次数。
 - 串口没有设备 ACK：`dispatched` 只表示“已写入串口”，不保证 Arduino 执行；不要把它当成“奖励已送达”。
-- 网页控制台分“奖励设备”（交付后端 + 由 `config_fields` 生成的设备配置）与“奖励策略”（策略、N、强度、单位）两组，实时面板显示**奖励请求 / 已下发 / 累计请求（带单位）/ 奖励错误 / 奖励丢弃 / 当前通道与策略**。
+- 网页控制台分“奖励设备”（交付后端 + 由设备参数声明生成的设备配置）与“奖励策略”（策略、N、强度）两组，实时面板显示**奖励请求 / 已下发 / 累计请求（带单位）/ 奖励错误 / 奖励丢弃 / 当前通道与策略**。
 - 新增发放策略只需实现 `on_trial()` 并返回 `RewardDecision`；新增交付后端只需实现 `RewardBackend` 的 `validate/encode/deliver/close` 并注册工厂。
 
 ## 数据文件
@@ -586,19 +587,19 @@ void loop() {
 data/
 └── sub-01/
     └── ses-20261107-140000/
-        ├── config.json      # 全部参数、参数来源与文件、Python/PsychoPy 版本、平台
+        ├── session-config.toml # 复现用的启动快照：会话元数据 + 全部参数值
         ├── events.csv       # 事件日志：session/target/click/hit/reward/timeout...
         ├── trials.csv       # 每个目标一行（命中或超时）
         ├── rewards.csv      # 每次奖励尝试一行（device/payload/wire/status...）
         ├── reward_delivery.csv # 异步结果：device/status/error/latency_ms/utc
-        ├── summary.json     # 汇总指标 + 配置快照 + 版本
+        ├── summary.json     # 汇总指标；引用 session-config.toml（文件名 + sha256）
         ├── code_version.json # 分支、完整 commit、dirty 状态、变更列表
         ├── code.diff        # 仅 dirty 时：相对 HEAD 的已跟踪文件差异
         └── session.log      # loguru 运行日志（DEBUG 级）
 ```
 
 - CSV 为 UTF-8 with BOM，方便 Excel 直接打开中文；JSON 为 UTF-8。
-- `config.json` 与 `summary.json` 的顶层都带 `paradigm`（如 `web_grid`），换范式后数据仍可区分来源；`trials.csv` 的列由范式提供（web-grid 列为下一条），共享列只有 `subject/session_id/block`。
+- `session-config.toml` 的 `[session]` 表带 `paradigm`（如 `web_grid`），换范式后数据仍可区分来源；分析脚本用 `bci_mi_paradigm.core.config_io.load_session_config(path)` 读取；`trials.csv` 的列由范式提供（web-grid 列为下一条），共享列只有 `subject/session_id/block`。
 - `events.csv` 同时记录 `monotonic_s`（PsychoPy 时钟）与 `utc`；便于和 EEG 记录做时间对齐。
 - `trials.csv` 字段包括：目标格 `target_row/target_col`、要求按键 `required_button`、`onset_s/offset_s/rt_s`、`outcome`、`misclicks`、`path_px/straight_px/path_efficiency` 等。
 - `path_efficiency = 直线距离 / 实际轨迹长度`，没有移动时为空白。
@@ -607,61 +608,66 @@ data/
 - 流程：开始页 → 倒计时 → block 1 → 空白休息 → 倒计时 → block 2 → …；各 block 目标序列不同但由 `seed` 决定、可复现。
 - 一个 block 内：目标 → 选中/超时 → trial 间休息（`--iti`，空网格）→ 下一个目标；没有额外停留，最后一个 trial 之后不再休息，直接结束 block。`events.csv` 记录 `iti_start`；反应时从目标真正出现（flip）开始计时，不含休息时间。
 - 按 Esc 中止时仍会写出已产生的数据，`summary.json` 中 `aborted` 为 `true`。
-- 同一秒内重复启动会自动加 `-2`、`-3` 后缀，不覆盖已有数据。
+- 同一秒内重复启动（或会话标签重复）会自动加 `-2`、`-3` 后缀，会话 ID 同步加后缀，与目录名一致，不覆盖已有数据。
+- `events.csv` 还记录启动过程：`window_opened`（实际窗口尺寸与屏幕）、`startup_failed`（打不开的组件：`window` / `input` / `reward` / `markers`）。
 
-## 代码版本与可复现性
+## 参数保存、导入导出与重跑
 
-每次 session 启动时，日志会打印一行：
+每个会话启动时，先在会话目录中写出 `session-config.toml`，再打开窗口和设备，所以设备打不开时快照也已经保存。它只用于复现：`[session]` 是元数据，`[config]` 是全部参数值；参数来自哪个文件或哪一处修改只在运行时用于面板的来源标签，不写入快照。
 
-```text
-code version: dev@86e4301 (clean)
+```toml
+[session]
+schema_version = 1
+kind = "session"
+id = "20261201-140000"
+paradigm = "web_grid"
+
+[session.code]
+commit = "86e43014…"
+dirty = false
+
+[config]               # 全部生效值；结构等于“实验文件 + 设备文件”
+rows = 12
+reward = "serial"
+
+[config.reward_devices.serial]
+port = "COM9"
 ```
-
-同时写入 `code_version.json`：
-
-```json
-{
-  "branch": "dev",
-  "commit": "86e43014608c50664c2eb22c90664444bb7dec83",
-  "commit_short": "86e4301",
-  "dirty": false,
-  "git": true,
-  "repository": "C:/Users/.../bci-mi-paradigm",
-  "recorded_at": "2026-11-11T10:15:00+00:00"
-}
-```
-
-- `commit` 是完整 SHA，比分支名更能唯一标识代码；
-- `dirty=true` 表示存在未提交或未跟踪文件；
-- dirty 时还会写 `code.diff`（相对 `HEAD` 的已跟踪文件差异），并记录变更列表；
-- 未跟踪文件只记录在 `changes` 中，不会自动打包；要严格复现，应提交或清理它们；
-- 跨平台实现使用参数数组调用 `git status --porcelain=v2 --branch`，不经过 shell；Git 不可用时退化为读取 `.git/HEAD`，commit/dirty 显示 `unknown`。
-
-### 严格模式
-
-在 WebUI 任务组勾选 **“要求工作区干净”**，或使用：
 
 ```powershell
-uv run webgrid --require-clean-git
+# 按快照重跑：原实验与设备文件移走也能还原同样的参数
+uv run webgrid replay data/sub-01/ses-20261201-140000/session-config.toml
+
+# 换机器 / 换被试：只能覆盖主机与归档类参数（串口、屏幕、面板、LSL 流名、被试、会话标签、输出目录）
+uv run webgrid replay <快照> --reward-serial-port COM5 --subject sub-02
+
+# 要求当前代码与原会话的 commit 一致且工作区干净
+uv run webgrid replay <快照> --require-same-code
+
+# 导出：当前参数（或某个快照）写成 experiment.toml + devices.toml + session-config.toml
+uv run webgrid export --config configs/default.toml --to exported/
+uv run webgrid export --from <快照> --to exported/
 ```
 
-此时如果：
+- 重跑时会改变被试所经历任务的参数（网格、试次、种子、输入方式、奖励强度……）被锁定，传入这类参数会直接报错；`--config` / `--device-config` 也不能和 `replay` 一起用。
+- 重跑默认生成新的会话 ID（不复用原会话的标签），新快照的 `[session.replay_of]` 记录原会话 ID、原快照路径与哈希、原会话的代码版本。
+- 快照必须由当前版本写出：`schema_version` 不同、缺少字段或多出字段都会报错。
+- 重跑时如果开启面板，面板处于锁定状态：显示快照参数，只能启动和中止。
+- 在面板上“导入”会话快照则是把它当作可编辑的模板，来源记为 `import`。
 
-- 有未提交修改；
-- 有未跟踪文件；
-- 无法确认 commit（Git 不可用、仓库无 commit 等）；
-
-程序会拒绝启动，不创建 session 数据。该选项默认关闭，便于开发时直接运行；正式采集建议开启。
+## 代码版本与可复现性
 
 ## 常用参数
 
 `bcimi` 是框架级入口（`--paradigm` 选择范式），`webgrid` 是 web-grid 的专用命令，等价于
-`bcimi --paradigm web_grid`；下面用 `webgrid` 演示，换成别的范式时把命令换成对应的范式命令即可。
+`bcimi run --paradigm web_grid`；下面用 `webgrid` 演示，换成别的范式时把命令换成对应的范式命令即可。
+
+子命令：`run`（默认，可省略）、`replay`、`export`、`preview`。每个配置字段都有一个按字段名生成的参数（`window_width` → `--window-width`；布尔字段为 `--x` / `--no-x`），每个设备参数为 `--<族>-<设备>-<参数>`（如 `--input-joystick-port`、`--reward-serial-baud`）。完整列表见 `uv run webgrid run --help`。
 
 | 参数 | 默认 | 说明 |
 | --- | --- | --- |
-| `--config` | 空 | 实验 + 启动配置（平铺 TOML） |
-| `--device-config` | 空 | 设备模块 TOML（可重复；平铺，只允许设备键） |
+| `--config` | 空 | 实验 + 启动配置（TOML） |
+| `--device-config` | 空 | 设备模块 TOML（可重复；只允许设备键和设备表） |
 | `--paradigm` | `web_grid` | 要运行的范式（`bcimi` 用；`webgrid` 固定为 `web_grid`） |
 | `--subject` | `sub-01` | 被试标签，进入目录名 |
 | `--session` | 时间戳 | 会话标签 |
@@ -670,14 +676,14 @@ uv run webgrid --require-clean-git
 | `--require-clean-git` / `--no-require-clean-git` | 关 | 严格可复现：工作区不干净或 commit 未知时拒绝启动 |
 | `--rows`, `--cols` | 12, 12 | 网格尺寸（2–40，需足够分辨率） |
 | `--blocks` | 1 | block 数 |
-| `--trials`（别名 `--targets`） | 40 | 每个 block 的 trial（目标）数 |
+| `--trials` | 40 | 每个 block 的 trial（目标）数 |
 | `--block-rest` | 10 | block 之间的空白休息（秒） |
 | `--max-seconds` | 300 | 单个 block 的时间上限；0 关闭 |
 | `--run-now` | 关 | 用命令行参数立即开始（不等待页面上点启动） |
 | `--no-dashboard` / `--dashboard` | 开 | 是否启动 Web 控制台 |
 | `--dashboard-port` | 8765 | 控制台端口（0 = 随机空闲端口） |
 | `--dashboard-host` | `127.0.0.1` | 绑定地址；`0.0.0.0` 允许局域网访问 |
-| `--no-open-dashboard` / `--open-dashboard` | 自动打开 | 是否自动打开浏览器 |
+| `--no-dashboard-open` / `--dashboard-open` | 自动打开 | 是否自动打开浏览器 |
 | `--selection` | `click` | `click` 或 `dwell` |
 | `--clamp-cursor-to-grid` / `--no-clamp-cursor-to-grid` | 关 | 光标限制在网格外沿内，不进入四周空白区 |
 | `--dwell-time` | 1.0 | 停留选择时长（秒） |
@@ -685,40 +691,39 @@ uv run webgrid --require-clean-git
 | `--iti` | 0 | trial 间休息（秒）：只显示空网格和光标、不显示目标；0 为无 |
 | `--countdown-seconds` | 2.0 | 倒计时总时长 |
 | `--input` | `mouse` | `mouse` / `demo` / `joystick` / `lsl` |
-| `--demo-speed` | 2.2 | autopilot 速度 |
-| `--joystick-port` | 空 | 摇杆串口（`input=joystick` 时必填） |
-| `--joystick-baud` | 9600 | 摇杆波特率 |
-| `--joystick-address` | 0 | 0 = 通用帧；1–64 = 总线地址 |
-| `--joystick-speed` | 560 | 满偏速度（px/s） |
-| `--joystick-speed-factor` | 1.0 | 满偏速度倍率（1.0 = 原速） |
-| `--joystick-invert-x` / `--no-joystick-invert-x` | 关 | X 轴反向 |
-| `--joystick-invert-y` / `--no-joystick-invert-y` | 关 | Y 轴反向 |
-| `--joystick-stale-after` | 0.4 | 无帧超时（秒） |
-| `--lsl-velocity-stream` | `BcimiVelocity` | LSL 速度流名称 |
-| `--lsl-velocity-type` | `Velocity` | 必须匹配的流类型 |
-| `--lsl-velocity-timeout` | 5 | LSL 名称+类型匹配的总超时（秒） |
-| `--lsl-velocity-stale-after` | 1.0 | 无样本超时（秒） |
+| `--input-demo-speed` | 2.2 | autopilot 速度 |
+| `--input-joystick-port` | 空 | 摇杆串口（`input=joystick` 时必填） |
+| `--input-joystick-baud` | 9600 | 摇杆波特率 |
+| `--input-joystick-address` | 0 | 0 = 通用帧；1–64 = 总线地址 |
+| `--input-joystick-speed` | 560 | 满偏速度（px/s） |
+| `--input-joystick-speed-factor` | 1.0 | 满偏速度倍率（1.0 = 原速） |
+| `--input-joystick-invert-x` / `--no-input-joystick-invert-x` | 关 | X 轴反向 |
+| `--input-joystick-invert-y` / `--no-input-joystick-invert-y` | 关 | Y 轴反向 |
+| `--input-joystick-stale-after` | 0.4 | 无帧超时（秒） |
+| `--input-lsl-stream` | `BcimiVelocity` | LSL 速度流名称 |
+| `--input-lsl-type` | `Velocity` | 必须匹配的流类型 |
+| `--input-lsl-timeout` | 5 | LSL 名称+类型匹配的总超时（秒） |
+| `--input-lsl-stale-after` | 1.0 | 无样本超时（秒） |
 | `--fullscreen` | 开 | 全屏（默认） |
-| `--windowed` | 关 | 强制窗口模式（调试） |
-| `--window-width/height` | 1280/800 | 窗口尺寸（`--windowed` 时生效） |
+| `--no-fullscreen` | 关 | 强制窗口模式（调试） |
+| `--window-width/height` | 1280/800 | 窗口尺寸（`--no-fullscreen` 时生效） |
 | `--screen` | 0 | 显示器索引 |
-| `--show-cursor` / `--hide-cursor` | 关 / 开 | 显示或隐藏操作系统光标 |
+| `--no-hide-cursor` / `--hide-cursor` | 关 / 开 | 显示或隐藏操作系统光标 |
 | `--language` | `zh` | `zh` / `en` |
 | `--font` | 主题字体 | 覆盖当前主题的字体 |
 | `--theme` | `dark` | 视觉主题：`dark` / `classic` |
 | `--lsl` / `--no-lsl` | 关 | 发布/不发布 LSL 事件标记流 |
 | `--lsl-stream` | `BcimiMarkers` | 事件标记流名称 |
-| `--lsl-state` / `--no-lsl-state` | 关 | 控制台启动时是否自动推送 LSL 状态流 |
+| `--lsl-state` / `--no-lsl-state` | 关 | 面板运行实验时是否发布 LSL 状态流 |
 | `--lsl-state-stream` | `BcimiState` | 状态流名称 |
 | `--lsl-state-rate` | 10 | 状态流推送频率（Hz，0.5–100） |
 | `--reward` | `serial` | 奖励设备：内置 `serial` / `test` / `off`，可注册新设备 |
 | `--reward-policy` | `per_hit` | 发放策略：`per_hit` / `ratio` / `none` |
 | `--reward-ratio` | 2 | `ratio` 策略的 N（每 N 次命中给一次） |
-| `--reward-magnitude` | 由奖励后端决定（串口为 50） | 物理奖励强度 |
-| `--reward-unit` | 由奖励后端决定（串口为 `pulse_ms`） | 强度单位 |
-| `--reward-port` | `COM3` | Arduino 串口 |
-| `--reward-baud` | 115200 | 串口波特率 |
-| `--reward-pin` | 13 | 定时 TTL 输出引脚（0–158） |
+| `--reward-magnitude` | 由奖励设备决定（串口为 50） | 物理奖励强度；单位与范围由设备决定 |
+| `--reward-serial-port` | `COM3` | Arduino 串口 |
+| `--reward-serial-baud` | 115200 | 串口波特率 |
+| `--reward-serial-pin` | 13 | 定时 TTL 输出引脚（0–158） |
 | `--debug` | 关 | 调试：DEBUG 日志、完整堆栈 |
 | `--log-file` | 空 | 额外写一份滚动日志文件（每个会话目录总会有 `session.log`） |
 | `--auto-exit` / `--no-auto-exit` | 关 | 空白结束屏 2.5 s 后是否自动关闭 |
@@ -726,14 +731,14 @@ uv run webgrid --require-clean-git
 配置文件示例见 [`configs/default.toml`](configs/default.toml)，命令行参数会覆盖文件中的同名字段。例如：
 
 ```powershell
-uv run webgrid --config configs/default.toml --input joystick --joystick-port COM4
+uv run webgrid --config configs/default.toml --input joystick --input-joystick-port COM4
 ```
 
 ## 测试与开发
 
 ```powershell
 uv run pytest
-uv run webgrid --screenshot docs/preview.png   # 视觉检查
+uv run webgrid preview docs/preview.png   # 视觉检查（渲染一帧，不记录数据）
 ```
 
 项目结构（共享层不依赖任何具体范式；范式实现放在 `paradigms/` 下）：
@@ -744,23 +749,30 @@ src/bci_mi_paradigm/
 ├── __main__.py          # python -m bci_mi_paradigm
 ├── lsl_api.cfg          # 随包分发的 liblsl 日志配置
 ├── app/                 # 应用编排 / 组合根
-│   ├── cli.py           # 入口：框架 bcimi，范式命令 webgrid（固定 web_grid）
-│   ├── cli_args.py      # 命令行参数定义、配置合并（TOML+CLI）、--paradigm
-│   ├── log.py           # loguru 配置、PsychoPy 日志桥接
-│   └── runner.py        # 会话门面：把配置交给选中的范式运行
+│   ├── cli.py           # 入口：bcimi / webgrid / centerout，子命令 run/replay/export/preview
+│   ├── cli_args.py      # 由参数声明生成命令行，并把参数转换为解析器的输入层
+│   ├── families.py      # 组合输入源注册表与奖励设备目录 → DeviceFamilies
+│   ├── session.py       # 会话启动：拒绝/分配目录/写快照/运行，CLI 与面板共用
+│   ├── provenance.py    # 代码版本（commit、dirty、diff）
+│   └── log.py           # loguru 配置、PsychoPy 日志桥接
 ├── core/                # 与范式无关的纯 Python 契约
-│   ├── config.py        # BaseConfig：通用参数、校验、TOML 读写
-│   ├── settings.py      # 通用参数的来源/作用域分类
+│   ├── params.py        # Param 声明：类型、默认值、作用域、重跑类别、范围、表单信息
+│   ├── config.py        # BaseConfig：每个通用参数声明一次 + 跨字段规则
+│   ├── devices.py       # 设备族（输入 / 奖励）：选择字段 + 按设备分节的私有参数
+│   ├── config_resolve.py # 唯一的解析器：分层合并、设备展开、验证、来源追踪（供面板显示）
+│   ├── config_io.py     # TOML 读写、会话快照、导出拆分
+│   ├── reward_config.py # 奖励设备能力与参数声明
+│   ├── settings.py      # 主题与奖励硬件常量
 │   ├── protocols.py     # Board / TrialOutcome / CursorTarget 协议
-│   ├── paradigm.py      # Paradigm 契约（配置类、表单、CLI 钩子、运行器）
+│   ├── paradigm.py      # Paradigm 契约（配置类、表单布局、运行器）
 │   ├── i18n.py          # 通用中英文 UI 文案
 │   └── monitor.py       # 监控协议 + 空实现（核心不依赖网页层）
 ├── paradigms/           # 范式插件（每个范式一个子包）
 │   ├── __init__.py      # 注册表：--paradigm web_grid / center_out
 │   ├── web_grid/        # 第一个范式：web-grid 离散目标选择
 │       ├── config.py    # WebGridConfig：网格几何、试次数、选择方式
-│       ├── settings.py  # 范式参数作用域 + 控制台表单字段
-│       ├── paradigm.py  # 范式描述符（CLI 参数、面板进度、运行入口）
+│       ├── settings.py  # 表单布局与 trials.csv 列
+│       ├── paradigm.py  # 范式描述符（面板进度、运行入口）
 │       ├── geometry.py  # 网格布局、像素/归一化坐标、目标洗牌袋
 │       ├── session.py   # 试次状态机（纯 Python）
 │       ├── scoring.py   # BPS/NTPM 统计、跨 block 合并
@@ -785,7 +797,7 @@ src/bci_mi_paradigm/
 │   ├── router.py        # 选策略 + 积分 + 目标注入
 │   └── ...              # base/registry/integrator/mouse/demo/joystick/hall_protocol/lsl
 ├── recording/           # 数据与事件输出（与范式解耦）
-│   ├── recorder.py      # CSV/JSON 写入，试次列由范式提供
+│   ├── recorder.py      # CSV/JSON 写入与启动事件，试次列由范式提供
 │   ├── markers.py       # 事件码、LSL 标记
 │   └── lsl.py           # LSL 出口（事件标记 / 状态流）、liblsl 配置
 ├── reward/              # 奖励子系统：三个角色，互不越界
@@ -794,8 +806,8 @@ src/bci_mi_paradigm/
 │   └── system.py        # 会话级门面：组合策略/后端，计数并写记录回调
 └── panel/               # 共享 Web 控制台（API/SSE/运行队列，按当前范式生成表单）
     ├── __init__.py      # 对外导出
-    ├── schema.py        # 表单组合与校验
-    ├── state.py         # 运行队列、实时快照、SessionView
+    ├── schema.py        # 由参数声明生成表单分组与设备对话框
+    ├── state.py         # 服务端草稿、运行队列、实时快照、SessionView
     ├── server.py        # HTTP 路由、SSE、服务当前范式的前端（`/`、`/assets/*`）
     └── lsl_state.py     # LSL 状态流推送线程
 ```
@@ -805,17 +817,17 @@ Vue 3 + TypeScript + Vite + Naive UI 编写，构建产物分别写入对应范�
 `paradigms/<name>/webui/static/`；控制台按 `--paradigm` 选择要服务的 `webui` 包，在根路径
 `/` 提供。开发/构建见 [webui/README.md](<webui/README.md>)。
 
-依赖方向：`core` 不依赖 PsychoPy，也不依赖任何具体范式；`presentation`、`velocity_inputs` 只依赖 `core`；`recording` 依赖 `core`；`reward` 只依赖 `core`；`paradigms/*` 可以使用共享层，但不能依赖 `app`/`panel`，范式之间也互不依赖；`app` 是唯一同时依赖所有子系统的组合根；`panel` 依赖 `core`/`reward`/`recording` 与范式注册表，不依赖 `app.runner`。
+依赖方向：`core` 不依赖 PsychoPy，也不依赖任何具体范式；`presentation`、`velocity_inputs` 只依赖 `core`；`recording` 依赖 `core`；`reward` 只依赖 `core`；`paradigms/*` 可以使用共享层，但不能依赖 `app`/`panel`，范式之间也互不依赖；`app` 是唯一同时依赖所有子系统的组合根；`panel` 依赖 `core`/`reward`/`recording` 与范式注册表，不依赖 `app`。`core` 不导入输入源注册表和奖励设备目录，二者由 `app` 组合成 `DeviceFamilies` 后注入。
 
 ## 注意事项
 
 - **Python 版本**：项目固定为 3.11（`uv.lock` 中的解释器也是 3.11）。如果系统只有 3.12，`uv sync` 会提示安装/选择 3.11；可先 `uv python install 3.11`。
 - **字体**：默认使用主题字体（`dark` = `Noto Sans SC`，`classic` = `Microsoft YaHei`）；可用 `--font` 覆盖。macOS/Linux 请指定系统里可显示中文的字体，或 `--language en`。
 - **显示器校准提示**：首次启动可能看到 `Monitor specification not found`；这是 PsychoPy 未找到显示器校准文件，本范式使用像素坐标，不依赖该设置，可忽略。
-- **全屏与缩放**：默认全屏；本地调试用 `--windowed`。正式采集建议把 Windows 显示缩放设为 100%，避免像素坐标与刷新率偏差。
+- **全屏与缩放**：默认全屏；本地调试用 `--no-fullscreen`。正式采集建议把 Windows 显示缩放设为 100%，避免像素坐标与刷新率偏差。
 - **时序**：目标出现时间取 `win.flip()` 的返回时间；请确认显示器刷新率和垂直同步。PsychoPy 的浮点渲染精度足够行为实验，但毫秒级 EEG 对齐仍建议硬件/光电校验。
 - **网格密度**：格子最小 8 px；40×40 需要足够大的窗口/分辨率，否则会报“grid is too dense”。
-- **输入设备**：`input=joystick` 在启动时会打开串口，端口/波特率错误会直接中止；摇杆按定时发送处理，超过 `--joystick-stale-after` 没有帧时会停住光标。`input=lsl` 在启动时按名称+类型解析流，匹配不到会报错，可先用 `--lsl-velocity-timeout` 调整总等待时间。
+- **输入设备**：`input=joystick` 在启动时会打开串口，端口/波特率错误会直接中止；摇杆按定时发送处理，超过 `--input-joystick-stale-after` 没有帧时会停住光标。`input=lsl` 在启动时按名称+类型解析流，匹配不到会报错，可先用 `--input-lsl-timeout` 调整总等待时间。
 - **数据安全**：每次事件即时 flush；程序崩溃/按 Esc 时仍保留已写入的数据，但不会补写未完成的试次。
 - **范围**：本仓库不采集 EEG、不做解码、不实现 P300 行列闪烁；它提供 BCI 范式的共享框架与输入/标记接口，当前自带 web-grid 与 center-out 两个范式。
 
