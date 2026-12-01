@@ -39,6 +39,7 @@ from ..core.config import (
     parse_config_int,
     validate_finite_number,
 )
+from ..core.devices import DeviceFamily
 from ..core.reward_config import (
     DEFAULT_BAUD,
     DEFAULT_PIN,
@@ -46,12 +47,10 @@ from ..core.reward_config import (
     OFF_CAPABILITIES,
     SERIAL_CAPABILITIES,
     UNIT as UNIT,
-    DeviceConfigField as DeviceConfigField,
     RewardCapabilities,
     RewardSchemas,
-    device_config_defaults as device_config_defaults,
+    reward_family,
     validate_reward_capabilities,
-    validate_reward_config,
 )
 from ..core.settings import (
     MAX_REWARD_MAGNITUDE,
@@ -568,11 +567,22 @@ class RewardCatalog:
     def schemas(self) -> RewardSchemas:
         return self._schemas
 
+    def family(self) -> DeviceFamily:
+        """The reward device family used by the resolver, CLI and panel."""
+        return reward_family(self._schemas)
+
     def create(self, config: BaseConfig, directory: Path | None = None) -> RewardBackend:
-        """Validate configuration, create a backend, and transfer its ownership."""
+        """Create the backend for an already-resolved configuration.
+
+        ``config`` comes from :func:`~bci_mi_paradigm.core.config_resolve.resolve`,
+        which has validated the selected device's parameters and magnitude.
+        """
         kind = config.reward
-        _, device_config = validate_reward_config(config, self.schemas)
-        registration = self._registrations[kind]
+        try:
+            registration = self._registrations[kind]
+        except KeyError:
+            raise ValueError(f"unknown reward device: {kind!r}") from None
+        device_config = dict(config.device("reward"))
         try:
             backend = registration.factory(config, device_config, directory)
         except Exception as exc:
@@ -652,9 +662,9 @@ def use_reward_catalog(catalog: RewardCatalog) -> Iterator[None]:
 
 
 def _build_serial(config: Any, device_config: dict[str, Any], directory: Path | None) -> RewardBackend:
-    port = str(device_config["reward_port"])
-    baud = int(device_config["reward_baud"])
-    pin = int(device_config["reward_pin"])
+    port = str(device_config["port"])
+    baud = int(device_config["baud"])
+    pin = int(device_config["pin"])
     try:
         return SerialRewardBackend(port, baud, pin=pin)
     except Exception as exc:  # noqa: BLE001 - report, but never silently degrade
@@ -692,22 +702,6 @@ def reward_capabilities(kind: str) -> RewardCapabilities:
 
 def reward_devices() -> tuple[str, ...]:
     return reward_config.reward_devices(get_reward_catalog().schemas)
-
-
-def reward_device_schemas() -> dict[str, dict[str, Any]]:
-    return reward_config.reward_device_schemas(get_reward_catalog().schemas)
-
-
-def reward_form_schemas() -> dict[str, dict[str, Any]]:
-    return reward_config.reward_form_schemas(get_reward_catalog().schemas)
-
-
-def validate_device_config(kind: str, values: Mapping[str, Any] | None) -> dict[str, Any]:
-    return reward_config.validate_device_config(kind, values, get_reward_catalog().schemas)
-
-
-def validate_reward_selection(kind: str, unit: str, magnitude: float) -> None:
-    reward_config.validate_reward_selection(kind, unit, magnitude, get_reward_catalog().schemas)
 
 
 def _open_serial(port: str, baud: int, write_timeout: float) -> Any:

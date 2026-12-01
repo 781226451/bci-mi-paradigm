@@ -108,7 +108,12 @@ class MouseVelocityOptions:
     visible: bool = True
 
 
-@register_velocity_source("mouse")
+@register_velocity_source(
+    "mouse",
+    build_options=lambda params, config: MouseVelocityOptions(visible=not config.hide_cursor),
+    label="鼠标",
+    summary={"zh": "输入：鼠标（用于本地调试）", "en": "Input: mouse (local testing)"},
+)
 class MouseVelocitySource(InitialPositionProvider):
     """Absolute pointer position and button edges from ``psychopy.event.Mouse``."""
 

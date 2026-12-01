@@ -43,6 +43,7 @@ from .base import (
     VelocitySourceStatus,
     VelocitySourceUnavailable,
 )
+from .mouse import MouseVelocityOptions, MouseVelocitySource  # first: default source
 from .demo import DemoVelocityOptions, DemoVelocitySource
 from .hall_protocol import (
     ACK,
@@ -68,11 +69,13 @@ from .joystick import (
     SerialJoystickVelocitySource,
 )
 from .lsl import LslVelocityOptions, LslVelocitySource
-from .mouse import MouseVelocityOptions, MouseVelocitySource
 from .registry import (
     available_velocity_sources,
+    build_velocity_options,
     build_velocity_source,
     get_velocity_source_class,
+    input_family,
+    input_summary,
     register_velocity_source,
 )
 
@@ -112,8 +115,11 @@ __all__ = [
     "axis_to_unit",
     "build_set_address",
     "build_set_baud",
+    "build_velocity_options",
     "build_velocity_source",
     "get_velocity_source_class",
+    "input_family",
+    "input_summary",
     "normalize_axis",
     "register_velocity_source",
 ]

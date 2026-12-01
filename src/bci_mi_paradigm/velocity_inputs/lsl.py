@@ -28,6 +28,7 @@ from .base import (
     VelocitySourceStatus,
     VelocitySourceUnavailable,
 )
+from ..core.params import CONDITION, HOST, NON_BLANK, Form, Param
 from .registry import register_velocity_source
 
 
@@ -78,7 +79,33 @@ def _match_predicate(stream_name: str, stream_type: str) -> str:
     )
 
 
-@register_velocity_source("lsl")
+def _lsl_options(params: Any, config: Any) -> LslVelocityOptions:
+    return LslVelocityOptions(
+        stream_name=params["stream"],
+        stream_type=params["type"],
+        resolve_timeout=params["timeout"],
+        stale_after=params["stale_after"],
+    )
+
+
+@register_velocity_source(
+    "lsl",
+    params=(
+        Param("stream", "str", "BcimiVelocity", HOST, pattern=NON_BLANK,
+              form=Form("速度流名称"), help="LSL velocity stream name to match"),
+        Param("type", "str", "Velocity", HOST, pattern=NON_BLANK,
+              form=Form("速度流类型"), help="LSL velocity stream type to match"),
+        Param("timeout", "float", 5.0, HOST, min=0.1, max=60,
+              form=Form("解析超时 (s)", step=0.5),
+              help="total name+type resolve timeout in seconds"),
+        Param("stale_after", "float", 1.0, CONDITION, min=0.1, max=60,
+              form=Form("无样本超时 (s)", step=0.1),
+              help="mark the stream stale after this many seconds without samples"),
+    ),
+    build_options=_lsl_options,
+    label="LSL 速度流",
+    summary={"zh": "输入：LSL 速度流（{stream}）", "en": "Input: LSL velocity stream ({stream})"},
+)
 class LslVelocitySource:
     """Velocity samples and optional button edges from an LSL control stream."""
 
