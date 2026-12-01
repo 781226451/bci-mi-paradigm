@@ -1,40 +1,59 @@
-"""Reward backends: serial / dry-run / off."""
+"""Reward backends: serial / dry-run / off, and the reward device family."""
 
 from __future__ import annotations
 
 import json
+import math
 import threading
-from dataclasses import replace
-from unittest.mock import Mock
 import time
+from dataclasses import replace
 from pathlib import Path
+from typing import Any
+from unittest.mock import Mock
 
 import pytest
+from conftest import make_config, make_resolved
 
-from bci_mi_paradigm.paradigms.web_grid.config import WebGridConfig
+from bci_mi_paradigm.app.families import build_device_families, resolve_defaults
+from bci_mi_paradigm.core.config_resolve import ResolvedConfig
+from bci_mi_paradigm.core.params import CONDITION, EXPERIMENT, HOST, ConfigError, Form, Param
+from bci_mi_paradigm.core.reward_config import (
+    OFF_CAPABILITIES,
+    SERIAL_CAPABILITIES,
+    reward_device_spec,
+    reward_family,
+    validate_reward_magnitude,
+)
 from bci_mi_paradigm.reward import sink as reward_sink
 from bci_mi_paradigm.reward.policy import RewardDecision
 from bci_mi_paradigm.reward.sink import (
     DeliveryStatus,
-    DeviceConfigField,
     DryRunRewardBackend,
+    EncodedReward,
     OffRewardBackend,
     RewardAudit,
     RewardCapabilities,
-    EncodedReward,
     SerialRewardBackend,
     build_reward_backend,
     encode_timed_ttl,
     format_packet,
     register_backend,
     reward_capabilities,
-    reward_device_schemas,
     reward_devices,
-    reward_form_schemas,
-    validate_device_config,
-    validate_reward_selection,
 )
 from bci_mi_paradigm.reward.system import RewardSystem
+
+
+@pytest.fixture
+def isolated_registry(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Registrations made by a test disappear after it."""
+    monkeypatch.setattr(reward_sink, "_REGISTRATIONS", reward_sink._REGISTRATIONS.copy())
+
+
+def resolve_current(**overrides: Any) -> ResolvedConfig:
+    """Resolve against the current catalog (including test registrations)."""
+    families = build_device_families(reward_sink.get_reward_catalog())
+    return resolve_defaults("web_grid", overrides, families=families)
 
 
 def test_timed_ttl_encoding() -> None:
@@ -44,20 +63,20 @@ def test_timed_ttl_encoding() -> None:
 
 
 def test_build_reward_backend_selects_backend(tmp_path: Path) -> None:
-    off = build_reward_backend(WebGridConfig(reward="off"), tmp_path)
+    off = build_reward_backend(make_config(reward="off"), tmp_path)
     assert isinstance(off, OffRewardBackend)
     assert off.active is False
 
-    test = build_reward_backend(WebGridConfig(reward="test"), tmp_path)
+    test = build_reward_backend(make_config(reward="test"), tmp_path)
     assert isinstance(test, DryRunRewardBackend)
     assert test.capabilities.unit == "pulse_ms"
 
     with pytest.raises(ValueError, match="unknown reward device"):
-        build_reward_backend(WebGridConfig(reward="bogus"), tmp_path)
+        build_reward_backend(replace(make_config(reward="test"), reward="bogus"), tmp_path)
 
 
 def test_dry_run_backend_simulates_without_a_transport(tmp_path: Path) -> None:
-    backend = build_reward_backend(WebGridConfig(reward="test"), tmp_path)
+    backend = build_reward_backend(make_config(reward="test"), tmp_path)
     reward = backend.encode(50)
     assert reward.transport is None
     assert reward.audit.wire == ""
@@ -172,7 +191,7 @@ def test_serial_open_failure_rejects_start(
     monkeypatch.setattr("bci_mi_paradigm.reward.sink._open_serial", boom)
     with pytest.raises(RuntimeError, match="无法打开奖励串口"):
         build_reward_backend(
-            WebGridConfig(reward_device_config={"serial": {"reward_pin": 13}}), tmp_path
+            make_config(reward_devices={"serial": {"pin": 13}}), tmp_path
         )
     assert not (tmp_path / "reward_out.txt").exists()
 
@@ -220,7 +239,7 @@ def test_shutdown_settles_claimed_and_queued_rewards_before_write(
     monkeypatch.setattr(SerialRewardBackend, "_send", pause_before_write)
     backend = SerialRewardBackend("COM_TEST", close_timeout=0.05)
     reports = []
-    system = RewardSystem(WebGridConfig(), backend=backend, delivery_journal=reports.append)
+    system = RewardSystem(make_config(), backend=backend, delivery_journal=reports.append)
     try:
         system.deliver(1.0, RewardDecision(reason="hit"))
         assert claimed.wait(1)
@@ -315,7 +334,7 @@ def test_each_session_builds_its_own_serial_backend(
         lambda *a, **k: ports.pop(0),
         raising=True,
     )
-    config = WebGridConfig(reward_device_config={"serial": {"reward_port": "COM_TEST"}})
+    config = make_config(reward_devices={"serial": {"port": "COM_TEST"}})
     first = build_reward_backend(config)
     first.close()
     second = build_reward_backend(config)
@@ -327,56 +346,121 @@ def test_each_session_builds_its_own_serial_backend(
         second.close()
 
 
-def test_extension_device_fields_require_valid_boolean_and_text(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    fields = (
-        DeviceConfigField("enabled", "Enabled", "bool", True),
-        DeviceConfigField("label", "Label", "text", "default"),
+def test_extension_device_params_are_strictly_coerced(isolated_registry: None) -> None:
+    params = (
+        Param("enabled", "bool", True, HOST),
+        Param("label", "str", "default", HOST),
     )
-    monkeypatch.setattr(reward_sink, "_REGISTRATIONS", reward_sink._REGISTRATIONS.copy())
     register_backend(
         "example",
-        RewardCapabilities("example", "pulse_ms", 1, 10, config_fields=fields),
+        RewardCapabilities("example", "pulse_ms", 1, 10, params=params),
         lambda *_: OffRewardBackend(),
     )
-    assert validate_device_config("example", {"enabled": "false", "label": "  name  "}) == {
-        "enabled": False,
-        "label": "  name  ",
+    config = resolve_current(
+        reward="example", reward_devices={"example": {"enabled": False, "label": "  name  "}}
+    ).config
+    assert dict(config.device("reward")) == {"enabled": False, "label": "  name  "}
+    assert dict(resolve_current(reward="example").config.device("reward")) == {
+        "enabled": True,
+        "label": "default",
     }
-    for value in ("tru", 2, None):
-        with pytest.raises(ValueError, match="enabled must be a boolean"):
-            validate_device_config("example", {"enabled": value})
+    for value in ("false", "tru", 2, None):
+        with pytest.raises(ConfigError, match="must be true or false") as caught:
+            resolve_current(reward="example", reward_devices={"example": {"enabled": value}})
+        assert caught.value.path == "reward_devices.example.enabled"
     for value in (None, 123, ["name"]):
-        with pytest.raises(ValueError, match="label must be a string"):
-            validate_device_config("example", {"label": value})
+        with pytest.raises(ConfigError, match="must be a string") as caught:
+            resolve_current(reward="example", reward_devices={"example": {"label": value}})
+        assert caught.value.path == "reward_devices.example.label"
 
 
-def test_reward_form_schemas_are_capability_driven() -> None:
-    forms = reward_form_schemas()
-    assert forms["serial"]["unit"] == "pulse_ms"
-    assert forms["serial"]["magnitude"]["min"] == 1
-    assert forms["serial"]["magnitude"]["max"] == 65535
-    assert forms["serial"]["magnitude"]["default"] == 50
-    assert forms["test"]["unit"] == "pulse_ms"
-    validate_reward_selection("serial", "pulse_ms", 50)
-    with pytest.raises(ValueError, match="reward_magnitude"):
-        validate_reward_selection("serial", "pulse_ms", 65536)
-    with pytest.raises(ValueError, match="reward_unit"):
-        validate_reward_selection("serial", "pellet", 50)
+def test_reward_device_spec_exposes_selection_defaults_and_info() -> None:
+    spec = reward_device_spec(SERIAL_CAPABILITIES)
+    assert spec.kind == "serial"
+    assert [item.name for item in spec.params] == ["port", "baud", "pin"]
+    assert dict(spec.selection_defaults) == {"reward_magnitude": 50.0}
+    assert dict(spec.info) == {
+        "unit": "pulse_ms",
+        "min_magnitude": 1.0,
+        "max_magnitude": 65535.0,
+        "magnitude_step": 1.0,
+        "default_magnitude": 50.0,
+        "active": True,
+        "supports_ack": False,
+        "async_delivery": True,
+    }
+    off = reward_device_spec(OFF_CAPABILITIES)
+    assert dict(off.selection_defaults) == {"reward_magnitude": 0.0}
+    assert off.info["active"] is False
+
+    schema = reward_family().to_schema()
+    assert schema["family"] == "reward"
+    assert set(schema["devices"]) == {"serial", "test", "off"}
+    assert schema["devices"]["serial"]["info"]["unit"] == "pulse_ms"
+    assert schema["devices"]["test"]["selection_defaults"] == {"reward_magnitude": 50.0}
+    assert reward_sink.get_reward_catalog().family().to_schema() == schema
+    json.dumps(schema, allow_nan=False)
 
 
-def test_fixed_magnitude_device_uses_the_only_valid_default(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(reward_sink, "_REGISTRATIONS", reward_sink._REGISTRATIONS.copy())
+def test_validate_reward_magnitude_checks_only_active_devices() -> None:
+    assert validate_reward_magnitude(SERIAL_CAPABILITIES, 50) == 50.0
+    with pytest.raises(ValueError, match=r"outside \[1, 65535\] for reward device 'serial'"):
+        validate_reward_magnitude(SERIAL_CAPABILITIES, 65536)
+    assert validate_reward_magnitude(OFF_CAPABILITIES, 50) == 50.0
+    for bad in (float("nan"), math.inf, True, "50"):
+        with pytest.raises(ValueError, match="reward_magnitude"):
+            validate_reward_magnitude(OFF_CAPABILITIES, bad)
+
+
+def test_magnitude_default_follows_the_selected_device() -> None:
+    serial = make_resolved()
+    assert serial.config.reward_magnitude == 50.0
+    assert serial.source("reward_magnitude").kind == "device_default"
+    off = make_resolved(reward="off", reward_magnitude=50)
+    assert off.config.reward_magnitude == 50.0
+    assert off.source("reward_magnitude").kind == "cli"
+    with pytest.raises(
+        ConfigError, match=r"outside \[1, 65535\] for reward device 'serial'"
+    ) as caught:
+        make_config(reward="serial", reward_magnitude=70000)
+    assert caught.value.path == "reward_magnitude"
+
+
+def test_inactive_reward_sections_keep_explicit_params_and_are_checked() -> None:
+    resolved = make_resolved(
+        reward="test", reward_devices={"serial": {"port": "COM9", "baud": 9600}}
+    )
+    config = resolved.config
+    assert dict(config.reward_devices["serial"]) == {"port": "COM9", "baud": 9600}
+    assert dict(config.device("reward")) == {}
+    assert resolved.source("reward_devices.serial.baud").kind == "cli"
+    assert "reward_devices.serial.pin" not in resolved.sources
+    # Defaults of devices that are not selected are not stored.
+    assert "serial" not in make_config(reward="test").reward_devices
+
+    for settings, path in (
+        ({"pin": 159}, "reward_devices.serial.pin"),
+        ({"baud": 0}, "reward_devices.serial.baud"),
+        ({"baud": "9600"}, "reward_devices.serial.baud"),
+        ({"baud": 9600.0}, "reward_devices.serial.baud"),
+        ({"port": 3}, "reward_devices.serial.port"),
+        ({"reward_port": "COM9"}, "reward_devices.serial.reward_port"),
+    ):
+        with pytest.raises(ConfigError) as caught:
+            make_config(reward="off", reward_devices={"serial": settings})
+        assert caught.value.path == path
+
+
+def test_fixed_magnitude_device_uses_the_only_valid_default(isolated_registry: None) -> None:
     register_backend(
         "fixed", RewardCapabilities("fixed", "pellet", 2, 2),
         lambda *_: OffRewardBackend(),
     )
-    default = reward_form_schemas()["fixed"]["magnitude"]["default"]
-    assert default == 2
-    validate_reward_selection("fixed", "pellet", default)
+    spec = reward_sink.get_reward_catalog().family().spec("fixed")
+    assert dict(spec.selection_defaults) == {"reward_magnitude": 2}
+    resolved = resolve_current(reward="fixed")
+    assert resolved.config.reward_magnitude == 2.0
+    assert resolved.source("reward_magnitude").kind == "device_default"
 
 
 @pytest.mark.parametrize(
@@ -385,16 +469,21 @@ def test_fixed_magnitude_device_uses_the_only_valid_default(
         ({"default_magnitude": 3}, "default_magnitude"),
         ({"max_magnitude": 1}, "min_magnitude"),
         ({"magnitude_step": 0}, "magnitude_step"),
+        ({"params": [Param("gain", "float", 1.0, HOST)]}, "params must be a tuple of Param"),
         (
-            {"config_fields": (DeviceConfigField("gain", "Gain", "float", float("nan")),)},
-            "gain must be finite",
+            {"params": (Param("gain", "float", 1.0, CONDITION, scope=EXPERIMENT),)},
+            "device scope",
+        ),
+        ({"params": (Param("gain", "float", 1.0, HOST),) * 2}, "duplicate parameter"),
+        (
+            {"params": (Param("sub", "str", "off", HOST, family="reward"),)},
+            "cannot select a device",
         ),
     ],
 )
 def test_invalid_device_registration_preserves_valid_schemas(
-    monkeypatch: pytest.MonkeyPatch, changes: dict, error: str
+    isolated_registry: None, changes: dict, error: str
 ) -> None:
-    monkeypatch.setattr(reward_sink, "_REGISTRATIONS", reward_sink._REGISTRATIONS.copy())
     definition = RewardCapabilities("schema_test", "pellet", 2, 2)
     factory = lambda *_: OffRewardBackend()
     register_backend("schema_test", definition, factory)
@@ -402,14 +491,19 @@ def test_invalid_device_registration_preserves_valid_schemas(
     with pytest.raises(ValueError, match=error):
         register_backend("schema_test", replace(definition, **changes), factory)
     assert reward_capabilities("schema_test") == definition
-    json.dumps(reward_device_schemas(), allow_nan=False)
-    json.dumps(reward_form_schemas(), allow_nan=False)
+    json.dumps(reward_sink.get_reward_catalog().family().to_schema(), allow_nan=False)
+
+
+def test_param_rejects_an_invalid_default() -> None:
+    with pytest.raises(ConfigError, match="must be finite"):
+        Param("gain", "float", float("nan"), HOST)
+    with pytest.raises(ConfigError, match=r"must be <= 1\.8"):
+        Param("channel", "int", 2, HOST, min=1, max=1.8)
 
 
 def test_duplicate_backend_registration_preserves_builtin_serial(
-    monkeypatch: pytest.MonkeyPatch,
+    isolated_registry: None,
 ) -> None:
-    monkeypatch.setattr(reward_sink, "_REGISTRATIONS", reward_sink._REGISTRATIONS.copy())
     original = reward_capabilities("serial")
     with pytest.raises(ValueError, match="serial.*already registered"):
         register_backend(
@@ -417,23 +511,6 @@ def test_duplicate_backend_registration_preserves_builtin_serial(
             lambda *_: OffRewardBackend(),
         )
     assert reward_capabilities("serial") is original
-
-
-@pytest.mark.parametrize(
-    "field, error",
-    [
-        (DeviceConfigField("preset", "Preset", "choice", "auto"), "choices"),
-        (DeviceConfigField("channel", "Channel", "int", None, min=1.2, max=1.8), "contain an integer"),
-    ],
-)
-def test_unusable_schema_never_appears_in_catalog(field: DeviceConfigField, error: str) -> None:
-    with pytest.raises(ValueError, match=error):
-        register_backend(
-            "invalid_schema",
-            RewardCapabilities("invalid_schema", "pellet", 1, 5, config_fields=(field,)),
-            lambda *_: OffRewardBackend(),
-        )
-    assert "invalid_schema" not in reward_devices()
 
 
 def test_registration_rejects_invalid_configuration_validators() -> None:
@@ -465,9 +542,8 @@ def test_catalog_only_publishes_complete_registrations(monkeypatch: pytest.Monke
 
 @pytest.mark.parametrize("fails_at", ["kind", "magnitude"])
 def test_catalog_closes_incompatible_backend(
-    monkeypatch: pytest.MonkeyPatch, fails_at: str
+    isolated_registry: None, fails_at: str
 ) -> None:
-    monkeypatch.setattr(reward_sink, "_REGISTRATIONS", reward_sink._REGISTRATIONS.copy())
     definition = RewardCapabilities("physical", "pulse_ms", 1, 5)
     backend = OffRewardBackend() if fails_at == "kind" else DryRunRewardBackend()
     if fails_at == "magnitude":
@@ -476,14 +552,15 @@ def test_catalog_closes_incompatible_backend(
     backend.close = Mock()
     factory = Mock(return_value=backend)
     register_backend("physical", definition, factory)
-    config = WebGridConfig(reward="physical", reward_magnitude=6)
-    with pytest.raises(ValueError, match="reward_magnitude.*outside"):
-        build_reward_backend(config)
+    # The resolver rejects the magnitude before any backend exists.
+    with pytest.raises(ConfigError, match=r"outside \[1, 5\] for reward device 'physical'"):
+        resolve_current(reward="physical", reward_magnitude=6)
     factory.assert_not_called()
-    config = replace(config, reward_magnitude=2)
+    config = resolve_current(reward="physical", reward_magnitude=2).config
     error = "backend kind" if fails_at == "kind" else "hardware magnitude rejected"
     with pytest.raises(RuntimeError, match=error):
         build_reward_backend(config)
+    factory.assert_called_once_with(config, {}, None)
     backend.close.assert_called_once_with()
 
 
@@ -492,8 +569,35 @@ def test_rejects_invalid_reward_before_opening_serial(monkeypatch: pytest.Monkey
         pytest.fail("invalid config opened the serial port")
 
     monkeypatch.setattr(reward_sink, "_open_serial", unexpected_serial)
-    with pytest.raises(ValueError, match="reward_magnitude.*outside"):
-        build_reward_backend(WebGridConfig(reward_magnitude=0))
+    with pytest.raises(ConfigError, match="reward_magnitude.*outside"):
+        make_config(reward_magnitude=0)
+
+
+def test_catalog_requires_a_resolved_configuration() -> None:
+    unresolved = type(make_config())()
+    with pytest.raises(RuntimeError, match="resolve"):
+        build_reward_backend(unresolved)
+
+
+def test_serial_factory_receives_the_resolved_params(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    opened: list[tuple[object, ...]] = []
+
+    def open_serial(*args: object) -> FakeSerial:
+        opened.append(args)
+        return FakeSerial()
+
+    monkeypatch.setattr(reward_sink, "_open_serial", open_serial)
+    config = make_config(reward_devices={"serial": {"port": "COM_PARAMS", "baud": 9600, "pin": 7}})
+    backend = build_reward_backend(config)
+    try:
+        assert isinstance(backend, SerialRewardBackend)
+        assert (backend.port, backend.baud, backend.pin) == ("COM_PARAMS", 9600, 7)
+        assert opened[0][:2] == ("COM_PARAMS", 9600)
+        assert backend.encode(40).transport.packet == bytes.fromhex("35 68 28 00")
+    finally:
+        backend.close()
 
 
 def test_reward_audit_rejects_non_json_payload() -> None:
@@ -508,7 +612,7 @@ def test_reward_audit_detaches_and_canonicalises_payload() -> None:
     assert audit.payload == {"sequences": [0, 1]}
 
 
-def test_registry_can_add_a_new_device() -> None:
+def test_registry_can_add_a_new_device(isolated_registry: None) -> None:
     class DummyBackend:
         device_id = "dummy_volume"
         capabilities = RewardCapabilities(
@@ -517,16 +621,18 @@ def test_registry_can_add_a_new_device() -> None:
             0.1,
             100.0,
             async_delivery=True,
-            config_fields=(
-                DeviceConfigField(
-                    "dummy_port", "杩炴帴", "serial_port", "COM1"
-                ),
-                DeviceConfigField(
-                    "dummy_timeout", "瓒呮椂", "int", 100, min=10, max=1000
+            params=(
+                Param("dummy_port", "serial_port", "COM1", HOST, form=Form("连接")),
+                Param(
+                    "dummy_timeout", "int", 100, HOST, min=10, max=1000,
+                    form=Form("超时"),
                 ),
             ),
         )
         active = True
+
+        def __init__(self, device: dict[str, Any]) -> None:
+            self.device = device
 
         def validate(self, magnitude: float) -> None:
             return None
@@ -556,26 +662,31 @@ def test_registry_can_add_a_new_device() -> None:
     register_backend(
         "dummy_volume",
         DummyBackend.capabilities,
-        lambda _cfg, _device, _dir: DummyBackend(),
+        lambda _cfg, device, _dir: DummyBackend(device),
     )
     assert "dummy_volume" in reward_devices()
     assert reward_capabilities("dummy_volume").unit == "uL"
-    assert reward_device_schemas()["dummy_volume"]["config_fields"][1]["name"] == (
-        "dummy_timeout"
-    )
+    schema = reward_sink.get_reward_catalog().family().to_schema()["devices"]["dummy_volume"]
+    assert [item["name"] for item in schema["params"]] == ["dummy_port", "dummy_timeout"]
+    assert schema["params"][0]["label"] == "连接"
+    assert schema["info"]["unit"] == "uL"
 
-    config = WebGridConfig(
+    config = resolve_current(
         reward="dummy_volume",
-        reward_unit="uL",
         reward_magnitude=5.0,
-        reward_device_config={"dummy_volume": {"dummy_port": "COM9"}},
-    )
-    normalized = validate_device_config("dummy_volume", config.reward_device_config["dummy_volume"])
-    assert normalized == {"dummy_port": "COM9", "dummy_timeout": 100}
-    with pytest.raises(ValueError, match="does not accept"):
-        validate_device_config("dummy_volume", {"bogus": 1})
+        reward_devices={"dummy_volume": {"dummy_port": "COM9"}},
+    ).config
+    assert dict(config.device("reward")) == {"dummy_port": "COM9", "dummy_timeout": 100}
+    with pytest.raises(ConfigError, match="unknown parameter") as caught:
+        resolve_current(reward="dummy_volume", reward_devices={"dummy_volume": {"bogus": 1}})
+    assert caught.value.path == "reward_devices.dummy_volume.bogus"
+    with pytest.raises(ConfigError, match="must be >= 10"):
+        resolve_current(
+            reward="dummy_volume", reward_devices={"dummy_volume": {"dummy_timeout": 5}}
+        )
     backend = build_reward_backend(config)
     assert isinstance(backend, DummyBackend)
+    assert backend.device == {"dummy_port": "COM9", "dummy_timeout": 100}
     assert backend.encode(5.0, reward_id=3).audit.payload == {"volume_ul": 5.0}
 
 

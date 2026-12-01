@@ -6,6 +6,7 @@ from collections.abc import Callable
 
 import pytest
 
+from conftest import make_config
 from bci_mi_paradigm.paradigms.web_grid.config import WebGridConfig
 from bci_mi_paradigm.paradigms.web_grid.geometry import Cell, Layout
 from bci_mi_paradigm.paradigms.web_grid.session import Target
@@ -212,7 +213,7 @@ def test_facade_start_and_reset_hooks() -> None:
 
 
 def test_demo_strategy_through_the_facade() -> None:
-    config = WebGridConfig(input="demo", demo_speed=5.0)
+    config = make_config(input="demo", input_devices={"demo": {"speed": 5.0}})
     reader = InputReader(None, LAYOUT, config)
     try:
         cell = Cell(2, 2)

@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import pytest
 
-from bci_mi_paradigm.panel import Station
 from bci_mi_paradigm.panel.state import is_wildcard, lan_ipv4_addresses
+from conftest import make_station
 
 
 @pytest.mark.parametrize("host", ["0.0.0.0", "", "::", "[::]", " 0.0.0.0 "])
@@ -25,7 +25,7 @@ def test_lan_addresses_skip_loopback_and_link_local() -> None:
 
 
 def test_loopback_station_has_no_remote_url() -> None:
-    station = Station("127.0.0.1", 0, open_browser=False)
+    station = make_station(host="127.0.0.1")
     try:
         assert station.url == f"http://127.0.0.1:{station.port}/"
         assert station.lan_urls == []
@@ -35,7 +35,7 @@ def test_loopback_station_has_no_remote_url() -> None:
 
 
 def test_wildcard_station_opens_locally_and_lists_lan_urls() -> None:
-    station = Station("0.0.0.0", 0, open_browser=False)
+    station = make_station(host="0.0.0.0")
     try:
         # The browser on this machine keeps using loopback ...
         assert station.url == f"http://127.0.0.1:{station.port}/"

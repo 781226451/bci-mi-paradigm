@@ -11,12 +11,12 @@ from pathlib import Path
 import pytest
 
 from bci_mi_paradigm.panel import Station
-from bci_mi_paradigm.paradigms.web_grid.config import WebGridConfig
+from conftest import make_station
 
 
 @pytest.fixture
 def station():
-    board = Station("127.0.0.1", 0, base_config=WebGridConfig(), open_browser=False)
+    board = make_station()
     yield board
     board.close()
 
@@ -86,9 +86,7 @@ def test_each_paradigm_serves_its_own_page(monkeypatch: pytest.MonkeyPatch) -> N
     # Same backend, different front end: only webui_package changes.
     stub = WebGridParadigm()
     stub.webui_package = "webui_stub"
-    station = Station(
-        "127.0.0.1", 0, base_config=WebGridConfig(), paradigm=stub, open_browser=False
-    )
+    station = make_station(stub)
     try:
         _, _, body = _get(station, "/")
         text = body.decode("utf-8")

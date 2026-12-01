@@ -1,28 +1,28 @@
-"""Reward hardware configuration, port discovery and the panel self-test."""
+"""Reward hardware parameters, port discovery and the panel self-test."""
 
 from __future__ import annotations
 
 import json
 import time
+import urllib.error
 import urllib.request
-from dataclasses import replace
+from collections.abc import Iterator
 from pathlib import Path
+from typing import Any
 from unittest.mock import Mock
 
 import pytest
+from conftest import make_config, make_resolved, make_station
 
-from bci_mi_paradigm.app.cli_args import (
-    build_parser,
-    load_config,
-    load_config_resolved,
-)
-from bci_mi_paradigm.core.reward_config import DeviceConfigError, ResolvedRewardConfig
+from bci_mi_paradigm.app.families import build_device_families, resolve_defaults
+from bci_mi_paradigm.core.config_resolve import EXPERIMENT_FILE_SCOPES, Layer, ResolvedConfig
+from bci_mi_paradigm.core.params import HOST, ConfigError, Form, Param
+from bci_mi_paradigm.core.reward_config import ResolvedRewardConfig
 from bci_mi_paradigm.panel import Station
-from bci_mi_paradigm.paradigms.web_grid.config import WebGridConfig
 from bci_mi_paradigm.reward import sink as reward_sink
 from bci_mi_paradigm.reward.sink import (
-    DeviceConfigField,
     DeliveryStatus,
+    DryRunRewardBackend,
     OffRewardBackend,
     RewardCapabilities,
     build_reward_backend,
@@ -31,47 +31,64 @@ from bci_mi_paradigm.reward.sink import (
 )
 
 
-def write(path: Path, text: str) -> Path:
-    path.write_text(text, encoding="utf-8")
-    return path
+class FakePort:
+    """Stands in for pyserial's Serial."""
+
+    out_waiting = 0
+
+    def __init__(self) -> None:
+        self.written: list[bytes] = []
+        self.closed = False
+
+    def write(self, data: bytes) -> int:
+        self.written.append(data)
+        return len(data)
+
+    def wait_for(self, expected: bytes, timeout: float = 2.0) -> list[bytes]:
+        """Wait for the backend's writer thread (writes are queued, not sync)."""
+        deadline = time.monotonic() + timeout
+        while self.written != [expected] and time.monotonic() < deadline:
+            time.sleep(0.01)
+        return self.written
+
+    def flush(self) -> None:
+        return None
+
+    def close(self) -> None:
+        self.closed = True
 
 
-# ---------------------------------------------------------------- reward TOML
-def test_device_config_file_overrides_defaults(tmp_path: Path) -> None:
-    path = write(
-        tmp_path / "reward.toml",
-        'reward_device_config = { serial = { reward_port = "COM7", '
-        "reward_baud = 115200, reward_pin = 13 } }\n",
-    )
-    base = WebGridConfig()
-    config = load_config(
-        build_parser().parse_args(["--device-config", str(path)])
-    )
-    assert config.reward == base.reward == "serial"
-    assert config.reward_device_config["serial"] == {
-        "reward_port": "COM7", "reward_baud": 115200, "reward_pin": 13,
-    }
-    # Unrelated settings are untouched.
-    assert config.rows == base.rows
-
-
-def test_editing_example_reward_port_sets_the_effective_port(tmp_path: Path) -> None:
-    example = Path(__file__).resolve().parents[1] / "configs" / "reward.example.toml"
-    template = example.read_text(encoding="utf-8")
-    assert template.count('reward_port = "COM3"') == 1
-    path = write(tmp_path / "reward.toml", template.replace('reward_port = "COM3"', 'reward_port = "COM7"'))
-    config = load_config(build_parser().parse_args(["--device-config", str(path)]))
-    assert config.reward_device_config["serial"]["reward_port"] == "COM7"
-
-
-@pytest.mark.parametrize("default_magnitude, expected_default", [(2.0, 2.0), (None, 1.0)])
-def test_cli_uses_selected_reward_backend_defaults(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-    default_magnitude: float | None,
-    expected_default: float,
-) -> None:
+@pytest.fixture
+def isolated_registry(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(reward_sink, "_REGISTRATIONS", reward_sink._REGISTRATIONS.copy())
+
+
+def resolve_current(*layers: Layer, **overrides: Any) -> ResolvedConfig:
+    """Resolve against the current catalog (including test registrations)."""
+    families = build_device_families(reward_sink.get_reward_catalog())
+    return resolve_defaults("web_grid", overrides, families=families, layers=layers)
+
+
+def station_for_catalog(**overrides: Any) -> Station:
+    """A panel whose device families come from the current catalog."""
+    catalog = reward_sink.get_reward_catalog()
+    families = build_device_families(catalog)
+    base = resolve_defaults("web_grid", overrides, families=families)
+    return Station(
+        "127.0.0.1", 0, base=base, families=families, reward_catalog=catalog,
+        open_browser=False,
+    )
+
+
+def serial_devices(**params: Any) -> dict[str, Any]:
+    return {"reward": {"serial": params}}
+
+
+# ---------------------------------------------------------------- resolution
+@pytest.mark.parametrize("default_magnitude, expected_default", [(2.0, 2.0), (None, 1.0)])
+def test_selected_extension_device_supplies_the_magnitude_default(
+    isolated_registry: None, default_magnitude: float | None, expected_default: float
+) -> None:
     register_backend(
         "pellet_probe",
         RewardCapabilities(
@@ -79,149 +96,100 @@ def test_cli_uses_selected_reward_backend_defaults(
         ),
         lambda _cfg, _device, _dir: OffRewardBackend(),
     )
-    parser = build_parser()
-    args = ["--reward", "pellet_probe"]
-    resolved = load_config_resolved(parser.parse_args(args))
-    assert resolved.config.reward_unit == "pellet"
+    resolved = resolve_current(reward="pellet_probe")
     assert resolved.config.reward_magnitude == expected_default
-    assert resolved.sources["reward_unit"] == "default"
-    assert resolved.sources["reward_magnitude"] == "default"
-    direct = WebGridConfig.from_dict(
-        {"reward": "pellet_probe"}, reward_schemas=resolved.reward_catalog.schemas
-    )
-    assert (direct.reward_unit, direct.reward_magnitude) == ("pellet", expected_default)
+    assert resolved.source("reward_magnitude").kind == "device_default"
 
-    path = write(
-        tmp_path / "experiment.toml",
-        'reward = "pellet_probe"\nreward_magnitude = 3.5\n',
+    experiment = Layer(
+        "config", {"reward": "pellet_probe", "reward_magnitude": 3.5},
+        "experiment.toml", EXPERIMENT_FILE_SCOPES,
     )
-    direct = WebGridConfig.from_toml(path, reward_schemas=resolved.reward_catalog.schemas)
-    assert (direct.reward_unit, direct.reward_magnitude) == ("pellet", 3.5)
-    args += ["--config", str(path)]
-    config = load_config(parser.parse_args(args))
-    assert (config.reward_unit, config.reward_magnitude) == ("pellet", 3.5)
-    config = load_config(parser.parse_args([*args, "--reward-magnitude", "4"]))
-    assert (config.reward_unit, config.reward_magnitude) == ("pellet", 4.0)
-    with pytest.raises(ValueError, match="reward_magnitude.*outside"):
-        load_config(parser.parse_args([*args, "--reward-magnitude", "50"]))
-    with pytest.raises(ValueError, match="reward_unit.*not supported"):
-        load_config(parser.parse_args([*args, "--reward-unit", "pulse_ms"]))
+    from_file = resolve_current(experiment)
+    assert from_file.config.reward_magnitude == 3.5
+    assert from_file.source("reward_magnitude").kind == "config"
+    assert resolve_current(experiment, reward_magnitude=4).config.reward_magnitude == 4.0
+    with pytest.raises(ConfigError, match=r"outside \[1, 5\] for reward device 'pellet_probe'"):
+        resolve_current(experiment, reward_magnitude=50)
 
 
 @pytest.mark.parametrize(
-    ("settings", "error"),
+    ("overrides", "error", "path"),
     [
-        ('reward = "unknown"\n', "unknown reward device"),
-        ('reward = "serial"\nreward_unit = "uL"\n', "reward_unit.*not supported"),
-        ('reward_device_config = { serial = { reward_prt = "COM7" } }\n', "reward_prt"),
-        ('reward_device_config = { reward_port = "COM7" }\n', "tables keyed by reward device"),
-        ('reward_device_config = { unknown = {} }\n', "unknown reward device"),
+        ({"reward": "unknown"}, "unknown reward device", "reward"),
+        ({"reward_devices": {"serial": {"reward_prt": "COM7"}}}, "unknown parameter", None),
+        ({"reward_devices": {"port": "COM7"}}, "unknown reward device 'port'", "reward_devices.port"),
+        ({"reward_devices": {"serial": "COM7"}}, "must be a table of parameters", None),
+        ({"reward_devices": {"unknown": {}}}, "unknown reward device", "reward_devices.unknown"),
+        ({"reward_devices": ["serial"]}, "must be a table of devices", "reward_devices"),
     ],
 )
-def test_direct_config_uses_registry_validation(
-    tmp_path: Path, settings: str, error: str
-) -> None:
-    path = write(tmp_path / "experiment.toml", settings)
-    with pytest.raises(ValueError, match=error):
-        WebGridConfig.from_toml(path)
-
-
 @pytest.mark.parametrize("mode", ["off", "test", "serial"])
-def test_rejects_misspelled_inline_serial_fields_in_any_mode(
-    tmp_path: Path, mode: str
+def test_reward_sections_are_checked_in_any_mode(
+    mode: str, overrides: dict, error: str, path: str | None
 ) -> None:
-    path = write(
-        tmp_path / "reward.toml",
-        'reward_device_config = { serial = { reward_prt = "COM7", reward_pin = 8 } }\n',
-    )
-    with pytest.raises(ValueError, match="reward_prt"):
-        load_config(build_parser().parse_args(["--reward", mode, "--device-config", str(path)]))
-
-
-def test_serial_cli_overrides_named_device_config(tmp_path: Path) -> None:
-    path = write(
-        tmp_path / "reward.toml",
-        'reward_device_config = { serial = { reward_port = "COM7", reward_pin = 8 } }\n',
-    )
-    resolved = load_config_resolved(
-        build_parser().parse_args(["--device-config", str(path), "--reward-port", "COM9"])
-    )
-    assert resolved.config.reward_device_config["serial"] == {"reward_port": "COM9", "reward_pin": 8}
-    assert resolved.config_files["reward_pin"] == str(path)
-    assert "reward_port" not in resolved.config_files
-
-
-def test_device_config_rejects_unknown_keys(tmp_path: Path) -> None:
-    path = write(tmp_path / "reward.toml", 'reward_prot = "COM1"\n')
-    with pytest.raises(ValueError, match="unknown configuration key"):
-        load_config(build_parser().parse_args(["--device-config", str(path)]))
-
-
-def test_reward_keys_belong_in_device_config(tmp_path: Path) -> None:
-    path = write(
-        tmp_path / "config.toml",
-        'reward_device_config = { serial = { reward_port = "COM1" } }\n',
-    )
-    with pytest.raises(ValueError, match="belong to device settings"):
-        load_config(build_parser().parse_args(["--config", str(path)]))
-
-
-def test_cli_device_config_and_precedence(tmp_path: Path) -> None:
-    path = write(
-        tmp_path / "reward.toml",
-        'reward_device_config = { serial = { reward_port = "COM5" } }\n',
-    )
-    parser = build_parser()
-    config = load_config(parser.parse_args(["--device-config", str(path)]))
-    assert config.reward == "serial"
-    assert config.reward_device_config["serial"]["reward_port"] == "COM5"
-    # Command line still wins over the file.
-    config = load_config(
-        parser.parse_args(["--device-config", str(path), "--reward", "off"])
-    )
-    assert config.reward == "off"
+    with pytest.raises(ConfigError, match=error) as caught:
+        make_config(**{"reward": mode, **overrides})
+    if path is not None:
+        assert caught.value.path == path
 
 
 @pytest.mark.parametrize(
-    ("flags", "expected"),
+    ("field", "value", "error"),
     [
-        ([], ("COM7", 9600, 8)),
-        (["--reward-port", "COM9"], ("COM9", 9600, 8)),
-        (
-            ["--reward-port", "COM9", "--reward-baud", "57600", "--reward-pin", "12"],
-            ("COM9", 57600, 12),
-        ),
+        ("pin", 13.9, "must be an integer"),
+        ("pin", True, "must be an integer"),
+        ("pin", -1, "must be >= 0"),
+        ("baud", 115200.9, "must be an integer"),
+        ("baud", float("inf"), "must be an integer"),
+        ("baud", 12, "must be >= 300"),
+        ("port", 123, "must be a string"),
+        ("port", None, "must be a string"),
     ],
 )
-def test_cli_overrides_inline_serial_config(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    flags: list[str],
-    expected: tuple[str, int, int],
+@pytest.mark.parametrize("mode", ["off", "test", "serial"])
+def test_invalid_serial_params_are_rejected_in_any_mode(
+    mode: str, field: str, value: object, error: str
 ) -> None:
-    path = write(
-        tmp_path / "reward.toml",
-        'reward_device_config = { serial = { reward_port = "COM7", '
-        "reward_baud = 9600, reward_pin = 8 } }\n",
-    )
-    direct = WebGridConfig.from_toml(path)
-    assert direct.reward_device_config["serial"] == {
-        "reward_port": "COM7", "reward_baud": 9600, "reward_pin": 8,
-    }
+    with pytest.raises(ConfigError, match=error) as caught:
+        make_config(reward=mode, reward_devices={"serial": {field: value}})
+    assert caught.value.path == f"reward_devices.serial.{field}"
 
-    resolved = load_config_resolved(
-        build_parser().parse_args(["--device-config", str(path), *flags])
+
+def test_blank_serial_port_is_rejected_only_when_selected() -> None:
+    with pytest.raises(ConfigError, match="must not be empty") as caught:
+        make_config(reward_devices={"serial": {"port": ""}})
+    assert caught.value.path == "reward_devices.serial.port"
+    assert make_config(reward="test", reward_devices={"serial": {"port": ""}}).reward == "test"
+
+
+def test_whitespace_around_a_serial_port_is_rejected_in_any_mode() -> None:
+    for kind in ("serial", "test"):
+        with pytest.raises(ConfigError, match="whitespace") as caught:
+            make_config(reward=kind, reward_devices={"serial": {"port": " "}})
+        assert caught.value.path == "reward_devices.serial.port"
+
+
+@pytest.mark.parametrize(
+    ("overrides", "expected"),
+    [
+        ({"reward_magnitude": 50}, ("serial", 50.0)),
+        ({"reward": "off"}, ("off", 0.0)),
+    ],
+)
+def test_reward_magnitude_is_checked_after_every_layer(
+    overrides: dict, expected: tuple[str, float]
+) -> None:
+    experiment = Layer(
+        "config", {"reward": "serial", "reward_magnitude": 0},
+        "experiment.toml", EXPERIMENT_FILE_SCOPES,
     )
-    config = resolved.config
-    assert config.reward_device_config["serial"] == dict(
-        zip(("reward_port", "reward_baud", "reward_pin"), expected, strict=True)
-    )
-    for field, flag in (
-        ("reward_port", "--reward-port"),
-        ("reward_baud", "--reward-baud"),
-        ("reward_pin", "--reward-pin"),
-    ):
-        assert resolved.config_files.get(field) == (None if flag in flags else str(path))
+    with pytest.raises(ConfigError, match="reward_magnitude"):
+        resolve_current(experiment)
+    config = resolve_current(experiment, **overrides).config
+    assert (config.reward, config.reward_magnitude) == expected
+
+
+def test_selected_serial_params_reach_the_port(monkeypatch: pytest.MonkeyPatch) -> None:
     opened: list[tuple[str, int]] = []
 
     def open_serial(port: str, baud: int, _write_timeout: float) -> FakePort:
@@ -229,101 +197,26 @@ def test_cli_overrides_inline_serial_config(
         return FakePort()
 
     monkeypatch.setattr("bci_mi_paradigm.reward.sink._open_serial", open_serial)
+    config = make_config(reward_devices={"serial": {"port": "COM9", "baud": 57600, "pin": 12}})
     backend = build_reward_backend(config)
     try:
-        port, baud, pin = expected
-        assert opened == [(port, baud)]
-        assert backend.encode(50).audit.payload["pin"] == pin
+        assert opened == [("COM9", 57600)]
+        assert backend.encode(50).audit.payload["pin"] == 12
     finally:
         backend.close()
 
 
-def test_cli_rejects_invalid_effective_serial_port(tmp_path: Path) -> None:
-    path = write(
-        tmp_path / "reward.toml",
-        'reward_device_config = { serial = { reward_port = " " } }\n',
-    )
-    parser = build_parser()
-    args = ["--device-config", str(path)]
-    with pytest.raises(ValueError, match="reward_port must not be empty"):
-        load_config(parser.parse_args(args))
-    config = load_config(parser.parse_args([*args, "--reward-port", "COM9"]))
-    assert config.reward_device_config["serial"]["reward_port"] == "COM9"
-
-
-@pytest.mark.parametrize(
-    ("field", "raw"),
-    [
-        ("reward_pin", "13.9"),
-        ("reward_pin", "true"),
-        ("reward_baud", "115200.9"),
-        ("reward_baud", "inf"),
-        ("reward_port", "123"),
-    ],
-)
-def test_cli_rejects_invalid_hardware_field(tmp_path: Path, field: str, raw: str) -> None:
-    path = write(
-        tmp_path / "reward.toml",
-        f"reward_device_config = {{ serial = {{ {field} = {raw} }} }}\n",
-    )
-    with pytest.raises(ValueError, match=field):
-        load_config(build_parser().parse_args(["--device-config", str(path)]))
-    with pytest.raises(ValueError, match=field):
-        WebGridConfig.from_toml(path)
-
-
-@pytest.mark.parametrize(
-    ("setting", "message"),
-    [
-        ("reward_ratio = 2.9", "reward_ratio must be an integer"),
-        ("reward_ratio = true", "reward_ratio must be an integer"),
-        ("reward = 123", "reward device must be a string"),
-    ],
-)
-def test_cli_rejects_wrong_reward_parameter_types(
-    tmp_path: Path, setting: str, message: str
+def test_dry_run_keeps_serial_settings_without_opening_the_port(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    path = write(tmp_path / "experiment.toml", setting + "\n")
-    with pytest.raises(ValueError, match=message):
-        load_config(build_parser().parse_args(["--config", str(path)]))
-
-
-@pytest.mark.parametrize("value", ["nan", "inf", "-inf"])
-def test_cli_rejects_nonfinite_reward_magnitude_when_off(value: str) -> None:
-    with pytest.raises(ValueError, match="reward_magnitude must be finite"):
-        load_config(build_parser().parse_args(["--reward", "off", f"--reward-magnitude={value}"]))
-
-
-@pytest.mark.parametrize("field, value", [("reward_baud", "inf"), ("reward_pin", "nan")])
-def test_cli_rejects_nonfinite_standby_reward_config(
-    tmp_path: Path, field: str, value: str
-) -> None:
-    path = write(
-        tmp_path / "reward.toml",
-        f"reward_device_config = {{ serial = {{ {field} = {value} }} }}\n",
-    )
-    with pytest.raises(ValueError, match="finite"):
-        load_config(build_parser().parse_args(["--reward", "off", "--device-config", str(path)]))
-
-
-def test_cli_dry_run_accepts_inline_serial_config(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    path = write(
-        tmp_path / "reward.toml",
-        'reward_device_config = { serial = { reward_port = "COM7", '
-        "reward_baud = 0, reward_pin = -1 } }\n",
-    )
-
     def unexpected_serial(*_args: object) -> None:
         pytest.fail("dry run attempted to open the serial port")
 
-    monkeypatch.setattr(
-        "bci_mi_paradigm.reward.sink._open_serial", unexpected_serial
+    monkeypatch.setattr("bci_mi_paradigm.reward.sink._open_serial", unexpected_serial)
+    config = make_config(
+        reward="test", reward_devices={"serial": {"port": "COM7", "baud": 9600, "pin": 8}}
     )
-    args = ["--device-config", str(path), "--reward", "test"]
-    config = load_config(build_parser().parse_args(args))
+    assert dict(config.reward_devices["serial"]) == {"port": "COM7", "baud": 9600, "pin": 8}
     backend = build_reward_backend(config, tmp_path)
     try:
         reward = backend.encode(50)
@@ -332,114 +225,6 @@ def test_cli_dry_run_accepts_inline_serial_config(
     finally:
         backend.close()
     assert not (tmp_path / "reward_out.txt").exists()
-
-
-def test_missing_device_config_file_is_an_error(tmp_path: Path) -> None:
-    with pytest.raises(FileNotFoundError):
-        load_config(
-            build_parser().parse_args(
-                ["--device-config", str(tmp_path / "nope.toml")]
-            )
-        )
-
-
-@pytest.mark.parametrize(
-    ("flags", "expected"),
-    [
-        (["--reward-magnitude", "50"], ("serial", 50.0)),
-        (["--reward", "off"], ("off", 0.0)),
-    ],
-)
-def test_reward_config_validates_after_cli_overrides(
-    tmp_path: Path, flags: list[str], expected: tuple[str, float]
-) -> None:
-    path = write(
-        tmp_path / "experiment.toml", 'reward = "serial"\nreward_magnitude = 0\n'
-    )
-    config = load_config(build_parser().parse_args(["--config", str(path), *flags]))
-    assert (config.reward, config.reward_magnitude) == expected
-
-
-def test_panel_distinguishes_simulated_rewards_from_serial_packets(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    startup = {"reward_port": "COM7", "reward_baud": 38400, "reward_pin": 8}
-    station = Station(
-        "127.0.0.1",
-        0,
-        base_config=WebGridConfig(reward_device_config={"serial": startup}),
-        open_browser=False,
-    )
-    port = FakePort()
-    opened: list[tuple[object, ...]] = []
-
-    def open_serial(*args: object) -> FakePort:
-        opened.append(args)
-        return port
-
-    monkeypatch.setattr("bci_mi_paradigm.reward.sink._open_serial", open_serial)
-    try:
-        params = {"reward_magnitude": 257.5}
-        serial = station.reward_self_test({**params, "reward": "serial"})
-        dry_run = station.reward_self_test({**params, "reward": "test"})
-        wire = "35 69 02 01"
-        assert serial["command"] == wire
-        assert dry_run["command"] == ""
-        assert dry_run["status"] == "simulated"
-        assert port.wait_for(bytes.fromhex(wire)) == [bytes.fromhex(wire)]
-
-        direct = WebGridConfig(reward="test", reward_device_config={"serial": startup})
-        session = WebGridConfig.from_dict(station.start({**params, "reward": "test"}))
-        assert session.reward_device_config == {}
-        for config in (direct, session):
-            backend = build_reward_backend(config, tmp_path)
-            try:
-                assert backend.deliver(backend.encode(257.5).transport) is DeliveryStatus.SIMULATED
-            finally:
-                backend.close()
-        assert not (tmp_path / "reward_out.txt").exists()
-        assert len(opened) == 1
-    finally:
-        station.close()
-
-
-def test_panel_merges_partial_reward_overrides(monkeypatch: pytest.MonkeyPatch) -> None:
-    startup = {"reward_port": "COM7", "reward_baud": 38400, "reward_pin": 8}
-    station = Station(
-        "127.0.0.1",
-        0,
-        base_config=WebGridConfig(reward_device_config={"serial": startup}),
-        open_browser=False,
-    )
-    opened: list[tuple[str, int]] = []
-
-    def open_serial(port: str, baud: int, _write_timeout: float) -> FakePort:
-        opened.append((port, baud))
-        return FakePort()
-
-    monkeypatch.setattr("bci_mi_paradigm.reward.sink._open_serial", open_serial)
-    try:
-        assert station.reward_status()["port"] == "COM7"
-        assert station.reward_status()["baud"] == 38400
-        station.connect_reward(port="COM8")
-        assert station.disconnect_reward()["port"] == "COM7"
-        assert station.reward_self_test({"reward_device_config": {}})["port"] == "COM7"
-
-        payload = {"reward_device_config": {"reward_port": "COM9"}}
-        result = station.reward_self_test(payload)
-        assert opened == [("COM7", 38400), ("COM9", 38400)]
-        assert result["command"] == "35 69 32 00"
-        config = station.start(payload)
-        effective = {**startup, "reward_port": "COM9"}
-        assert config["reward_device_config"]["serial"] == effective
-
-        station._begin_run(WebGridConfig.from_dict(config), "web")
-        assert station.reward_status()["port"] == "COM9"
-        form = station.run_config()
-        assert form["reward_device_config"] == effective
-        assert form["base_reward_device_config"] == startup
-    finally:
-        station.close()
 
 
 # ---------------------------------------------------------------- port list
@@ -471,12 +256,10 @@ def test_serial_ports_survives_driver_errors(monkeypatch: pytest.MonkeyPatch) ->
     assert serial_ports() == []
 
 
-# ---------------------------------------------------------------- self-test
+# ---------------------------------------------------------------- panel
 @pytest.fixture
-def station(tmp_path: Path):
-    board = Station(
-        "127.0.0.1", 0, base_config=WebGridConfig(), open_browser=False
-    )
+def station() -> Iterator[Station]:
+    board = make_station()
     yield board
     board.close()
 
@@ -485,33 +268,9 @@ def _url(station: Station, path: str) -> str:
     return f"http://127.0.0.1:{station.port}{path}"
 
 
-def test_config_endpoint_exposes_serial_ports(
-    station: Station, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from serial.tools import list_ports
-
-    class Port:
-        device = "COM4"
-        description = "Arduino Uno"
-
-    monkeypatch.setattr(list_ports, "comports", lambda: [Port()])
-    with urllib.request.urlopen(_url(station, "/api/config"), timeout=5) as response:
-        payload = json.loads(response.read())
-    assert payload["options"]["reward_port"][0]["device"] == "COM4"
-    assert payload["reward_forms"]["serial"]["unit"] == "pulse_ms"
-    assert payload["reward_forms"]["serial"]["magnitude"]["max"] == 65535
-    serial_fields = payload["reward_forms"]["serial"]["config_fields"]
-    assert [field["name"] for field in serial_fields] == [
-        "reward_port",
-        "reward_baud",
-        "reward_pin",
-    ]
-    assert [field["type"] for field in serial_fields] == [
-        "serial_port",
-        "int",
-        "int",
-    ]
-    assert serial_fields[1]["default"] == 115200
+def _get(station: Station, path: str) -> dict:
+    with urllib.request.urlopen(_url(station, path), timeout=5) as response:
+        return json.loads(response.read())
 
 
 def _post(station: Station, path: str, payload: dict) -> tuple[int, dict]:
@@ -526,55 +285,102 @@ def _post(station: Station, path: str, payload: dict) -> tuple[int, dict]:
         return exc.code, json.loads(exc.read())
 
 
-@pytest.mark.parametrize("mode", ["test", "off"])
-@pytest.mark.parametrize("cli_port", [None, "COM6"])
-def test_panel_selects_serial_with_startup_settings(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    mode: str,
-    cli_port: str | None,
+def test_config_endpoint_exposes_serial_ports_and_reward_devices(
+    station: Station, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    path = write(
-        tmp_path / "reward.toml",
-        'reward_device_config = { serial = { reward_port = "COM7", '
-        "reward_baud = 38400, reward_pin = 8 } }\n",
-    )
-    args = ["--device-config", str(path), "--reward", mode]
-    expected_magnitude = 50
+    from serial.tools import list_ports
+
+    class Port:
+        device = "COM4"
+        description = "Arduino Uno"
+
+    monkeypatch.setattr(list_ports, "comports", lambda: [Port()])
+    payload = _get(station, "/api/config")
+    assert payload["options"]["serial_ports"][0]["device"] == "COM4"
+    serial = payload["schema"]["devices"]["reward"]["devices"]["serial"]
+    assert serial["info"]["unit"] == "pulse_ms"
+    assert serial["info"]["max_magnitude"] == 65535
+    assert serial["selection_defaults"] == {"reward_magnitude": 50.0}
+    assert [item["name"] for item in serial["params"]] == ["port", "baud", "pin"]
+    assert [item["type"] for item in serial["params"]] == ["serial_port", "int", "int"]
+    assert serial["params"][1]["default"] == 115200
+    # Port, baud rate and pin belong to the device dialog, not the main form.
+    names = {
+        item["name"] for group in payload["schema"]["groups"] for item in group["fields"]
+    }
+    assert {"reward", "reward_policy", "reward_ratio", "reward_magnitude"} <= names
+    assert names.isdisjoint({"port", "baud", "pin", "reward_port", "reward_baud", "reward_pin"})
+
+
+def test_panel_distinguishes_simulated_rewards_from_serial_packets(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    startup = {"port": "COM7", "baud": 38400, "pin": 8}
+    board = make_station(base=make_resolved(reward_devices={"serial": startup}))
+    port = FakePort()
+    opened: list[tuple[object, ...]] = []
+
+    def open_serial(*args: object) -> FakePort:
+        opened.append(args)
+        return port
+
+    monkeypatch.setattr("bci_mi_paradigm.reward.sink._open_serial", open_serial)
+    try:
+        values = {"reward_magnitude": 257.5}
+        serial = board.reward_self_test({"values": {**values, "reward": "serial"}})
+        dry_run = board.reward_self_test({"values": {**values, "reward": "test"}})
+        wire = "35 69 02 01"
+        assert serial["command"] == wire
+        assert serial["params"] == startup
+        assert dry_run["command"] == ""
+        assert dry_run["status"] == "simulated"
+        assert port.wait_for(bytes.fromhex(wire)) == [bytes.fromhex(wire)]
+
+        session = board.start({"values": {**values, "reward": "test"}})
+        # The serial section was set explicitly at startup, so it is kept.
+        assert session["reward_devices"] == {"serial": startup, "test": {}}
+        backend = build_reward_backend(board.resolve_edits({"values": {"reward": "test"}}).config)
+        try:
+            assert backend.deliver(backend.encode(257.5).transport) is DeliveryStatus.SIMULATED
+        finally:
+            backend.close()
+        assert not (tmp_path / "reward_out.txt").exists()
+        assert len(opened) == 1
+    finally:
+        board.close()
+
+
+@pytest.mark.parametrize("mode", ["test", "off"])
+def test_panel_selects_serial_with_startup_settings(
+    monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
+    startup = {"port": "COM7", "baud": 38400, "pin": 8}
+    overrides: dict[str, Any] = {"reward": mode, "reward_devices": {"serial": startup}}
     if mode == "test":
-        args.extend(["--reward-magnitude", "75"])
-        expected_magnitude = 75
+        overrides["reward_magnitude"] = 75
+    expected_magnitude = 75 if mode == "test" else 50
     expected_command = f"35 69 {expected_magnitude:02x} 00"
-    if cli_port is not None:
-        args.extend(["--reward-port", cli_port])
-    config = load_config(build_parser().parse_args(args))
+    base = make_resolved(**overrides)
     open_serial = Mock(side_effect=lambda *_: FakePort())
     monkeypatch.setattr("bci_mi_paradigm.reward.sink._open_serial", open_serial)
-    build_reward_backend(config).close()
+    build_reward_backend(base.config).close()
     open_serial.assert_not_called()
 
-    expected_port = cli_port or "COM7"
-    baseline = {"reward_port": expected_port, "reward_baud": 38400, "reward_pin": 8}
-    board = Station("127.0.0.1", 0, base_config=config, open_browser=False)
+    board = make_station(base=base)
     try:
-        with urllib.request.urlopen(_url(board, "/api/config"), timeout=5) as response:
-            form = json.loads(response.read())
-        assert form["reward_device_config"] == {}
-        assert form["base_reward_device_configs"]["serial"] == baseline
-        assert board.reward_status()["port"] == expected_port
-        assert board.reward_status()["baud"] == 38400
-        board.connect_reward(port="COM9", baud=9600)
-        reset = board.disconnect_reward()
-        assert (reset["port"], reset["baud"]) == (expected_port, 38400)
+        form = _get(board, "/api/config")
+        assert form["devices"]["reward"] == {"serial": startup, mode: {}}
+        assert board.reward_status()["kind"] == mode
+        assert board.reward_status()["params"] == {}
 
-        payload = {"reward": "serial", "reward_device_config": {}}
+        payload: dict[str, Any] = {"values": {"reward": "serial"}}
         status, result = _post(board, "/api/reward/test", payload)
-        assert status == 200
-        assert result["port"] == expected_port
+        assert status == 200, result
+        assert result["params"] == startup
         assert result["command"].lower() == expected_command
-        assert open_serial.call_args.args[:2] == (expected_port, 38400)
+        assert open_serial.call_args.args[:2] == ("COM7", 38400)
 
-        payload["reward_device_config"] = {"reward_port": "COM9"}
+        payload["devices"] = serial_devices(port="COM9")
         status, result = _post(board, "/api/reward/test", payload)
         assert status == 200
         assert result["command"].lower() == expected_command
@@ -582,85 +388,106 @@ def test_panel_selects_serial_with_startup_settings(
 
         status, result = _post(board, "/api/start", payload)
         assert status == 200
-        assert result["config"]["reward_device_config"]["serial"] == {
-            **baseline, "reward_port": "COM9"
-        }
+        assert result["config"]["reward_devices"]["serial"] == {**startup, "port": "COM9"}
         assert result["config"]["reward_magnitude"] == expected_magnitude
-        assert result["config"]["reward_unit"] == "pulse_ms"
+        assert "reward_unit" not in result["config"]
     finally:
         board.close()
 
 
-@pytest.mark.parametrize("mode", ["off", "test"])
-def test_cli_keeps_extension_device_settings_for_the_panel(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str
+def test_panel_merges_partial_reward_overrides(monkeypatch: pytest.MonkeyPatch) -> None:
+    startup = {"port": "COM7", "baud": 38400, "pin": 8}
+    board = make_station(base=make_resolved(reward_devices={"serial": startup}))
+    opened: list[tuple[str, int]] = []
+
+    def open_serial(port: str, baud: int, _write_timeout: float) -> FakePort:
+        opened.append((port, baud))
+        return FakePort()
+
+    monkeypatch.setattr("bci_mi_paradigm.reward.sink._open_serial", open_serial)
+    try:
+        assert board.reward_status()["params"] == startup
+        assert board.reward_self_test({})["params"] == startup
+
+        payload = {"devices": serial_devices(port="COM9")}
+        result = board.reward_self_test(payload)
+        assert opened == [("COM7", 38400), ("COM9", 38400)]
+        assert result["command"] == "35 69 32 00"
+        effective = {**startup, "port": "COM9"}
+        assert result["params"] == effective
+        # The self-test does not change the draft ...
+        assert board.reward_status()["params"] == startup
+        # ... a start request does: the queued run becomes the draft.
+        assert board.start(payload)["reward_devices"]["serial"] == effective
+        assert board.reward_status()["params"] == effective
+    finally:
+        board.close()
+
+
+def test_panel_uses_extension_device_settings(
+    isolated_registry: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(reward_sink, "_REGISTRATIONS", reward_sink._REGISTRATIONS.copy())
     definitions = {
         kind: RewardCapabilities(
             kind, "pellet", 1, 10, default_magnitude=2,
-            config_fields=(DeviceConfigField("pellet_port", "Port", "serial_port", "COM3"),),
+            params=(Param("pellet_port", "serial_port", "COM3", HOST),),
         )
-        for kind in ("pellet.primary", "pellet_other")
+        for kind in ("pellet_primary", "pellet_other")
     }
     opened: list[dict] = []
 
     def factory(config, settings, directory):
         opened.append(settings)
-        backend = reward_sink.DryRunRewardBackend()
+        backend = DryRunRewardBackend()
         backend.capabilities = definitions[config.reward]
         backend.device_id = config.reward
         return backend
 
     for kind, definition in definitions.items():
         register_backend(kind, definition, factory)
-
-    device = write(
-        tmp_path / "reward.toml",
-        'reward_device_config = { "pellet.primary" = { pellet_port = "COM7" }, '
-        'pellet_other = { pellet_port = "COM8" } }\n',
+    board = station_for_catalog(
+        reward="off",
+        reward_devices={
+            "pellet_primary": {"pellet_port": "COM7"},
+            "pellet_other": {"pellet_port": "COM8"},
+        },
     )
-    resolved = load_config_resolved(build_parser().parse_args([
-        "--device-config", str(device), "--reward", mode,
-    ]))
-    catalog = resolved.reward_catalog
-    snapshot = resolved.config.save_toml(tmp_path / "snapshot.toml", role="all")
-    config = WebGridConfig.from_toml(snapshot, reward_schemas=catalog.schemas)
     register_backend(
         "late_device",
         RewardCapabilities("late_device", "pellet", 1, 10),
         lambda *_: OffRewardBackend(),
     )
-    board = Station("127.0.0.1", 0, base_config=config, reward_catalog=catalog, open_browser=False)
     try:
-        with urllib.request.urlopen(_url(board, "/api/config"), timeout=5) as response:
-            form = json.loads(response.read())
-        assert form["base_reward_device_configs"]["pellet.primary"] == {"pellet_port": "COM7"}
-        assert form["base_reward_device_configs"]["pellet_other"] == {"pellet_port": "COM8"}
-        assert "late_device" not in form["reward_devices"]
+        form = _get(board, "/api/config")
+        assert form["devices"]["reward"] == {
+            "pellet_primary": {"pellet_port": "COM7"},
+            "pellet_other": {"pellet_port": "COM8"},
+            "off": {},
+        }
+        assert "late_device" not in form["schema"]["devices"]["reward"]["devices"]
 
-        status, result = _post(board, "/api/reward/test", {"reward": "pellet.primary"})
+        selected = {"values": {"reward": "pellet_primary"}}
+        status, result = _post(board, "/api/reward/test", selected)
         assert status == 200 and result["status"] == "simulated"
         assert opened == [{"pellet_port": "COM7"}]
 
-        status, result = _post(board, "/api/start", {"reward": "pellet.primary"})
+        status, result = _post(board, "/api/start", selected)
         assert status == 200, result
         run_config = result["config"]
-        assert run_config["reward_device_config"] == {"pellet.primary": {"pellet_port": "COM7"}}
-        assert (run_config["reward_unit"], run_config["reward_magnitude"]) == ("pellet", 2)
+        assert run_config["reward_devices"]["pellet_primary"] == {"pellet_port": "COM7"}
+        assert run_config["reward_magnitude"] == 2
     finally:
         board.close()
 
 
-def test_panel_self_test_skips_inactive_extension(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(reward_sink, "_REGISTRATIONS", reward_sink._REGISTRATIONS.copy())
+def test_panel_self_test_skips_inactive_extension(isolated_registry: None) -> None:
     factory = Mock()
     register_backend(
         "inactive", RewardCapabilities("inactive", "pulse_ms", 0, 0, active=False), factory
     )
-    board = Station("127.0.0.1", 0, open_browser=False)
+    board = station_for_catalog()
     try:
-        status, result = _post(board, "/api/reward/test", {"reward": "inactive"})
+        status, result = _post(board, "/api/reward/test", {"values": {"reward": "inactive"}})
         assert status == 200 and result["backend"] == "inactive"
         factory.assert_not_called()
     finally:
@@ -676,13 +503,12 @@ def test_readonly_panel_blocks_reward_operations(monkeypatch: pytest.MonkeyPatch
     )
     ports = [{"device": "COM7", "description": "Test device"}]
     monkeypatch.setattr("bci_mi_paradigm.panel.state.serial_ports", lambda: ports)
-    board = Station("127.0.0.1", 0, control=False, open_browser=False)
+    board = make_station(control=False)
     try:
         for path, request in (
-            ("/api/reward/test", {"reward": "serial"}),
-            ("/api/reward/test", {"reward": "test"}),
-            ("/api/reward/connect", {"port": "COM7", "baud": 38400}),
-            ("/api/reward/disconnect", {}),
+            ("/api/reward/test", {"values": {"reward": "serial"}}),
+            ("/api/reward/test", {"values": {"reward": "test"}}),
+            ("/api/devices/validate", {"devices": serial_devices(port="COM7")}),
         ):
             status, payload = _post(board, path, request)
             assert status == 409
@@ -690,10 +516,9 @@ def test_readonly_panel_blocks_reward_operations(monkeypatch: pytest.MonkeyPatch
 
         open_serial.assert_not_called()
         log_simulated_reward.assert_not_called()
-        with urllib.request.urlopen(_url(board, "/api/state"), timeout=5) as response:
-            state = json.loads(response.read())
+        state = _get(board, "/api/state")
         assert state["control"] is False
-        assert state["reward_device"]["port"] == reward_sink.device_config_defaults("serial")["reward_port"]
+        assert state["reward_device"]["params"]["port"] == "COM3"
         assert state["reward_device"]["ports"] == ports
     finally:
         board.close()
@@ -702,12 +527,12 @@ def test_readonly_panel_blocks_reward_operations(monkeypatch: pytest.MonkeyPatch
 @pytest.mark.parametrize(
     ("field", "value"),
     [
-        ("reward_pin", 13.9),
-        ("reward_pin", True),
-        ("reward_baud", float("inf")),
-        ("reward_port", None),
-        ("reward_port", 123),
-        ("reward_port", " "),
+        ("pin", 13.9),
+        ("pin", True),
+        ("pin", "8"),
+        ("baud", 12),
+        ("port", None),
+        ("port", 123),
     ],
 )
 def test_panel_rejects_invalid_hardware_before_opening_serial(
@@ -716,26 +541,23 @@ def test_panel_rejects_invalid_hardware_before_opening_serial(
     open_serial = Mock(return_value=FakePort())
     monkeypatch.setattr("bci_mi_paradigm.reward.sink._open_serial", open_serial)
     status, result = _post(
-        station, "/api/reward/test", {"reward_device_config": {field: value}}
+        station, "/api/reward/test", {"devices": serial_devices(**{field: value})}
     )
     assert status == 400
-    assert field in result["error"]
+    assert result["field"] == f"reward_devices.serial.{field}"
     open_serial.assert_not_called()
 
 
-def test_panel_normalizes_serial_port(
+def test_panel_rejects_blank_serial_port_before_opening_serial(
     station: Station, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     open_serial = Mock(return_value=FakePort())
     monkeypatch.setattr("bci_mi_paradigm.reward.sink._open_serial", open_serial)
-    status, result = _post(
-        station, "/api/reward/test",
-        {"reward_device_config": {"reward_port": " COM7 ", "reward_pin": "8"}},
-    )
-    assert status == 200
-    assert result["port"] == "COM7"
-    assert result["command"] == "35 69 32 00"
-    assert open_serial.call_args.args[0] == "COM7"
+    status, result = _post(station, "/api/reward/test", {"devices": serial_devices(port="")})
+    assert status == 400
+    assert result["field"] == "reward_devices.serial.port"
+    assert "must not be empty" in result["error"]
+    open_serial.assert_not_called()
 
 
 def test_panel_json_error_is_valid_json(
@@ -753,7 +575,7 @@ def test_reward_self_test_in_dry_run_mode(station: Station) -> None:
     status, payload = _post(
         station,
         "/api/reward/test",
-        {"reward": "test", "reward_magnitude": 40, "reward_unit": "pulse_ms"},
+        {"values": {"reward": "test", "reward_magnitude": 40}},
     )
     assert status == 200
     assert payload["backend"] == "test"
@@ -763,51 +585,17 @@ def test_reward_self_test_in_dry_run_mode(station: Station) -> None:
     assert payload["status"] == "simulated"
 
 
-class FakePort:
-    """Stands in for pyserial's Serial in the panel tests."""
-
-    out_waiting = 0
-
-    def __init__(self) -> None:
-        self.written: list[bytes] = []
-        self.closed = False
-
-    def write(self, data: bytes) -> int:
-        self.written.append(data)
-        return len(data)
-
-    def wait_for(self, expected: bytes, timeout: float = 2.0) -> list[bytes]:
-        """Wait for the sink's writer thread (writes are queued, not sync)."""
-        deadline = time.monotonic() + timeout
-        while self.written != [expected] and time.monotonic() < deadline:
-            time.sleep(0.01)
-        return self.written
-
-    def flush(self) -> None:
-        return None
-
-    def close(self) -> None:
-        self.closed = True
-
-
-def test_reward_self_test_reports_a_closed_port(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    board = Station(
-        "127.0.0.1",
-        0,
-        base_config=WebGridConfig(reward_device_config={"serial": {"reward_port": "COM42"}}),
-        open_browser=False,
-    )
+def test_reward_self_test_reports_a_closed_port(monkeypatch: pytest.MonkeyPatch) -> None:
+    board = make_station(base=make_resolved(reward_devices={"serial": {"port": "COM42"}}))
     try:
         def boom(*_a: object, **_k: object) -> None:
             raise OSError("port busy")
 
         monkeypatch.setattr("bci_mi_paradigm.reward.sink._open_serial", boom)
-        status, payload = _post(board, "/api/reward/test", {"reward": "serial"})
+        status, payload = _post(board, "/api/reward/test", {"values": {"reward": "serial"}})
         assert status == 400
         assert "COM42" in payload["error"]
-        assert board.reward_status()["session_owned"] is True
+        assert "COM42" in (board.reward_status()["error"] or "")
     finally:
         board.close()
 
@@ -823,17 +611,12 @@ def test_reward_configure_and_self_test(
         station,
         "/api/reward/test",
         {
-            "reward": "serial",
-            "reward_magnitude": 40,
-            "reward_unit": "pulse_ms",
-            "reward_device_config": {
-                "reward_port": "COM_TEST",
-                "reward_baud": 115200,
-            },
+            "values": {"reward": "serial", "reward_magnitude": 40},
+            "devices": serial_devices(port="COM_TEST", baud=115200),
         },
     )
     assert status == 200
-    assert payload["port"] == "COM_TEST"
+    assert payload["params"] == {"port": "COM_TEST", "baud": 115200, "pin": 13}
     assert payload["command"] == "35 6E 28 00"
     assert payload["status"] in {"queued", "dispatched"}
     expected = bytes((0x35, 0x6E, 0x28, 0x00))
@@ -844,77 +627,61 @@ def test_reward_configure_and_self_test(
 def test_panel_reward_port_applies_to_the_session(station: Station) -> None:
     config = station.start(
         {
-            "reward": "serial",
-            "reward_device_config": {
-                "reward_port": "COM_TEST",
-                "reward_baud": 115200,
-            },
+            "values": {"reward": "serial"},
+            "devices": serial_devices(port="COM_TEST", baud=115200),
         }
     )
-    assert config["reward_device_config"]["serial"] == {
-        "reward_port": "COM_TEST",
-        "reward_baud": 115200,
-        "reward_pin": 13,
+    assert config["reward_devices"]["serial"] == {
+        "port": "COM_TEST",
+        "baud": 115200,
+        "pin": 13,
     }
 
 
-def test_reward_connect_rejects_a_bad_baud_rate(station: Station) -> None:
-    status, payload = _post(
-        station, "/api/reward/connect", {"port": "COM_TEST", "baud": 12}
-    )
-    assert status == 400
-    assert "波特率" in payload["error"]
-
-
 @pytest.fixture
-def demo_station(monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setattr(reward_sink, "_REGISTRATIONS", reward_sink._REGISTRATIONS.copy())
+def demo_station(isolated_registry: None) -> Iterator[Station]:
     capabilities = RewardCapabilities(
         "demo",
         "pulse_ms",
         0.0,
         5000.0,
-        config_fields=(
-            DeviceConfigField("demo_port", "设备口", "text", "COM1"),
-            DeviceConfigField("demo_gain", "增益", "int", 2, min=1, max=9),
-            DeviceConfigField("demo_scale", "比例", "float", 1.0, min=0, max=10),
+        params=(
+            Param("demo_port", "str", "COM1", HOST, form=Form("设备口")),
+            Param("demo_gain", "int", 2, HOST, min=1, max=9, form=Form("增益")),
+            Param("demo_scale", "float", 1.0, HOST, min=0, max=10, form=Form("比例")),
         ),
     )
-    register_backend(
-        "demo", capabilities, lambda _cfg, _device, _dir: OffRewardBackend()
-    )
-    board = Station("127.0.0.1", 0, open_browser=False)
+    register_backend("demo", capabilities, lambda _cfg, _device, _dir: OffRewardBackend())
+    board = station_for_catalog()
     try:
         yield board
     finally:
         board.close()
 
 
-def test_panel_start_carries_device_config(demo_station: Station) -> None:
+def test_panel_start_carries_device_params(demo_station: Station) -> None:
     station = demo_station
-    config = load_config(build_parser().parse_args(["--reward", "demo", "--reward-magnitude", "0"]))
-    assert config.reward_magnitude == 0
+    assert resolve_current(reward="demo", reward_magnitude=0).config.reward_magnitude == 0
 
     status, payload = _post(
         station, "/api/start",
-        {"reward": "demo", "reward_device_config": {"demo_scale": float("nan")}},
+        {"values": {"reward": "demo"}, "devices": {"reward": {"demo": {"demo_scale": float("nan")}}}},
     )
     assert status == 400
-    assert "demo_scale must be finite" in payload["error"]
+    assert "must be finite" in payload["error"]
+    assert payload["field"] == "reward_devices.demo.demo_scale"
 
     status, payload = _post(
         station,
         "/api/start",
         {
-            "reward": "demo",
-            "reward_unit": "pulse_ms",
-            "reward_magnitude": 0,
-            "reward_device_config": {"demo_port": "COM9"},
+            "values": {"reward": "demo", "reward_magnitude": 0},
+            "devices": {"reward": {"demo": {"demo_port": "COM9"}}},
         },
     )
     assert status == 200
     assert payload["config"]["reward_magnitude"] == 0
-    assert payload["config"]["reward_device_config"]["demo"] == {
+    assert payload["config"]["reward_devices"]["demo"] == {
         "demo_port": "COM9",
         "demo_gain": 2,
         "demo_scale": 1.0,
@@ -926,26 +693,26 @@ def test_panel_validates_device_dialog_without_opening_hardware(
 ) -> None:
     open_serial = Mock()
     monkeypatch.setattr(reward_sink, "_open_serial", open_serial)
-    path = "/api/reward/config/validate"
+    path = "/api/devices/validate"
     status, body = _post(station, path, {
-        "reward": "serial", "reward_device_config": {"reward_pin": 8.5},
+        "values": {"reward": "serial"}, "devices": serial_devices(pin=8.5),
     })
-    assert (status, body) == (
-        400, {"error": "reward_pin must be an integer", "field": "reward_pin"},
-    )
+    assert status == 400
+    assert body["field"] == "reward_devices.serial.pin"
+    assert "must be an integer" in body["error"]
     status, body = _post(station, path, {
-        "reward": "serial", "reward_device_config": {"reward_pin": "8"},
+        "values": {"reward": "serial"}, "devices": serial_devices(pin=8),
     })
     assert status == 200
-    assert body["reward_device_config"]["reward_pin"] == 8
+    assert body["reward"] == {"kind": "serial", "params": {"port": "COM3", "baud": 115200, "pin": 8}}
     open_serial.assert_not_called()
     assert not station._pending
+    assert station.draft.config.device("reward")["pin"] == 13
 
 
 def test_device_rule_checks_effective_parameters_before_opening_hardware(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    isolated_registry: None,
 ) -> None:
-    monkeypatch.setattr(reward_sink, "_REGISTRATIONS", reward_sink._REGISTRATIONS.copy())
     calls: list[ResolvedRewardConfig] = []
 
     def validate_config(config: ResolvedRewardConfig) -> None:
@@ -953,155 +720,132 @@ def test_device_rule_checks_effective_parameters_before_opening_hardware(
         mode = config.device_settings["mode"]
         required_baud = {"legacy": 9600, "fast": 115200}[mode]
         if config.device_settings["baud"] != required_baud:
-            raise DeviceConfigError(f"{mode} requires baud {required_baud}", field="baud")
+            raise ValueError(f"{mode} requires baud {required_baud}")
         if mode == "legacy" and config.magnitude > 3:
-            raise DeviceConfigError("legacy mode supports up to 3 pellets", field="reward_magnitude")
+            raise ValueError("legacy mode supports up to 3 pellets")
 
     capabilities = RewardCapabilities(
         "validated_pellet", "pellet", 1, 5, default_magnitude=2,
-        config_fields=(
-            DeviceConfigField("mode", "Mode", "choice", "legacy", options=("legacy", "fast")),
-            DeviceConfigField("baud", "Baud", "int", 9600, min=9600, max=115200),
+        params=(
+            Param("mode", "str", "legacy", HOST, choices=("legacy", "fast")),
+            Param("baud", "int", 9600, HOST, min=9600, max=115200),
         ),
         validate_config=validate_config,
     )
-    backend = reward_sink.DryRunRewardBackend()
+    backend = DryRunRewardBackend()
     backend.capabilities = capabilities
     backend.device_id = capabilities.kind
     factory = Mock(return_value=backend)
     register_backend(capabilities.kind, capabilities, factory)
-    parser = build_parser()
-    path = write(
-        tmp_path / "reward-device.toml",
-        'reward_device_config = { validated_pellet = { baud = "115200" } }\n',
-    )
-    args = ["--device-config", str(path)]
-    standby = load_config_resolved(parser.parse_args([*args, "--reward", "off"]))
-    assert not calls
-    with pytest.raises(DeviceConfigError, match="legacy requires baud 9600") as error:
-        load_config(parser.parse_args([*args, "--reward", capabilities.kind]))
-    assert error.value.field == "baud"
-    assert calls[-1].device_settings == {"mode": "legacy", "baud": 115200}
-    with pytest.raises(TypeError):
-        calls[-1].device_settings["baud"] = 9600
+    section = {"validated_pellet": {"baud": 115200}}
 
-    catalog = standby.reward_catalog
-    active = replace(
-        standby.config, reward=capabilities.kind, reward_unit="pellet", reward_magnitude=2
-    )
-    with pytest.raises(DeviceConfigError, match="legacy requires baud 9600"):
-        catalog.create(active)
-    with pytest.raises(DeviceConfigError, match="legacy requires baud 9600"):
-        WebGridConfig.from_dict(active.to_dict(), reward_schemas=catalog.schemas)
+    # A device that is not selected is only type-checked.
+    resolve_current(reward="off", reward_devices=section)
+    assert not calls
+    with pytest.raises(ConfigError, match="legacy requires baud 9600") as error:
+        resolve_current(reward=capabilities.kind, reward_devices=section)
+    assert error.value.path == "reward_devices.validated_pellet"
+    assert calls[-1].device_settings == {"mode": "legacy", "baud": 115200}
+    assert (calls[-1].unit, calls[-1].magnitude) == ("pellet", 2)
+    with pytest.raises(TypeError):
+        calls[-1].device_settings["baud"] = 9600  # type: ignore[index]
     factory.assert_not_called()
 
-    board = Station(
-        "127.0.0.1", 0, base_config=standby.config, reward_catalog=catalog, open_browser=False,
-    )
+    board = station_for_catalog(reward="off", reward_devices=section)
     try:
-        payload = {"reward": capabilities.kind, "reward_unit": "pellet", "reward_magnitude": 3}
-        dialog = "/api/reward/config/validate"
+        payload: dict[str, Any] = {
+            "values": {"reward": capabilities.kind, "reward_magnitude": 3},
+        }
+        dialog = "/api/devices/validate"
         for endpoint in (dialog, "/api/start", "/api/reward/test"):
             status, result = _post(board, endpoint, payload)
-            assert (status, result) == (400, {"error": "legacy requires baud 9600", "field": "baud"})
-        fixed = {**payload, "reward_device_config": {"baud": "9600"}}
-        status, result = _post(board, dialog, {**fixed, "reward_magnitude": 4})
-        assert (status, result) == (
-            400, {"error": "legacy mode supports up to 3 pellets", "field": "reward_magnitude"},
+            assert status == 400
+            assert result["field"] == "reward_devices.validated_pellet"
+            assert "legacy requires baud 9600" in result["error"]
+        fixed = {**payload, "devices": {"reward": {"validated_pellet": {"baud": 9600}}}}
+        status, result = _post(
+            board, dialog, {**fixed, "values": {**payload["values"], "reward_magnitude": 4}}
         )
+        assert status == 400
+        assert "legacy mode supports up to 3 pellets" in result["error"]
         checked = len(calls)
-        invalid_field = {**fixed, "reward_device_config": {"baud": 9600.5}}
-        assert _post(board, dialog, invalid_field)[0] == 400
+        invalid_field = {**fixed, "devices": {"reward": {"validated_pellet": {"baud": 9600.5}}}}
+        status, result = _post(board, dialog, invalid_field)
+        assert status == 400
+        assert result["field"] == "reward_devices.validated_pellet.baud"
         assert len(calls) == checked
         assert not board._pending
         factory.assert_not_called()
 
-        assert _post(board, dialog, fixed) == (
-            200, {"reward_device_config": {"mode": "legacy", "baud": 9600}},
-        )
-        assert _post(board, "/api/start", fixed)[0] == 200
-        factory.assert_not_called()
+        status, result = _post(board, dialog, fixed)
+        assert status == 200
+        assert result["reward"] == {
+            "kind": "validated_pellet", "params": {"mode": "legacy", "baud": 9600},
+        }
         status, result = _post(board, "/api/reward/test", fixed)
         assert status == 200 and result["status"] == "simulated"
         assert calls[-1].magnitude == 3 and calls[-1].unit == "pellet"
         factory.assert_called_once()
         assert factory.call_args.args[1] == {"mode": "legacy", "baud": 9600}
+        factory.reset_mock()
+        assert _post(board, "/api/start", fixed)[0] == 200
+        # A queued session owns the device: no self-test until it is done.
+        assert _post(board, "/api/reward/test", fixed)[0] == 409
+        factory.assert_not_called()
     finally:
         board.close()
 
 
-def test_readme_reward_examples_load_as_separate_cli_files(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(reward_sink, "_REGISTRATIONS", reward_sink._REGISTRATIONS.copy())
-    register_backend(
-        "pellet",
-        RewardCapabilities("pellet", "pellet", 1, 10, config_fields=(
-            DeviceConfigField("pellet_port", "Port", "serial_port", "COM3"),
-            DeviceConfigField("pellet_timeout_ms", "Timeout", "int", 1000),
-        )),
-        lambda *_: OffRewardBackend(),
-    )
-    readme = (Path(__file__).resolve().parents[1] / "README.md").read_text(encoding="utf-8")
-    for filename in ("experiment.toml", "pellet_device.toml"):
-        example = readme.split(f"{filename}`", 1)[1].split("```toml\n", 1)[1]
-        write(tmp_path / filename, example.split("```", 1)[0])
-    config = load_config(build_parser().parse_args([
-        "--config", str(tmp_path / "experiment.toml"),
-        "--device-config", str(tmp_path / "pellet_device.toml"),
-    ]))
-    assert (config.reward, config.reward_unit, config.reward_magnitude) == ("pellet", "pellet", 2)
-    assert config.reward_device_config["pellet"]["pellet_port"] == "COM5"
-
-
-def test_panel_rejects_unknown_device_config(station: Station) -> None:
+def test_panel_rejects_unknown_device_param(station: Station) -> None:
     status, payload = _post(
         station,
         "/api/start",
-        {
-            "reward": "test",
-            "reward_device_config": {"bogus": 1},
-        },
+        {"values": {"reward": "test"}, "devices": serial_devices(bogus=1)},
     )
     assert status == 400
-    assert "does not accept" in payload["error"]
+    assert "unknown parameter" in payload["error"]
+    assert payload["field"] == "reward_devices.serial.bogus"
 
 
-@pytest.mark.parametrize("ratio", [2.9, True])
+@pytest.mark.parametrize("ratio", [2.9, True, "2"])
 def test_panel_rejects_noninteger_reward_ratio(station: Station, ratio: object) -> None:
     status, result = _post(
         station,
         "/api/start",
-        {"reward": "test", "reward_policy": "ratio", "reward_ratio": ratio},
+        {"values": {"reward": "test", "reward_policy": "ratio", "reward_ratio": ratio}},
     )
     assert status == 400
-    assert "reward_ratio must be an integer" in result["error"]
+    assert "must be an integer" in result["error"]
+    assert result["field"] == "reward_ratio"
 
 
 def test_panel_rejects_nonstring_reward_device(station: Station) -> None:
-    status, result = _post(station, "/api/start", {"reward": 123})
+    status, result = _post(station, "/api/start", {"values": {"reward": 123}})
     assert status == 400
-    assert "reward must be a string" in result["error"]
+    assert "must be a string" in result["error"]
+    assert result["field"] == "reward"
 
 
 def test_panel_rejects_out_of_range_reward_magnitude(station: Station) -> None:
     status, payload = _post(
         station,
         "/api/start",
-        {"reward": "test", "reward_magnitude": 65536},
+        {"values": {"reward": "test", "reward_magnitude": 65536}},
     )
     assert status == 400
-    assert "reward_magnitude" in payload["error"]
+    assert "outside [1, 65535] for reward device 'test'" in payload["error"]
 
 
-def test_panel_off_start_accepts_zero_magnitude(station: Station) -> None:
+@pytest.mark.parametrize("magnitude", [0, 50])
+def test_panel_off_start_accepts_any_finite_magnitude(station: Station, magnitude: int) -> None:
     status, payload = _post(
         station,
         "/api/start",
-        {"reward": "off", "reward_magnitude": 0},
+        {"values": {"reward": "off", "reward_magnitude": magnitude}},
     )
     assert status == 200
     assert payload["config"]["reward"] == "off"
+    assert payload["config"]["reward_magnitude"] == magnitude
 
 
 def test_reward_self_test_opens_the_configured_port(
@@ -1111,23 +855,12 @@ def test_reward_self_test_opens_the_configured_port(
         raise OSError("no such port")
 
     monkeypatch.setattr("bci_mi_paradigm.reward.sink._open_serial", boom)
-    status, payload = _post(station, "/api/reward/test", {"reward": "serial"})
+    status, payload = _post(station, "/api/reward/test", {"values": {"reward": "serial"}})
     assert status == 400
     assert "无法打开奖励串口" in payload["error"]
 
 
-def test_reward_panel_has_no_port_or_baud_fields(station: Station) -> None:
-    """Port and baud rate are configured in TOML, not in the web UI."""
-    with urllib.request.urlopen(_url(station, "/api/config"), timeout=5) as response:
-        payload = json.loads(response.read())
-    names = {field["name"] for field in payload["schema"]}
-    assert "reward_port" not in names
-    assert "reward_baud" not in names
-    # The detected ports are still exposed, as read-only information.
-    assert "reward_port" in payload["options"]
-
-
 def test_reward_self_test_with_rewards_off(station: Station) -> None:
-    status, payload = _post(station, "/api/reward/test", {"reward": "off"})
+    status, payload = _post(station, "/api/reward/test", {"values": {"reward": "off"}})
     assert status == 200
     assert payload["backend"] == "off"

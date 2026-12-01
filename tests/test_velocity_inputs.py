@@ -64,13 +64,9 @@ def make_context() -> DeviceContext:
 # registry / factory
 # ----------------------------------------------------------------------
 def test_all_strategies_are_registered() -> None:
-    assert set(available_velocity_sources()) == {
-        "mouse",
-        "demo",
-        "joystick",
-        "lsl",
-    }
-    assert available_velocity_sources() == tuple(sorted(available_velocity_sources()))
+    # Registration order: the default source first, so every choice list
+    # (CLI, web form) leads with it.
+    assert available_velocity_sources() == ("mouse", "demo", "joystick", "lsl")
 
 
 def test_factory_builds_the_selected_strategy_only() -> None:

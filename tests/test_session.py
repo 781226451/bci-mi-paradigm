@@ -14,7 +14,7 @@ def make_config(**overrides: object) -> WebGridConfig:
     base = WebGridConfig(
         rows=4,
         cols=4,
-        targets=3,
+        trials=3,
         max_seconds=0,
         countdown_seconds=0,
         trial_timeout=10.0,
@@ -152,7 +152,7 @@ def test_retime_onset_controls_reaction_time() -> None:
 
 
 def test_session_ends_after_target_count() -> None:
-    engine = make_engine(targets=1)
+    engine = make_engine(trials=1)
     engine.begin(0.0)
     x, y = centre(engine)
     outcome = engine.update(0.2, x, y, [1])
@@ -162,7 +162,7 @@ def test_session_ends_after_target_count() -> None:
 
 
 def test_bps_duration_is_active_target_time() -> None:
-    engine = make_engine(targets=1)
+    engine = make_engine(trials=1)
     engine.begin(0.0)
     x, y = centre(engine)
     assert engine.update(0.2, x, y, [1]).trial is not None
@@ -174,7 +174,7 @@ def test_bps_duration_is_active_target_time() -> None:
 
 
 def test_iti_is_not_part_of_bps_duration() -> None:
-    engine = make_engine(targets=2, iti=1.0)
+    engine = make_engine(trials=2, iti=1.0)
     engine.begin(0.0)
     _hit(engine, 0.5)  # 0.5 s active, then 1 s ITI
     next_target = engine.advance(1.5)
@@ -190,7 +190,7 @@ def test_iti_is_not_part_of_bps_duration() -> None:
 
 
 def test_advance_starts_next_target() -> None:
-    engine = make_engine(targets=3)
+    engine = make_engine(trials=3)
     engine.begin(0.0)
     x, y = centre(engine)
     first_cell = engine.target.cell
@@ -203,7 +203,7 @@ def test_advance_starts_next_target() -> None:
 
 
 def test_advance_uses_current_pointer_position() -> None:
-    engine = make_engine(targets=3)
+    engine = make_engine(trials=3)
     engine.begin(0.0)
     x, y = centre(engine)
     engine.update(0.2, x, y, [1])
@@ -234,7 +234,7 @@ def test_abort_marks_summary() -> None:
 
 
 def test_new_block_does_not_repeat_previous_last_cell() -> None:
-    config = WebGridConfig(rows=5, cols=7, targets=2, blocks=2)
+    config = WebGridConfig(rows=5, cols=7, trials=2, blocks=2)
     layout = Layout.create(1280, 800, 5, 7)
     for seed in range(200):
         rng = random.Random(seed)
@@ -266,7 +266,7 @@ def test_iti_follows_trial_before_next_target() -> None:
 
 
 def test_no_iti_after_last_trial_and_zero_iti_skips() -> None:
-    engine = make_engine(iti=1.0, targets=1)
+    engine = make_engine(iti=1.0, trials=1)
     engine.begin(0.0)
     _hit(engine, 0.3)
     engine.advance(10.0)

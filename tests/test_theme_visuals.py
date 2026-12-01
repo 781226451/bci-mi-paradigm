@@ -8,12 +8,15 @@ becoming brittle across GPU/font/anti-aliasing differences.
 
 from __future__ import annotations
 
+import dataclasses
+
 import os
 import sys
 
 import pytest
 from PIL import Image, ImageColor
 
+from conftest import make_config
 from bci_mi_paradigm.paradigms.web_grid.config import WebGridConfig
 from bci_mi_paradigm.paradigms.web_grid.runner import WebGridApp
 from bci_mi_paradigm.presentation.themes import get_theme
@@ -68,15 +71,14 @@ def _assert_colour(
 @pytest.mark.parametrize("theme_name", ["dark", "classic"])
 def test_theme_renders_its_declared_colours(tmp_path, theme_name: str) -> None:
     theme = get_theme(theme_name)
-    config = WebGridConfig(
-        theme=theme_name,
-        input="demo",
-        fullscreen=False,
+    # A tiny window keeps the render fast; it is below the declared minimum,
+    # so it is applied after resolution.
+    config = dataclasses.replace(
+        make_config(
+            theme=theme_name, input="demo", fullscreen=False, rows=4, cols=4, reward="off"
+        ),
         window_width=320,
         window_height=240,
-        rows=4,
-        cols=4,
-        reward="off",
     )
     app = WebGridApp(config, recorder=None, marker_sink=NullMarkerSink())
     try:
