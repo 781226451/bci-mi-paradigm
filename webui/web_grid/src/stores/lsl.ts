@@ -1,23 +1,13 @@
-// LSL state stream control (the marker stream is started with the session).
+// LSL state stream: switched live only while a run is active.  While idle the
+// stream is configured by the form fields lsl_state / lsl_state_stream /
+// lsl_state_rate and opens with the next run.
 
-export interface LslSettings {
-  stream: string;
-  rate: number;
-}
-
-export async function setLsl(
-  enabled: boolean,
-  settings: LslSettings,
-): Promise<string> {
+export async function setLsl(enabled: boolean): Promise<string> {
   try {
     const response = await fetch("/api/lsl", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        enabled,
-        stream: settings.stream,
-        rate: settings.rate,
-      }),
+      body: JSON.stringify({ enabled }),
     });
     const data = (await response.json()) as { error?: string };
     if (!response.ok) {
@@ -28,5 +18,3 @@ export async function setLsl(
     return err instanceof Error ? err.message : String(err);
   }
 }
-
-

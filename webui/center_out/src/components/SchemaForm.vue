@@ -2,53 +2,30 @@
 import { NForm, NFormItem } from "naive-ui";
 import { computed } from "vue";
 
+import DeviceDialog from "@/components/DeviceDialog.vue";
 import SchemaField from "@/components/SchemaField.vue";
+import SourceBadge from "@/components/SourceBadge.vue";
 import {
+  effectiveField,
+  fieldDisabled,
+  fieldValue,
   form,
-  isBusy,
   setValue,
-  sourceLabel,
-  sourceTitle,
-  type FieldSchema,
 } from "@/stores/config";
 
-const disabled = computed(() => !form.control || isBusy());
-const disabledFor = (name: string): boolean =>
-  disabled.value || form.editable[name] === false || name === "reward_unit";
-
-const rewardForm = computed(
-  () => form.rewardForms[String(form.values.reward ?? "")],
-);
-
-function effectiveField(field: FieldSchema): FieldSchema {
-  const schema = rewardForm.value;
-  if (!schema) return field;
-  if (field.name === "reward_magnitude") {
-    return {
-      ...field,
-      min: schema.magnitude.min,
-      max: schema.magnitude.max,
-      step: schema.magnitude.step,
-    };
-  }
-  if (field.name === "reward_unit") {
-    return { ...field, options: [schema.unit] };
-  }
-  return field;
-}
-
-const fields = computed(() => form.schema.map(effectiveField));
-
+// The form is generated from the server schema: groups and fields in the
+// server's order; a device-selection field is followed by its device dialog.
 const groups = computed(() =>
   form.groups
-    .map((group) => ({
-      title: group,
-      fields: fields.value.filter(
-        (field) => field.group === group && !field.dialog,
-      ),
-    }))
+    .map((group) => ({ title: group.title, fields: group.fields.map(effectiveField) }))
     .filter((group) => group.fields.length > 0),
 );
+
+function optionLabels(family: string | undefined): Record<string, string> | undefined {
+  if (!family) return undefined;
+  const devices = form.families[family]?.devices ?? {};
+  return Object.fromEntries(Object.entries(devices).map(([kind, spec]) => [kind, spec.label]));
+}
 </script>
 
 <template>
@@ -60,34 +37,31 @@ const groups = computed(() =>
     size="small"
     :show-feedback="false"
   >
-    <section v-for="group in groups" :key="group.title" class="group">
+    <section v-for="group in groups" :key="group.title" class="group" :data-group="group.title">
       <h3 class="group-title">{{ group.title }}</h3>
-      <n-form-item
-        v-for="field in group.fields"
-        :key="field.name"
-        :data-field="field.name"
-        class="row"
-      >
-        <template #label>
-          <span class="label">{{ field.label }}</span>
-          <span
-            v-if="form.sources[field.name] && form.sources[field.name] !== 'default'"
-            class="source"
-            :title="sourceTitle(field.name)"
-          >
-            {{ sourceLabel(form.sources[field.name]) }}
-          </span>
-          <span v-if="field.hint" class="hint">{{ field.hint }}</span>
-        </template>
+      <template v-for="field in group.fields" :key="field.name">
+        <n-form-item
+          :data-field="field.name"
+          class="row"
+          :validation-status="form.errorField === field.name ? 'error' : undefined"
+        >
+          <template #label>
+            <span class="label">{{ field.label }}</span>
+            <SourceBadge :path="field.name" />
+            <span v-if="field.hint" class="hint">{{ field.hint }}</span>
+          </template>
 
-        <SchemaField
-          :field="field"
-          :model-value="form.values[field.name]"
-          :disabled="disabledFor(field.name)"
-          @update:model-value="setValue(field.name, $event)"
-        />
-      </n-form-item>
-      <slot :name="`after-${group.title}`" />
+          <SchemaField
+            :field="field"
+            :model-value="fieldValue(field.name)"
+            :disabled="fieldDisabled(field.name)"
+            :option-labels="optionLabels(field.family)"
+            :serial-ports="form.serialPorts"
+            @update:model-value="setValue(field.name, $event)"
+          />
+        </n-form-item>
+        <DeviceDialog v-if="field.family" :family="field.family" />
+      </template>
     </section>
   </n-form>
 </template>
@@ -116,17 +90,6 @@ const groups = computed(() =>
 
 .label {
   font-size: 13px;
-}
-
-.source {
-  display: inline-block;
-  margin-left: 6px;
-  padding: 0 4px;
-  color: var(--blue);
-  border: 1px solid color-mix(in srgb, var(--blue), transparent 65%);
-  border-radius: 4px;
-  font-size: 10px;
-  line-height: 15px;
 }
 
 .hint {

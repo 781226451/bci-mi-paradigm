@@ -28,7 +28,7 @@ export default defineConfig({
   ],
   webServer: {
     command:
-      "uv run --frozen webgrid --debug --windowed --no-open-dashboard " +
+      "uv run --frozen webgrid --debug --no-fullscreen --no-dashboard-open " +
       `--dashboard-port ${PORT} --output-dir .e2e-data --subject e2e-cli ` +
       "--device-config webui/web_grid/e2e/fixtures/device.toml " +
       "--lsl-state-stream E2EState --lsl-state-rate 25",
