@@ -12,6 +12,7 @@ dependencies = [
     "psychopy>=2026.2.5",
     "pylsl>=1.16",
     "pyserial>=3.5",
+    "tomli-w>=1.2",
 ]
 
 [project.scripts]

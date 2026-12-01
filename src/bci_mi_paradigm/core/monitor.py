@@ -17,6 +17,15 @@ class SessionMonitor(Protocol):
     def stop_requested(self) -> bool:
         """True when the experimenter asked to abort from the panel."""
 
+    def session_started(self, recorder: Any) -> None:
+        """The snapshot is written and the data files are open.
+
+        Called by the session start before the paradigm opens its window and
+        devices.  ``recorder`` exposes ``dir``, ``session_id`` and
+        ``event(name, t, detail=...)``; the panel opens the LSL state stream
+        here and records later changes to it.
+        """
+
     def update(self, **fields: Any) -> None: ...
 
     def cursor(self, x_px: float, y_px: float, fps: float | None = None) -> None: ...
@@ -32,6 +41,9 @@ class NullMonitor:
     """Monitoring disabled: accepts everything, publishes nothing."""
 
     stop_requested = False
+
+    def session_started(self, recorder: Any) -> None:
+        return None
 
     def update(self, **fields: Any) -> None:
         return None
