@@ -238,6 +238,56 @@ def test_demo_strategy_through_the_facade() -> None:
         reader.close()
 
 
+# --- holding the cursor before a block --------------------------------------
+def test_hold_center_drops_velocity_and_advances_the_clock() -> None:
+    moving = VelocityFrame(samples=(VelocitySample(1.0, 1.0, 1.0),))
+    source = FakeSource([moving, VelocityFrame(samples=(VelocitySample(1.1, 1.0, 1.0),))])
+    reader = make_reader(source)
+    reader.center_cursor()
+    assert reader.hold_center(1.0) == (0.0, 0.0)
+    assert reader.hold_center(1.1) == (0.0, 0.0)
+    # The first block frame integrates only its own interval, not the
+    # countdown: no catch-up jump.
+    source.frames.append(VelocityFrame(samples=(VelocitySample(1.2, 1.0, 0.0),)))
+    x, y, _ = reader.read(1.2, None)
+    assert (x, y) == pytest.approx(LAYOUT.norm_to_px(0.1, 0.0))
+
+
+def test_hold_center_drops_clicks() -> None:
+    source = FakeSource([VelocityFrame(clicks=(1,))])
+    reader = make_reader(source)
+    reader.hold_center(1.0)
+    assert reader.read(1.1, None)[2] == []
+
+
+class FakePointer(FakeSource):
+    """Absolute source whose pointer the participant can move."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.position = (0.0, 0.0)
+        self.warps = 0
+
+    def read(self, now: float) -> VelocityFrame:
+        return VelocityFrame(position=self.position)
+
+    def center_pointer(self) -> bool:
+        self.warps += 1
+        self.position = (0.0, 0.0)
+        return True
+
+
+def test_hold_center_warps_a_moved_pointer_back() -> None:
+    source = FakePointer()
+    reader = make_reader(source)
+    assert reader.hold_center(1.0) == (0.0, 0.0)
+    assert source.warps == 0  # still centred: no warp
+    source.position = (0.4, -0.3)
+    assert reader.hold_center(1.1) == (0.0, 0.0)
+    assert source.warps == 1 and source.position == (0.0, 0.0)
+    assert reader.read(1.2, None)[:2] == (0.0, 0.0)
+
+
 def test_center_cursor_also_recentres_the_demo_autopilot() -> None:
     config = make_config(input="demo")
     reader = InputReader(None, LAYOUT, config)

@@ -283,9 +283,10 @@ class MouseVelocitySource(InitialPositionProvider):
         """Move the OS pointer to the window centre.
 
         The cursor is absolute, so the pointer is warped only when the
-        paradigm asks for it (web-grid: at the start of every block): it aligns
-        the physical pointer with the centred cursor.  No periodic re-centring
-        happens during a block.
+        paradigm asks for it (web-grid: at the start of every block and while
+        the countdown holds the cursor at the centre): it aligns the physical
+        pointer with the centred cursor.  No periodic re-centring happens
+        while a block runs.
 
         Returns ``False`` when the warp call itself fails.  The facade then
         reads an absolute frame and verifies the resulting cursor position;

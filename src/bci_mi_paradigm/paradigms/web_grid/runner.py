@@ -232,8 +232,8 @@ class WebGridApp:
                 if now - self.countdown_start >= self.cfg.countdown_seconds:
                     self._begin_run(now)
                 else:
-                    self.input.poll_cursor(now)
-                    self.renderer.draw_countdown(now, self.input.cursor_px)
+                    # The cursor stays at the centre until the block starts.
+                    self.renderer.draw_countdown(now, self.input.hold_center(now))
                     self.win.flip()
                     continue
 

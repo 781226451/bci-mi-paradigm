@@ -119,6 +119,25 @@ def test_every_block_starts_with_the_cursor_recentred(monkeypatch, countdown):
     assert app.reporter.countdown_start.call_count == 2
 
 
+def test_the_cursor_does_not_move_before_the_block_starts(monkeypatch):
+    app, device, clock, rendered, started = make_startup(monkeypatch, countdown=0.5)
+    flip = app.win.flip
+
+    def flip_and_move():
+        # The participant pushes the mouse away on every countdown frame.
+        device.pos = (150.0, -80.0)
+        return flip()
+
+    app.win = SimpleNamespace(flip=flip_and_move)
+    app._loop()
+    countdown_frames = [pos for _, pos in rendered]
+    assert len(countdown_frames) >= 5
+    assert all(pos == (0.0, 0.0) for pos in countdown_frames)
+    # Block 1 starts from the centre, not where the pointer was pushed.
+    assert started[0][1] == (0.0, 0.0)
+    assert device.attempts > 1  # the pointer was warped back while held
+
+
 def test_next_block_recentres_a_velocity_cursor(monkeypatch):
     app, device, clock, rendered, started = make_startup(monkeypatch, countdown=0.0)
     app._loop()

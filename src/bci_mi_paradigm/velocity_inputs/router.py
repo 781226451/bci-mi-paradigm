@@ -161,6 +161,32 @@ class InputReader:
         self._apply_frame(frame, now)
         return self.cursor_px
 
+    def hold_center(self, now: float) -> tuple[float, float]:
+        """Keep the cursor at the centre (before a block starts).
+
+        The source is still read every frame, so device queues, the
+        integrator clock and button state stay current, but its movement and
+        clicks are dropped: the first frame of the block integrates from the
+        centre without a catch-up jump.  An absolute pointer (the mouse) that
+        moved away is warped back, so the cursor does not jump when the
+        block starts.
+        """
+        self._set_target(None)
+        frame = self.source.read(now)
+        self._initial_synced = True
+        self.integrator.set_position_norm(0.0, 0.0)
+        self.integrator.update(VelocityFrame(), now)
+        if frame.position is not None:
+            x, y = self.layout.norm_to_px(*frame.position)
+            if abs(x) > _CENTER_TOLERANCE_PX or abs(y) > _CENTER_TOLERANCE_PX:
+                center_pointer = getattr(self.source, "center_pointer", None)
+                if callable(center_pointer):
+                    try:
+                        center_pointer()
+                    except Exception as exc:  # noqa: BLE001 - retried next frame
+                        logger.debug("could not hold the pointer at the centre: {}", exc)
+        return self.cursor_px
+
     def start_requested(self, now: float, keys: list[str]) -> bool:
         """Any deliberate input on the intro screen starts the session."""
         if "space" in keys or "return" in keys:
