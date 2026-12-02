@@ -9,6 +9,7 @@ the paradigm from the snapshot.
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import sys
 from pathlib import Path
 
@@ -18,11 +19,8 @@ from .. import __version__
 from ..core.config_io import (
     EXPORT_KIND,
     SessionDocument,
-    dumps_toml,
     export_files,
     read_session_config,
-    split_table,
-    write_text_atomic,
 )
 from ..core.config_resolve import ResolvedConfig
 from ..core.devices import DeviceFamilies
@@ -37,6 +35,7 @@ from .cli_args import (
     probe_replay_file,
     resolve_replay,
     resolve_run,
+    resolve_snapshot,
 )
 from .families import build_device_families
 from .log import setup_logging
@@ -89,22 +88,29 @@ def _check_code(resolved: ResolvedConfig, require_same: bool) -> None:
 
 
 def _export(
-    args: argparse.Namespace, paradigm: Paradigm, families: DeviceFamilies
+    args: argparse.Namespace,
+    paradigm: Paradigm,
+    families: DeviceFamilies,
+    *,
+    pinned: bool,
 ) -> list[Path]:
     if args.source_file is not None:
         if args.config or args.device_config or has_config_flags(args):
             raise ValueError("export --from takes no other configuration inputs")
         document = read_session_config(args.source_file)
-        if document.paradigm != paradigm.name:
-            paradigm = get_paradigm(document.paradigm)
-        experiment, device = split_table(paradigm.config_class, document.config)
-        written = []
-        for name, data in (("experiment.toml", experiment), ("devices.toml", device)):
-            path = args.to / name
-            write_text_atomic(path, dumps_toml(data))
-            written.append(path)
-        return written
-    resolved = resolve_run(args, paradigm, families)
+        recorded = get_paradigm(document.paradigm)
+        if pinned and recorded.name != paradigm.name:
+            raise ValueError(
+                f"{args.source_file} records the {recorded.name!r} paradigm; "
+                f"use `bcimi export` or `{recorded.command} export`"
+            )
+        # Checked like a replay (no missing or unknown fields); the export is
+        # a template, not a replay, so it records no replay_of.
+        resolved = dataclasses.replace(
+            resolve_snapshot(document, recorded, families), replay_of=None
+        )
+    else:
+        resolved = resolve_run(args, paradigm, families)
     return export_files(resolved, args.to, _export_metadata())
 
 
@@ -188,7 +194,7 @@ def main(
         selected = get_paradigm(args.paradigm)
     try:
         if args.command == "export":
-            for path in _export(args, selected, families):
+            for path in _export(args, selected, families, pinned=paradigm is not None):
                 logger.info("wrote {}", path)
             return 0
         if args.command == "replay":

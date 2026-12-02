@@ -237,7 +237,34 @@ def test_export_from_splits_a_snapshot(tmp_path: Path) -> None:
     out = tmp_path / "split"
     assert main(["export", "--from", str(_snapshot(tmp_path, rows=7)), "--to", str(out)]) == 0
     assert tomllib.loads((out / "experiment.toml").read_text(encoding="utf-8"))["rows"] == 7
+    # All three files, as for any export; the copy is a template, not a replay.
+    session = tomllib.loads((out / "session-config.toml").read_text(encoding="utf-8"))
+    assert session["session"]["kind"] == "export"
+    assert "replay_of" not in session["session"]
+    assert session["config"]["rows"] == 7
     assert main(["export", "--from", str(_snapshot(tmp_path)), "--to", str(out), "--rows", "3"]) == 2
+
+
+def test_export_from_checks_the_snapshot_like_replay(tmp_path: Path) -> None:
+    from bci_mi_paradigm.app.cli import main
+
+    path = _snapshot(tmp_path)
+    # A field this version does not know (here the old name of `trials`).
+    path.write_text(
+        path.read_text(encoding="utf-8").replace("trials = 40\n", "targets = 60\n"),
+        encoding="utf-8",
+    )
+    out = tmp_path / "out"
+    assert main(["export", "--from", str(path), "--to", str(out)]) == 2
+    assert not out.exists()
+
+
+def test_a_paradigm_command_refuses_another_paradigms_snapshot(tmp_path: Path) -> None:
+    from bci_mi_paradigm.paradigms.center_out import cli as centerout
+
+    out = tmp_path / "out"
+    assert centerout.main(["export", "--from", str(_snapshot(tmp_path)), "--to", str(out)]) == 2
+    assert not out.exists()
 
 
 # --- texts and commands --------------------------------------------------------
