@@ -101,3 +101,47 @@ def test_closed_recorder_ignores_writes(tmp_path: Path) -> None:
     recorder.close()
     recorder.event("late", 1.0)
     assert recorder.events_path.read_text(encoding="utf-8-sig").count("\n") == 1
+
+
+class _FakeHandle:
+    def __init__(self, screen, fullscreen):
+        self.screen = screen
+        self.fullscreen = fullscreen
+
+
+class _FakeWindow:
+    def __init__(self, size, handle=None):
+        self.size = size
+        if handle is not None:
+            self.winHandle = handle
+
+
+def test_window_state_reports_what_the_window_got_not_the_request() -> None:
+    from bci_mi_paradigm.presentation.window import window_state
+
+    config = make_config(screen=2, fullscreen=True)
+    screens = [object(), object()]
+    # Asked for screen 2 fullscreen; got screen 1, windowed.
+    got = window_state(_FakeWindow((1280, 800), _FakeHandle(screens[1], False)), config, screens)
+    assert got == {"width": 1280, "height": 800, "screen": 1, "fullscreen": False}
+    # Without backend details only the size is measured.
+    assert window_state(_FakeWindow((640, 480)), config, screens) == {
+        "width": 640, "height": 480, "screen": 2, "fullscreen": True,
+    }
+
+
+class _Screen:
+    def __init__(self, x: int) -> None:
+        self.x, self.y, self.width, self.height = x, 0, 1920, 1080
+
+
+def test_window_state_matches_screens_by_geometry() -> None:
+    from bci_mi_paradigm.presentation.window import window_state
+
+    # A fresh object for the same monitor, as pyglet may return on each query.
+    got = window_state(
+        _FakeWindow((1920, 1080), _FakeHandle(_Screen(1920), True)),
+        make_config(screen=0),
+        [_Screen(0), _Screen(1920)],
+    )
+    assert (got["screen"], got["fullscreen"]) == (1, True)

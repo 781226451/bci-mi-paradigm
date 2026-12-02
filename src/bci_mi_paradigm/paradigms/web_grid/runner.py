@@ -22,7 +22,7 @@ from psychopy import core, event
 from ...core.i18n import Strings
 from ...core.monitor import NullMonitor, SessionMonitor
 from ...presentation.themes import get_theme
-from ...presentation.window import create_window
+from ...presentation.window import create_window, window_state
 from ...recording.markers import MarkerSink, build_marker_sink
 from ...recording.recorder import startup_stage
 from ...velocity_inputs.router import InputReader
@@ -64,12 +64,7 @@ class WebGridApp:
             self.win = create_window(config)
         width, height = (int(v) for v in self.win.size)
         if recorder is not None:
-            recorder.window_opened(
-                width=width,
-                height=height,
-                screen=config.screen,
-                fullscreen=config.fullscreen,
-            )
+            recorder.window_opened(**window_state(self.win, config))
         try:
             self.layout = Layout.create(
                 width,
