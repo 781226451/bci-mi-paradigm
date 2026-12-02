@@ -32,7 +32,6 @@ from typing import Any, Protocol, TypeAlias
 
 from loguru import logger
 
-from ..core import reward_config
 from ..core.config import (
     BaseConfig,
     normalize_config_text,
@@ -688,14 +687,6 @@ def build_reward_backend(
 ) -> RewardBackend:
     """Build the one session-owned backend selected by the configuration."""
     return get_reward_catalog().create(config, directory)
-
-
-def reward_capabilities(kind: str) -> RewardCapabilities:
-    return reward_config.reward_capabilities(kind, get_reward_catalog().schemas)
-
-
-def reward_devices() -> tuple[str, ...]:
-    return reward_config.reward_devices(get_reward_catalog().schemas)
 
 
 def _open_serial(port: str, baud: int, write_timeout: float) -> Any:

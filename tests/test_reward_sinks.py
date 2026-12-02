@@ -37,9 +37,8 @@ from bci_mi_paradigm.reward.sink import (
     build_reward_backend,
     encode_timed_ttl,
     format_packet,
+    get_reward_catalog,
     register_backend,
-    reward_capabilities,
-    reward_devices,
 )
 from bci_mi_paradigm.reward.system import RewardSystem
 
@@ -490,7 +489,7 @@ def test_invalid_device_registration_preserves_valid_schemas(
 
     with pytest.raises(ValueError, match=error):
         register_backend("schema_test", replace(definition, **changes), factory)
-    assert reward_capabilities("schema_test") == definition
+    assert get_reward_catalog().schemas["schema_test"] == definition
     json.dumps(reward_sink.get_reward_catalog().family().to_schema(), allow_nan=False)
 
 
@@ -504,13 +503,13 @@ def test_param_rejects_an_invalid_default() -> None:
 def test_duplicate_backend_registration_preserves_builtin_serial(
     isolated_registry: None,
 ) -> None:
-    original = reward_capabilities("serial")
+    original = get_reward_catalog().schemas["serial"]
     with pytest.raises(ValueError, match="serial.*already registered"):
         register_backend(
             "serial", RewardCapabilities("serial", "uL", 1, 5),
             lambda *_: OffRewardBackend(),
         )
-    assert reward_capabilities("serial") is original
+    assert get_reward_catalog().schemas["serial"] is original
 
 
 def test_registration_rejects_invalid_configuration_validators() -> None:
@@ -521,7 +520,7 @@ def test_registration_rejects_invalid_configuration_validators() -> None:
         definition = RewardCapabilities("invalid_validator", "pellet", 1, 5, validate_config=validator)
         with pytest.raises(ValueError, match="validate_config must be a synchronous callable"):
             register_backend("invalid_validator", definition, lambda *_: OffRewardBackend())
-        assert "invalid_validator" not in reward_devices()
+        assert "invalid_validator" not in get_reward_catalog().schemas
 
 
 def test_catalog_only_publishes_complete_registrations(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -530,14 +529,14 @@ def test_catalog_only_publishes_complete_registrations(monkeypatch: pytest.Monke
     definition = RewardCapabilities("complete", "pulse_ms", 1, 5)
     with pytest.raises(TypeError, match="factory must be callable"):
         register_backend("complete", definition, None)
-    assert "complete" not in reward_devices()
+    assert "complete" not in get_reward_catalog().schemas
     register_backend("complete", definition, lambda *_: OffRewardBackend())
     current = reward_sink.get_reward_catalog()
     assert "complete" not in before.schemas
     assert current.schemas["complete"] == definition
     with reward_sink.use_reward_catalog(before):
-        assert "complete" not in reward_devices()
-    assert "complete" in reward_devices()
+        assert "complete" not in get_reward_catalog().schemas
+    assert "complete" in get_reward_catalog().schemas
 
 
 @pytest.mark.parametrize("fails_at", ["kind", "magnitude"])
@@ -664,8 +663,8 @@ def test_registry_can_add_a_new_device(isolated_registry: None) -> None:
         DummyBackend.capabilities,
         lambda _cfg, device, _dir: DummyBackend(device),
     )
-    assert "dummy_volume" in reward_devices()
-    assert reward_capabilities("dummy_volume").unit == "uL"
+    assert "dummy_volume" in get_reward_catalog().schemas
+    assert get_reward_catalog().schemas["dummy_volume"].unit == "uL"
     schema = reward_sink.get_reward_catalog().family().to_schema()["devices"]["dummy_volume"]
     assert [item["name"] for item in schema["params"]] == ["dummy_port", "dummy_timeout"]
     assert schema["params"][0]["label"] == "连接"
