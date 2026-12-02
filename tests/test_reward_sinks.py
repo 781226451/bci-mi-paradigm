@@ -443,7 +443,7 @@ def test_inactive_reward_sections_keep_explicit_params_and_are_checked() -> None
         ({"baud": "9600"}, "reward_devices.serial.baud"),
         ({"baud": 9600.0}, "reward_devices.serial.baud"),
         ({"port": 3}, "reward_devices.serial.port"),
-        ({"reward_port": "COM9"}, "reward_devices.serial.reward_port"),
+        ({"no_such_param": "COM9"}, "reward_devices.serial.no_such_param"),
     ):
         with pytest.raises(ConfigError) as caught:
             make_config(reward="off", reward_devices={"serial": settings})

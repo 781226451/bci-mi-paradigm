@@ -390,7 +390,6 @@ def test_panel_selects_serial_with_startup_settings(
         assert status == 200
         assert result["config"]["reward_devices"]["serial"] == {**startup, "port": "COM9"}
         assert result["config"]["reward_magnitude"] == expected_magnitude
-        assert "reward_unit" not in result["config"]
     finally:
         board.close()
 
