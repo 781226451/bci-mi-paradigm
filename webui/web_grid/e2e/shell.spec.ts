@@ -244,7 +244,10 @@ test.describe("control panel shell", () => {
     await openDevice(page, "input");
     const dialog = page.locator(".n-modal");
     const port = dialog.locator("[data-field=port]");
-    await port.locator(".n-base-clear").click({ force: true });
+    // The clear icon exists only while the selection is hovered; a normal
+    // (not forced) click also waits until the dialog has finished opening.
+    await port.locator(".n-base-selection").hover();
+    await port.locator(".n-base-clear__clear").click();
     await dialog.getByRole("button", { name: "确定" }).click();
     // The error names the parameter, so it is shown on that parameter.
     await expect(port).toContainText("must be set");
