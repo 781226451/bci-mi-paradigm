@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import platform
 from datetime import UTC, datetime
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -85,6 +86,13 @@ def session_metadata(
     }
 
 
+def stimulus_clock() -> Callable[[], float]:
+    """The clock of ``events.csv``: PsychoPy's, which the paradigms time stimuli with."""
+    from psychopy import core
+
+    return core.getTime
+
+
 def utc_now() -> str:
     return datetime.now(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
@@ -135,6 +143,10 @@ def start_session(
             config_file=SESSION_CONFIG_NAME,
             config_sha256=config_sha256,
         )
+        # Every event shares the stimulus clock, including those written
+        # before the paradigm opens its window (a failed marker stream, an
+        # LSL state switch from the panel).
+        recorder.clock = stimulus_clock()
         try:
             _log_start(resolved, session_id, data_dir, code_version)
             monitor.session_started(recorder)

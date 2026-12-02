@@ -60,8 +60,6 @@ class WebGridApp:
         self.strings = Strings(config.language, WEB_GRID_STRINGS)
         self.theme = get_theme(config.theme)
 
-        if recorder is not None:
-            recorder.clock = core.getTime  # one time base for every event
         with startup_stage(recorder, "window"):
             self.win = create_window(config)
         width, height = (int(v) for v in self.win.size)

@@ -146,8 +146,8 @@ class SessionRecorder:
         self._reward_delivery_file.flush()
         self._closed = False
         self._lock = threading.Lock()  # the panel may log events from its thread
-        # Clock of the ``monotonic_s`` column.  The paradigm runner sets it to
-        # its stimulus clock before writing anything, so events written by the
+        # Clock of the ``monotonic_s`` column.  The session start sets it to the
+        # stimulus clock before anything is written, so events written by the
         # recorder itself or by the panel share the time base of the trial events.
         self.clock: Callable[[], float] = time.monotonic
         self.closed_utc = ""

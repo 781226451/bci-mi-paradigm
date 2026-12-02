@@ -46,6 +46,7 @@ class Monitor:
 
     def session_started(self, recorder) -> None:
         self.started_with = recorder
+        self.clock_at_start = recorder.clock
 
     def update(self, **fields): ...
     def cursor(self, *args, **kwargs): ...
@@ -76,6 +77,8 @@ def test_snapshot_is_written_before_the_paradigm_runs(tmp_path: Path) -> None:
     assert summary == {"hits": 1}
     assert paradigm.seen["snapshot_exists"] is True
     assert monitor.started_with is not None
+    # The stimulus clock is in place before the panel or the paradigm writes events.
+    assert monitor.clock_at_start is session_module.stimulus_clock()
     directory = paradigm.seen["dir"]
     document = load_session_config(directory / "session-config.toml")
     assert document["session"]["id"] == "S1"
