@@ -19,7 +19,7 @@ theme = "dark"               # dark = 暗色发光 | classic = 经典白底
 rows = 12
 cols = 12
 blocks = 1                   # number of blocks
-targets = 40                 # trials (targets) per block
+trials = 40                  # trials (targets) per block
 block_rest = 10.0            # blank rest between blocks, seconds
 max_seconds = 300.0          # per-block limit; 0 disables
 selection = "click"          # click | dwell
@@ -39,7 +39,6 @@ reward = "serial"            # serial | test | off
 reward_policy = "per_hit"    # per_hit | ratio | none
 reward_ratio = 2             # used by the "ratio" policy (FR-n)
 reward_magnitude = 50.0      # physical reward magnitude per payout
-reward_unit = "pulse_ms"     # physical unit of reward_magnitude
 
 # --- display ----------------------------------------------------------
 fullscreen = true

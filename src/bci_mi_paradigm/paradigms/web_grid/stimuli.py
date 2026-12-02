@@ -12,6 +12,7 @@ from psychopy.colors import Color
 
 from ...core.i18n import Strings
 from ...presentation.themes import Theme
+from ...velocity_inputs.registry import input_summary
 from .config import WebGridConfig
 from .geometry import Layout
 
@@ -290,14 +291,4 @@ class Stimuli:
             body_key = "instr_click"
         strings = self.strings
         self.intro_body.text = strings[body_key]
-        self.intro_mode.text = {
-            "mouse": strings["mode_mouse"],
-            "demo": strings["mode_demo"],
-            "joystick": strings.format(
-                "mode_joystick", port=config.joystick_port or "-"
-            ),
-            "lsl": strings.format(
-                "mode_lsl",
-                stream=config.lsl_velocity_stream or config.lsl_velocity_type,
-            ),
-        }[config.input]
+        self.intro_mode.text = input_summary(config)

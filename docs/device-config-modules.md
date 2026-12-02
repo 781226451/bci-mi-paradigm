@@ -1,5 +1,7 @@
 # 设备配置模块化重构计划
 
+> 2026-12 更新：参数管理已按 [参数管理系统重构方案](parameter-system-refactor.md) 重写。本文中关于平铺设备字段、`reward_device_config`、`config.json` 与来源记录的内容是历史设计记录，以新方案和 README 为准。
+
 > 状态：已实现（模块粒度 3；不保留旧语法/旧参数兼容；profile 暂不做）
 > 基线：`refactor/config-layering` @ `0ffc350`
 > 实现分支：`refactor/device-config-modules`

@@ -1,6 +1,14 @@
 import { expect, test } from "@playwright/test";
 
-import { choose, numberInput, toggle } from "./helpers";
+import { choose, numberInput, resetDraft, toggle } from "./helpers";
+
+test.beforeEach(async ({ request }) => {
+  await resetDraft(request);
+});
+
+test.afterAll(async ({ request }) => {
+  await resetDraft(request);
+});
 
 test("a started run locks the form and can be aborted", async ({ page }) => {
   await page.goto("/");
@@ -19,6 +27,11 @@ test("a started run locks the form and can be aborted", async ({ page }) => {
   // Parameters lock while the session runs.
   await expect(page.getByRole("button", { name: "中止" })).toBeEnabled();
   await expect(page.getByRole("button", { name: "启动实验" })).toBeDisabled();
+  await expect(page.locator("[data-field=trials] input")).toBeDisabled();
+  await expect(page.locator(".progress")).toContainText("/ 3");
+  const session = page.locator(".n-card", { hasText: "会话信息" });
+  await expect(session).toContainText("1 × 3");
+  await expect(session).toContainText("模拟（仅记录）");
 
   // The paradigm window is waiting on its intro screen, so no trial is
   // expected here; the panel must simply lock the form and allow an abort.
@@ -26,9 +39,23 @@ test("a started run locks the form and can be aborted", async ({ page }) => {
   await expect(page.getByRole("button", { name: "启动实验" })).toBeEnabled({
     timeout: 60_000,
   });
-  await expect(page.locator(".device[data-device=reward] .status")).toContainText(
-    "test 模式",
-  );
+  await expect(page.locator(".device[data-device=reward] .status")).toContainText("模拟");
+
+  // The run became the draft: its values are kept with their web source.
+  await expect(page.locator("[data-field=trials] input")).toHaveValue("3");
+  await expect(page.locator("[data-field=trials] .source")).toHaveText("WebUI");
+
+  // The aborted run is listed with a link to its configuration snapshot.
+  const history = page.locator(".n-card", { hasText: "历史运行" });
+  await expect(history.locator("table tbody tr")).toHaveCount(1);
+  await expect(history.locator("table tbody tr")).toContainText("中止");
+  const link = history.getByRole("link", { name: "下载配置" });
+  const href = await link.getAttribute("href");
+  expect(href).toMatch(/^\/api\/runs\/\d+\/session-config$/);
+  const snapshot = await page.request.get(href!);
+  expect(snapshot.ok()).toBe(true);
+  expect(snapshot.headers()["content-disposition"]).toContain("session-config.toml");
+  expect(await snapshot.text()).toContain("trials = 3");
 });
 
 test("a rejected start keeps the form usable and shows the error", async ({ page }) => {
@@ -36,14 +63,15 @@ test("a rejected start keeps the form usable and shows the error", async ({ page
     route.fulfill({
       status: 400,
       contentType: "application/json",
-      body: JSON.stringify({ error: "trials must be >= 1" }),
+      body: JSON.stringify({ error: "trials: must be >= 1, got 0", field: "trials" }),
     }),
   );
 
   await page.goto("/");
   await page.getByRole("button", { name: "启动实验" }).click();
 
-  await expect(page.locator(".n-alert")).toContainText("trials must be >= 1");
+  await expect(page.locator(".n-alert")).toContainText("trials: must be >= 1");
   await expect(page.getByRole("button", { name: "启动实验" })).toBeEnabled();
   await expect(page.locator("[data-field=trials] input")).toBeEnabled();
+  await expect(page.locator("[data-field=trials] .n-form-item-blank--error")).toHaveCount(1);
 });

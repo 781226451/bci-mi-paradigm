@@ -4,7 +4,7 @@ from dataclasses import replace
 
 import pytest
 
-from bci_mi_paradigm.paradigms.web_grid.settings import THEMES
+from bci_mi_paradigm.core.settings import THEMES
 from bci_mi_paradigm.presentation.themes import DARK, get_theme
 
 

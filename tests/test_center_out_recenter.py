@@ -5,6 +5,7 @@ from __future__ import annotations
 from types import SimpleNamespace
 from unittest.mock import Mock
 
+from conftest import make_config
 from bci_mi_paradigm.paradigms.center_out.config import CenterOutConfig
 from bci_mi_paradigm.paradigms.center_out.geometry import Field
 from bci_mi_paradigm.paradigms.center_out.runner import CenterOutApp
@@ -19,11 +20,11 @@ from bci_mi_paradigm.velocity_inputs.router import InputReader
 
 def test_auto_recenter_defaults_to_on() -> None:
     assert CenterOutConfig().auto_recenter is True
-    CenterOutConfig(auto_recenter=False).validate()
+    assert make_config("center_out", auto_recenter=False).auto_recenter is False
 
 
 def test_input_reader_recenter_moves_the_cursor_to_the_centre() -> None:
-    config = CenterOutConfig(input="demo")
+    config = make_config("center_out", input="demo")
     field = Field.create(
         1280,
         800,
@@ -112,7 +113,7 @@ class FakeMouseDevice:
 
 
 def test_mouse_recenter_moves_pointer_and_cursor() -> None:
-    config = CenterOutConfig(input="mouse")
+    config = make_config("center_out", input="mouse")
     field = Field.create(
         1280,
         800,

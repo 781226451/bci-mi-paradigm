@@ -3,36 +3,92 @@ from __future__ import annotations
 import json
 import threading
 import time
+import tomllib
 import urllib.error
 import urllib.request
+from pathlib import Path
+from typing import Any
 
 import pytest
 
-from bci_mi_paradigm.app.cli_args import build_parser, load_config
-from bci_mi_paradigm.core.monitor import NullMonitor
-from bci_mi_paradigm.panel import (
-    SessionView,
-    coerce_params,
-    form_schema,
-    start_station,
+from bci_mi_paradigm.app.cli_args import build_parser, normalize_argv, resolve_run
+from bci_mi_paradigm.app.families import build_device_families, resolve_defaults
+from bci_mi_paradigm.core.config_io import (
+    SESSION_CONFIG_NAME,
+    device_file_layer,
+    experiment_file_layer,
+    parse_session_document,
 )
-from bci_mi_paradigm.paradigms.web_grid.config import WebGridConfig
-from bci_mi_paradigm.paradigms.web_grid.settings import FIELD_SCOPES, SCOPE_BOOTSTRAP
+from bci_mi_paradigm.core.config_resolve import resolve
+from bci_mi_paradigm.core.monitor import NullMonitor
+from bci_mi_paradigm.core.params import BOOTSTRAP, ConfigError, config_param_map
+from bci_mi_paradigm.panel import SessionView, form_schema, start_station
+from bci_mi_paradigm.paradigms import get_paradigm
+from conftest import begin_run, make_resolved, make_station
 
-
-def make_station(**kwargs) -> Station:  # noqa: F821 - imported lazily below
-    from bci_mi_paradigm.panel import Station
-
-    station = Station("127.0.0.1", 0, **kwargs)
-    station.attach_logs()
-    return station
+WEB_GRID = get_paradigm("web_grid")
+FAMILIES = build_device_families()
 
 
 @pytest.fixture
 def station():
-    board = make_station(open_browser=False)
+    board = make_station()
+    board.attach_logs()
     yield board
     board.close()
+
+
+class FakeRecorder:
+    """Stands in for the session recorder: a directory, an id and events."""
+
+    def __init__(self, directory: Path | str = "", session_id: str = "ses-fake") -> None:
+        self.dir = Path(directory) if directory else ""
+        self.session_id = session_id
+        self.events: list[tuple[str, float, dict[str, Any] | None]] = []
+
+    def now(self) -> float:
+        return 0.0
+
+    def event(self, name: str, t: float, detail: dict[str, Any] | None = None, **_: Any) -> None:
+        self.events.append((name, t, detail))
+
+
+class FakeOutlet:
+    def consumers(self) -> int:
+        return 0
+
+
+class FakePublisher:
+    """LslStatePublisher without a real LSL outlet."""
+
+    instances: list[FakePublisher] = []
+
+    def __init__(self, station, stream_name: str, rate: float) -> None:
+        self.station = station
+        self.stream_name = stream_name
+        self.rate = float(rate)
+        self.outlet = FakeOutlet()
+        self.sent = 0
+        self.error: str | None = None
+        self.started = False
+        self.stopped = False
+        FakePublisher.instances.append(self)
+
+    def start(self) -> None:
+        self.started = True
+        self.sent += 1
+
+    def stop(self, *, final_sample: bool = False) -> None:
+        self.stopped = True
+        if final_sample:
+            self.sent += 1
+
+
+@pytest.fixture
+def fake_lsl(monkeypatch):
+    FakePublisher.instances = []
+    monkeypatch.setattr("bci_mi_paradigm.panel.state.LslStatePublisher", FakePublisher)
+    return FakePublisher
 
 
 def _url(station, path: str) -> str:
@@ -40,62 +96,133 @@ def _url(station, path: str) -> str:
 
 
 def _get(station, path: str) -> tuple[int, dict]:
-    with urllib.request.urlopen(_url(station, path), timeout=5) as response:
-        return response.status, json.loads(response.read())
+    try:
+        with urllib.request.urlopen(_url(station, path), timeout=5) as response:
+            return response.status, json.loads(response.read())
+    except urllib.error.HTTPError as exc:
+        return exc.code, json.loads(exc.read())
 
 
-def _post(station, path: str, payload: dict | None = None) -> tuple[int, dict]:
+def _get_bytes(station, path: str) -> tuple[int, bytes, str]:
+    try:
+        with urllib.request.urlopen(_url(station, path), timeout=5) as response:
+            return response.status, response.read(), response.headers.get("Content-Disposition", "")
+    except urllib.error.HTTPError as exc:
+        return exc.code, exc.read(), ""
+
+
+def _post_raw(station, path: str, payload: dict | None = None) -> tuple[int, bytes, Any]:
     data = json.dumps(payload or {}).encode()
     request = urllib.request.Request(
         _url(station, path), data=data, headers={"Content-Type": "application/json"}
     )
     try:
         with urllib.request.urlopen(request, timeout=5) as response:
-            return response.status, json.loads(response.read())
+            return response.status, response.read(), response.headers
     except urllib.error.HTTPError as exc:
-        return exc.code, json.loads(exc.read())
+        return exc.code, exc.read(), exc.headers
 
 
-# ---------------------------------------------------------------- parameters
+def _post(station, path: str, payload: dict | None = None) -> tuple[int, dict]:
+    status, body, _ = _post_raw(station, path, payload)
+    return status, json.loads(body)
+
+
+def _fake_run(station, resolved, recorder: FakeRecorder | None = None) -> int:
+    """Begin a run without hardware; returns the run id."""
+    run_id = begin_run(station, resolved, "test")
+    SessionView(station, run_id).session_started(recorder or FakeRecorder())
+    return run_id
+
+
+def _start_and_run(station, payload: dict) -> Any:
+    """Start through the panel, run the queued config and finish it."""
+    station.start(payload)
+    request = station._next_request()
+    assert request is not None
+    resolved, source = request
+    assert source == "web"
+    run_id = _fake_run(station, resolved)
+    station._end_run(run_id, "finished", summary={})
+    return resolved
+
+
+def _sources(resolved) -> dict[str, str]:
+    return {path: source.text() for path, source in resolved.sources.items()}
+
+
+def _device_file(tmp_path: Path, port: str = "COM4") -> Path:
+    path = tmp_path / "velocity_input.toml"
+    path.write_text(f'[input_devices.joystick]\nport = "{port}"\n', encoding="utf-8")
+    return path
+
+
+def _base_with_device_file(tmp_path: Path):
+    layer = device_file_layer(_device_file(tmp_path))
+    return resolve_defaults("web_grid", {"input": "joystick"}, families=FAMILIES, layers=[layer])
+
+
+# ---------------------------------------------------------------- form schema
 def test_form_schema_matches_config_fields() -> None:
-    names = {field["name"] for field in form_schema()}
-    config_fields = set(WebGridConfig().to_dict())
-    assert names <= config_fields, names - config_fields
-    for field in form_schema():
-        assert field["name"] in FIELD_SCOPES
-        assert FIELD_SCOPES[field["name"]] != SCOPE_BOOTSTRAP
-    for required in ("blocks", "targets", "rows", "cols", "iti"):
+    schema = form_schema(WEB_GRID, FAMILIES)
+    fields = [field for group in schema["groups"] for field in group["fields"]]
+    names = {field["name"] for field in fields}
+    params = config_param_map(WEB_GRID.config_class)
+    assert names <= set(params), names - set(params)
+    for field in fields:
+        assert params[field["name"]].scope != BOOTSTRAP
+        assert field["group"]
+    for required in (
+        "blocks", "trials", "rows", "cols", "iti",
+        "lsl_state", "lsl_state_stream", "lsl_state_rate",
+    ):
         assert required in names
-    # The LSL start-command trigger has been removed.
-    assert not {"wait_start", "start_stream", "start_command"} & names
-    assert not {"wait_start", "start_stream", "start_command"} & config_fields
+    titles = [group["title"] for group in schema["groups"]]
+    assert titles[:3] == ["会话", "实验设计", "任务"]
+    # Device-family selectors carry their options; dialogs are described.
+    by_name = {field["name"]: field for field in fields}
+    assert by_name["input"]["family"] == "input"
+    assert "joystick" in by_name["input"]["options"]
+    assert set(schema["devices"]) >= {"input", "reward"}
 
 
-def test_coerce_params_validates_and_passes_through() -> None:
-    base = WebGridConfig(demo_speed=3.5, subject="base")
-    config = coerce_params(
+def test_resolve_edits_validates_and_keeps_the_draft(station) -> None:
+    resolved = station.resolve_edits(
         {
-            "blocks": "3",
-            "targets": 20,
-            "rows": 8,
-            "cols": 10,
-            "fullscreen": False,
-            "clamp_cursor_to_grid": True,
-        },
-        base,
+            "values": {
+                "blocks": 3,
+                "trials": 20,
+                "rows": 8,
+                "cols": 10,
+                "fullscreen": False,
+                "clamp_cursor_to_grid": True,
+            },
+            "devices": {"input": {"demo": {"speed": 3.5}}},
+        }
     )
-    assert (config.blocks, config.targets, config.rows, config.cols) == (3, 20, 8, 10)
-    assert config.fullscreen is False
-    assert config.clamp_cursor_to_grid is True
-    assert config.demo_speed == 3.5  # untouched fields come from the base
-    assert config.subject == "base"
+    config = resolved.config
+    assert (config.blocks, config.trials, config.rows, config.cols) == (3, 20, 8, 10)
+    assert config.fullscreen is False and config.clamp_cursor_to_grid is True
+    assert config.input_devices["demo"]["speed"] == 3.5
+    assert config.subject == station.base.config.subject  # untouched field
+    assert station.draft is station.base  # nothing is stored
 
-    with pytest.raises(ValueError, match="未知参数"):
-        coerce_params({"nope": 1}, base)
-    with pytest.raises(ValueError, match="rows"):
-        coerce_params({"rows": 1}, base)
-    with pytest.raises(ValueError, match="选择方式"):
-        coerce_params({"selection": "telepathy"}, base)
+    with pytest.raises(ConfigError) as info:
+        station.resolve_edits({"values": {"nope": 1}})
+    assert info.value.field == "nope"
+    with pytest.raises(ConfigError) as info:
+        station.resolve_edits({"values": {"rows": 1}})
+    assert info.value.field == "rows"
+    with pytest.raises(ConfigError) as info:
+        station.resolve_edits({"values": {"selection": "telepathy"}})
+    assert info.value.field == "selection"
+    with pytest.raises(ConfigError) as info:
+        station.resolve_edits({"values": {"blocks": "3"}})  # no string coercion
+    assert info.value.field == "blocks"
+    with pytest.raises(ValueError, match="未知请求字段"):
+        station.resolve_edits({"rows": 8})
+    with pytest.raises(ConfigError):
+        station.resolve_edits({"devices": {"telepathy": {}}})
 
 
 # ---------------------------------------------------------------- HTTP API
@@ -103,11 +230,27 @@ def test_config_endpoint_returns_schema_and_values(station) -> None:
     status, payload = _get(station, "/api/config")
     assert status == 200
     assert payload["control"] is True
-    assert payload["values"]["blocks"] == station.base_config.blocks
-    assert any(f["name"] == "targets" for f in payload["schema"])
+    assert payload["locked"] is False
+    assert payload["busy"] is False
+    assert payload["replay_of"] is None
+    assert payload["values"]["blocks"] == station.base.config.blocks
+    assert "input_devices" not in payload["values"]
+    assert payload["devices"]["reward"]["serial"]["port"] == "COM3"
+    assert payload["devices"]["input"] == {"mouse": {}}
+    fields = {
+        field["name"]: field
+        for group in payload["schema"]["groups"]
+        for field in group["fields"]
+    }
+    assert fields["trials"]["scope"] == "experiment"
+    assert fields["lsl_state"]["scope"] == "device"
+    assert "reward" in payload["schema"]["devices"]
     assert payload["sources"]["blocks"] == "default"
-    assert payload["scopes"]["blocks"] == "experiment"
+    assert payload["sources"]["reward_devices.serial.port"] == "device_default"
+    assert payload["files"] == {}
     assert payload["editable"]["blocks"] is True
+    assert "dashboard_port" not in payload["editable"]
+    assert "serial_ports" in payload["options"]
 
 
 def test_snapshot_reports_the_running_paradigm(station) -> None:
@@ -115,14 +258,13 @@ def test_snapshot_reports_the_running_paradigm(station) -> None:
     assert payload["paradigm"]["name"] == "web_grid"
     assert payload["paradigm"]["title"] == "BCI Web-Grid"
     assert payload["paradigm"]["description"]
+    assert payload["locked"] is False
+    assert payload["reward_device"]["kind"] == "serial"
+    assert payload["reward_device"]["params"]["port"] == "COM3"
 
 
 def test_config_endpoint_reports_startup_source() -> None:
-    board = make_station(
-        base_config=WebGridConfig(rows=8),
-        base_sources={"rows": "cli"},
-        open_browser=False,
-    )
+    board = make_station(base=make_resolved(rows=8))
     try:
         _, payload = _get(board, "/api/config")
         assert payload["values"]["rows"] == 8
@@ -132,21 +274,17 @@ def test_config_endpoint_reports_startup_source() -> None:
         board.close()
 
 
-def test_config_endpoint_reports_source_files() -> None:
-    board = make_station(
-        base_config=WebGridConfig(joystick_port="COM4"),
-        base_sources={"joystick_port": "device"},
-        base_config_files={"joystick_port": "configs/velocity_input.toml"},
-        open_browser=False,
-    )
+def test_config_endpoint_reports_source_files(tmp_path) -> None:
+    board = make_station(base=_base_with_device_file(tmp_path))
     try:
         _, payload = _get(board, "/api/config")
-        assert payload["sources"]["joystick_port"] == "device"
-        assert (
-            payload["source_files"]["joystick_port"]
-            == "configs/velocity_input.toml"
-        )
-        assert payload["source_files"]["rows"] is None
+        source = payload["sources"]["input_devices.joystick.port"]
+        kind, _, key = source.partition(":")
+        assert kind == "device"
+        assert Path(payload["files"][key]["path"]).name == "velocity_input.toml"
+        assert len(payload["files"][key]["sha256"]) == 64
+        assert payload["devices"]["input"]["joystick"]["port"] == "COM4"
+        assert payload["sources"]["rows"] == "default"
     finally:
         board.close()
 
@@ -159,120 +297,403 @@ def test_page_is_served(station) -> None:
     assert "/assets/" in body
 
 
-
-
 def test_start_rejects_bad_parameters(station) -> None:
-    status, payload = _post(station, "/api/start", {"rows": 1})
+    status, payload = _post(station, "/api/start", {"values": {"rows": 1}})
     assert status == 400
+    assert payload["field"] == "rows"
     assert "rows" in payload["error"]
-    status, payload = _post(station, "/api/start", {"bogus": True})
-    assert status == 400 and "未知参数" in payload["error"]
+    status, payload = _post(station, "/api/start", {"values": {"bogus": True}})
+    assert status == 400 and payload["field"] == "bogus"
+    status, payload = _post(
+        station, "/api/start", {"devices": {"input": {"joystick": {"bogus": 1}}}}
+    )
+    assert status == 400 and payload["field"] == "input_devices.joystick.bogus"
+    # A body must hold only `values` and `devices` (400 without a field).
+    status, payload = _post(station, "/api/start", {"rows": 8})
+    assert status == 400 and "未知请求字段" in payload["error"]
+    assert "field" not in payload
+    assert station._pending == []
 
 
 def test_start_rejects_bootstrap_fields(station) -> None:
-    status, payload = _post(station, "/api/start", {"dashboard_port": 9000})
+    status, payload = _post(station, "/api/start", {"values": {"dashboard_port": 9000}})
     assert status == 400
-    assert "启动参数" in payload["error"]
+    assert payload["field"] == "dashboard_port"
+    assert "startup" in payload["error"]
+    with pytest.raises(ConfigError):
+        station.start({"values": {"dashboard": False}})
 
 
 def test_start_queues_a_validated_run(station) -> None:
     status, payload = _post(
-        station, "/api/start", {"blocks": 2, "targets": 5, "rows": 6, "cols": 6}
+        station,
+        "/api/start",
+        {"values": {"blocks": 2, "trials": 5, "rows": 6, "cols": 6}},
     )
     assert status == 200 and payload["ok"] is True
     assert payload["config"]["blocks"] == 2
     # The queued request is what serve() will pick up first.
     request = station._next_request()
     assert request is not None
-    config, source, sources, files = request
-    assert (config.blocks, config.targets, source) == (2, 5, "web")
-    assert sources["blocks"] == "webui"
-    assert sources["dashboard_host"] == "default"
-    assert files == {}
+    resolved, source = request
+    assert (resolved.config.blocks, resolved.config.trials, source) == (2, 5, "web")
+    assert resolved.sources["blocks"].text() == "webui"
+    assert resolved.sources["dashboard_host"].text() == "default"
+    assert resolved.files == {}
+    # A second start while one is queued/running is refused.
+    begin_run(station, resolved, "web")
+    status, payload = _post(station, "/api/start", {})
+    assert status == 409
+    station._end_run(station._current["id"], "finished")
 
 
 def test_webui_source_marks_only_changed_fields() -> None:
-    board = make_station(
-        base_config=WebGridConfig(rows=8),
-        base_sources={"rows": "cli"},
-        open_browser=False,
-    )
+    board = make_station(base=make_resolved(rows=8))
     try:
-        status, _ = _post(board, "/api/start", {"rows": 8, "cols": 9})
+        status, _ = _post(board, "/api/start", {"values": {"cols": 9}})
         assert status == 200
         request = board._next_request()
         assert request is not None
-        _, _, sources, _ = request
-        assert sources["rows"] == "cli"
-        assert sources["cols"] == "webui"
+        resolved, _ = request
+        assert resolved.config.rows == 8
+        assert resolved.sources["rows"].text() == "cli"
+        assert resolved.sources["cols"].text() == "webui"
     finally:
         board.close()
 
 
-def test_webui_device_edit_drops_file_provenance() -> None:
-    board = make_station(
-        base_config=WebGridConfig(joystick_port="COM4"),
-        base_sources={"joystick_port": "device"},
-        base_config_files={"joystick_port": "configs/velocity_input.toml"},
-        open_browser=False,
-    )
+def test_webui_device_edit_drops_file_provenance(tmp_path) -> None:
+    board = make_station(base=_base_with_device_file(tmp_path))
     try:
-        status, _ = _post(board, "/api/start", {"joystick_port": "COM9"})
+        status, _ = _post(
+            board, "/api/start", {"devices": {"input": {"joystick": {"port": "COM9"}}}}
+        )
         assert status == 200
         request = board._next_request()
         assert request is not None
-        _, _, sources, files = request
-        assert sources["joystick_port"] == "webui"
-        assert "joystick_port" not in files
+        resolved, _ = request
+        assert resolved.config.device("input")["port"] == "COM9"
+        assert resolved.sources["input_devices.joystick.port"].text() == "webui"
+        assert resolved.files == {}
     finally:
         board.close()
 
 
-def test_webui_unchanged_device_field_keeps_file_provenance() -> None:
-    board = make_station(
-        base_config=WebGridConfig(joystick_port="COM4"),
-        base_sources={"joystick_port": "device"},
-        base_config_files={"joystick_port": "configs/velocity_input.toml"},
-        open_browser=False,
-    )
+def test_webui_unchanged_device_field_keeps_file_provenance(tmp_path) -> None:
+    board = make_station(base=_base_with_device_file(tmp_path))
     try:
-        status, _ = _post(board, "/api/start", {"joystick_port": "COM4"})
+        status, _ = _post(board, "/api/start", {})
         assert status == 200
         request = board._next_request()
         assert request is not None
-        _, _, sources, files = request
-        assert sources["joystick_port"] == "device"
-        assert files == {"joystick_port": "configs/velocity_input.toml"}
+        resolved, _ = request
+        source = resolved.sources["input_devices.joystick.port"]
+        assert source.kind == "device"
+        assert resolved.file_for("input_devices.joystick.port") is not None
+        assert resolved.files == board.base.files
     finally:
         board.close()
-
-
-def test_session_view_exposes_config_files(station) -> None:
-    station._begin_run(
-        WebGridConfig(blocks=1, targets=1),
-        "test",
-        config_files={"joystick_port": "configs/velocity_input.toml"},
-    )
-    run_id = station._current["id"]
-    view = SessionView(station, run_id)
-    assert view.config_files == {
-        "joystick_port": "configs/velocity_input.toml"
-    }
-    station._end_run(run_id, "finished")
 
 
 def test_stop_before_start_does_nothing(station) -> None:
     assert station.request_stop() is False
+    status, payload = _post(station, "/api/stop")
+    assert status == 200 and payload["stopping"] is False
+
+
+# ---------------------------------------------------------------- the draft
+def test_draft_carries_over_between_runs(station) -> None:
+    first = _start_and_run(
+        station,
+        {
+            "values": {"rows": 6, "subject": "s2"},
+            "devices": {"reward": {"serial": {"port": "COM5"}}},
+        },
+    )
+    assert station.draft is first
+    payload = station.config_payload()
+    assert payload["values"]["rows"] == 6
+    assert payload["sources"]["rows"] == "webui"
+    assert payload["devices"]["reward"]["serial"]["port"] == "COM5"
+    assert payload["sources"]["reward_devices.serial.port"] == "webui"
+
+    # An unchanged form starts the next run with the same values and sources.
+    second = _start_and_run(station, {})
+    assert second.config.to_dict() == first.config.to_dict()
+    assert _sources(second) == _sources(first)
+    # The run did not revert to the process configuration.
+    assert second.config.rows == 6 and station.base.config.rows != 6
+
+
+def test_import_then_edit_then_start(station, tmp_path) -> None:
+    # Build a session snapshot on another panel and import it here.
+    other = make_station()
+    try:
+        name, text = other.export_config({"values": {"rows": 7, "trials": 3}}, "session")
+    finally:
+        other.close()
+    assert name == SESSION_CONFIG_NAME
+
+    result = station.import_config(name, text.encode("utf-8"))
+    assert result["ok"] is True and result["kind"] == "session"
+    # Session snapshots carry no start-up settings, so nothing is ignored.
+    assert result["ignored"] == []
+    config = result["config"]
+    assert config["values"]["rows"] == 7
+    source = config["sources"]["rows"]
+    assert source.startswith("import:")
+    key = source.split(":", 1)[1]
+    assert config["files"][key]["path"] == SESSION_CONFIG_NAME
+    assert len(config["files"][key]["sha256"]) == 64
+    assert config["sources"]["dashboard_port"] == "default"
+
+    resolved = _start_and_run(station, {"values": {"cols": 5}})
+    assert (resolved.config.rows, resolved.config.trials, resolved.config.cols) == (7, 3, 5)
+    assert resolved.sources["rows"].text() == source
+    assert resolved.sources["trials"].kind == "import"
+    assert resolved.sources["cols"].text() == "webui"
+    assert resolved.sources["dashboard_port"].text() == "default"
+    assert key in resolved.files
+
+
+def test_import_experiment_and_device_files(station) -> None:
+    result = station.import_config(
+        "exp.toml", b"rows = 9\ncols = 4\ndashboard_port = 9999\n"
+    )
+    assert result["kind"] == "experiment"
+    assert result["ignored"] == ["dashboard_port"]
+    draft = station.draft
+    assert (draft.config.rows, draft.config.cols) == (9, 4)
+    assert draft.config.dashboard_port == station.base.config.dashboard_port
+    assert draft.sources["rows"].text() == "import:exp"
+    assert draft.sources["blocks"].text() == "default"
+
+    result = station.import_config(
+        "dev.toml", b'lsl = true\n[reward_devices.serial]\nport = "COM8"\n'
+    )
+    assert result["kind"] == "device"
+    draft = station.draft
+    assert draft.config.lsl is True
+    assert draft.config.device("reward")["port"] == "COM8"
+    assert draft.sources["reward_devices.serial.port"].text() == "import:dev"
+    assert draft.config.rows == 9  # the earlier import stays
+    assert set(draft.files) == {"exp", "dev"}
+
+
+def test_import_rejects_bad_files(station) -> None:
+    with pytest.raises(ConfigError, match="mixes"):
+        station.import_config("mixed.toml", b"rows = 9\nlsl = true\n")
+    with pytest.raises(ConfigError, match="unknown"):
+        station.import_config("unknown.toml", b"no_such_field = 9\n")
+    with pytest.raises(ConfigError):
+        station.import_config("bad.toml", b"rows = [")
+    with pytest.raises(ValueError, match="文件过大"):
+        station.import_config("big.toml", b"#" * (300 * 1024))
+    center = make_station("center_out")
+    try:
+        _, text = center.export_config({}, "session")
+    finally:
+        center.close()
+    with pytest.raises(ValueError, match="center_out"):
+        station.import_config("co.toml", text.encode("utf-8"))
+    assert station.draft is station.base
+
+    status, payload = _post(
+        station, "/api/config/import", {"filename": "mixed.toml", "content": "rows = 9\nlsl = true\n"}
+    )
+    assert status == 400 and "mixes" in payload["error"]
+    status, payload = _post(station, "/api/config/import", {"filename": "x.toml"})
+    assert status == 400
+
+
+def test_import_and_reset_over_http(station) -> None:
+    status, payload = _post(
+        station, "/api/config/import", {"filename": "exp.toml", "content": "rows = 5\n"}
+    )
+    assert status == 200 and payload["kind"] == "experiment"
+    _, config = _get(station, "/api/config")
+    assert config["values"]["rows"] == 5
+    assert config["sources"]["rows"] == "import:exp"
+
+    status, payload = _post(station, "/api/config/reset")
+    assert status == 200
+    assert payload["values"]["rows"] == station.base.config.rows
+    assert payload["sources"]["rows"] == "default"
+    assert station.draft is station.base
+
+
+def test_reset_restores_the_base_after_a_run(station) -> None:
+    _start_and_run(station, {"values": {"rows": 6}})
+    assert station.draft.config.rows == 6
+    payload = station.reset_draft()
+    assert payload["values"]["rows"] == station.base.config.rows
+    assert station.draft is station.base
+
+
+def test_export_formats_round_trip(station, tmp_path) -> None:
+    edits = {
+        "values": {"rows": 6, "lsl": True},
+        "devices": {"reward": {"serial": {"port": "COM5"}}},
+    }
+    name, text = station.export_config(edits, "experiment")
+    assert name == "experiment.toml"
+    experiment = tomllib.loads(text)
+    assert experiment["rows"] == 6
+    assert experiment["dashboard_port"] == 8765  # startup settings belong here
+    assert "lsl" not in experiment and "reward_devices" not in experiment
+
+    name, text = station.export_config(edits, "device")
+    assert name == "devices.toml"
+    devices = tomllib.loads(text)
+    assert devices["lsl"] is True
+    assert devices["reward_devices"]["serial"]["port"] == "COM5"
+    assert "rows" not in devices
+
+    name, text = station.export_config(edits, "session")
+    assert name == SESSION_CONFIG_NAME
+    document = tomllib.loads(text)
+    assert document["session"]["kind"] == "export"
+    assert document["session"]["paradigm"] == "web_grid"
+    assert "created_utc" in document["session"]
+    assert document["config"]["rows"] == 6
+    assert "sources" not in document
+    assert parse_session_document(text.encode("utf-8"), name).paradigm == "web_grid"
+
+    # Exporting stores nothing.
+    assert station.draft is station.base
+    with pytest.raises(ValueError, match="format"):
+        station.export_config(edits, "yaml")
+
+    # The two plain files resolve back to the same configuration.
+    (tmp_path / "experiment.toml").write_text(
+        station.export_config(edits, "experiment")[1], encoding="utf-8"
+    )
+    (tmp_path / "devices.toml").write_text(
+        station.export_config(edits, "device")[1], encoding="utf-8"
+    )
+    reloaded = resolve(
+        WEB_GRID,
+        FAMILIES,
+        [
+            experiment_file_layer(tmp_path / "experiment.toml"),
+            device_file_layer(tmp_path / "devices.toml"),
+        ],
+    )
+    assert reloaded.config.to_dict() == station.resolve_edits(edits).config.to_dict()
+
+
+def test_export_over_http(station) -> None:
+    status, body, headers = _post_raw(
+        station, "/api/config/export?format=device", {"values": {"lsl": True}}
+    )
+    assert status == 200
+    assert 'filename="devices.toml"' in headers["Content-Disposition"]
+    assert tomllib.loads(body.decode("utf-8"))["lsl"] is True
+    status, body, _ = _post_raw(station, "/api/config/export?format=nope")
+    assert status == 400
+    status, body, _ = _post_raw(station, "/api/config/export", {"values": {"rows": 1}})
+    assert status == 400 and json.loads(body)["field"] == "rows"
+
+
+def test_validate_devices_checks_without_storing(station) -> None:
+    result = station.validate_devices(
+        {
+            "values": {"input": "joystick"},
+            "devices": {"input": {"joystick": {"port": "COM7", "invert_x": True}}},
+        }
+    )
+    assert result["input"]["kind"] == "joystick"
+    assert result["input"]["params"]["port"] == "COM7"
+    assert result["input"]["params"]["invert_x"] is True
+    assert result["reward"]["kind"] == "serial"
+    assert station.draft is station.base
+
+    status, payload = _post(
+        station,
+        "/api/devices/validate",
+        {"devices": {"input": {"joystick": {"stale_after": "soon"}}}},
+    )
+    assert status == 400
+    assert payload["field"] == "input_devices.joystick.stale_after"
+
+
+def test_reward_self_test_uses_the_edits(station) -> None:
+    result = station.reward_self_test({"values": {"reward": "test"}})
+    assert result["ok"] is True
+    assert result["status"] == "simulated"
+    result = station.reward_self_test({"values": {"reward": "off"}})
+    assert result["ok"] is True and result["backend"] == "off"
+    assert station.draft is station.base
+    status, payload = _post(station, "/api/reward/test", {"values": {"reward": "test"}})
+    assert status == 200 and payload["status"] == "simulated"
+
+
+def test_reward_status_follows_the_run_then_the_draft(station) -> None:
+    assert station.reward_status()["params"]["port"] == "COM3"
+    resolved = station.resolve_edits({"devices": {"reward": {"serial": {"port": "COM6"}}}})
+    run_id = _fake_run(station, resolved)
+    status = station.reward_status()
+    assert status["kind"] == "serial"
+    assert status["params"]["port"] == "COM6"
+    station._end_run(run_id, "finished")
+    # The run became the draft.
+    assert station.reward_status()["params"]["port"] == "COM6"
+
+
+# ---------------------------------------------------------------- locked panel
+def test_locked_panel_only_starts_and_stops() -> None:
+    board = make_station(locked=True)
+    try:
+        payload = board.config_payload()
+        assert payload["locked"] is True
+        assert not any(payload["editable"].values())
+        assert board.snapshot()["locked"] is True
+
+        with pytest.raises(RuntimeError, match="锁定"):
+            board.start({"values": {"rows": 6}})
+        with pytest.raises(RuntimeError, match="锁定"):
+            board.start({"devices": {"reward": {"serial": {"port": "COM5"}}}})
+        with pytest.raises(RuntimeError, match="锁定"):
+            board.import_config("exp.toml", b"rows = 6\n")
+        with pytest.raises(RuntimeError, match="锁定"):
+            board.reset_draft()
+        status, _ = _post(board, "/api/start", {"values": {"rows": 6}})
+        assert status == 409
+        status, _ = _post(board, "/api/config/import", {"content": "rows = 6\n"})
+        assert status == 409
+
+        board.start({})
+        resolved, _ = board._next_request()
+        assert resolved is board.base
+        run_id = _fake_run(board, resolved)
+        board._end_run(run_id, "finished")
+        assert board.draft is board.base
+        status, _ = _post(board, "/api/start", {"values": {}})
+        assert status == 200
+    finally:
+        board.close()
+
+
+def test_readonly_station_refuses_start() -> None:
+    board = make_station(control=False)
+    try:
+        status, payload = _post(board, "/api/start", {"values": {"blocks": 1}})
+        assert status == 409 and "只读" in payload["error"]
+        status, payload = _post(board, "/api/config/import", {"content": "rows = 6\n"})
+        assert status == 409
+        assert board.config_payload()["control"] is False
+    finally:
+        board.close()
 
 
 # ---------------------------------------------------------------- run loop
 def test_serve_runs_a_session_and_records_it(station) -> None:
     seen: dict[str, object] = {}
 
-    def fake_run(config, view):
-        seen["config"] = config
+    def fake_run(resolved, view):
+        seen["resolved"] = resolved
         assert isinstance(view, SessionView)
-        view.update(phase="run", block=1, trials_done=1, config=config.to_dict())
+        view.update(phase="run", block=1, trials_done=1)
         view.add_trial({"block": 1, "trial": 1, "outcome": "hit", "rt": 0.5,
                         "misclicks": 0, "cell": "r2c2", "path_efficiency": 1.0})
         view.cursor(10.0, 20.0, fps=60.0)
@@ -283,7 +704,7 @@ def test_serve_runs_a_session_and_records_it(station) -> None:
                 "bps": 1.0, "duration_s": 5.0}
 
     station.request_start(
-        WebGridConfig(subject="s1", blocks=1, targets=1, rows=4, cols=4), "test"
+        make_resolved(subject="s1", blocks=1, trials=1, rows=4, cols=4), "test"
     )
 
     thread = threading.Thread(target=station.serve, args=(fake_run,), daemon=True)
@@ -293,21 +714,23 @@ def test_serve_runs_a_session_and_records_it(station) -> None:
         time.sleep(0.02)
     # serve() keeps waiting for the next run by design; the thread is a daemon.
 
-    assert seen["config"].subject == "s1"
+    assert seen["resolved"].config.subject == "s1"
     _, payload = _get(station, "/api/state")
     assert payload["status"] == "idle"
     assert payload["state"]["phase"] == "done"
+    assert payload["state"]["config"]["rows"] == 4
     assert payload["trials"][0]["outcome"] == "hit"
     assert payload["runs"][0]["status"] == "finished"
     assert payload["runs"][0]["hits"] == 1
     assert payload["runs"][0]["bps"] == 1.0
+    assert payload["runs"][0]["trials_per_block"] == 1
 
 
 def test_failure_is_recorded_and_the_panel_survives(station) -> None:
-    def boom(config, view):
+    def boom(resolved, view):
         raise RuntimeError("psychopy exploded")
 
-    station.request_start(WebGridConfig(blocks=1, targets=1), "test")
+    station.request_start(make_resolved(blocks=1, trials=1), "test")
     thread = threading.Thread(target=station.serve, args=(boom,), daemon=True)
     thread.start()
     deadline = time.time() + 10
@@ -324,7 +747,7 @@ def test_failure_is_recorded_and_the_panel_survives(station) -> None:
 def test_stop_request_reaches_the_view(station) -> None:
     stop_seen = threading.Event()
 
-    def long_run(config, view):
+    def long_run(resolved, view):
         for _ in range(500):
             if view.stop_requested:
                 stop_seen.set()
@@ -333,7 +756,7 @@ def test_stop_request_reaches_the_view(station) -> None:
             time.sleep(0.01)
         return {}
 
-    station.request_start(WebGridConfig(), "test")
+    station.request_start(make_resolved(), "test")
     thread = threading.Thread(target=station.serve, args=(long_run,), daemon=True)
     thread.start()
     for _ in range(100):
@@ -342,20 +765,49 @@ def test_stop_request_reaches_the_view(station) -> None:
         time.sleep(0.02)
     assert _post(station, "/api/stop")[1]["stopping"] is True
     assert stop_seen.wait(5)
+    deadline = time.time() + 5
+    while time.time() < deadline and not station._runs:
+        time.sleep(0.02)
+    assert station._runs[0]["status"] == "aborted"
     # serve() keeps waiting for the next run by design; the thread is a daemon.
 
 
-def test_readonly_station_refuses_start() -> None:
-    board = make_station(control=False, open_browser=False)
-    try:
-        status, payload = _post(board, "/api/start", {"blocks": 1})
-        assert status == 409 and "只读" in payload["error"]
-    finally:
-        board.close()
+def test_session_config_download(station, tmp_path) -> None:
+    session_dir = tmp_path / "sub-01" / "ses-x"
+    session_dir.mkdir(parents=True)
+    content = b'[session]\nkind = "session"\n'
+    (session_dir / SESSION_CONFIG_NAME).write_bytes(content)
+
+    run_id = _fake_run(station, station.draft, FakeRecorder(session_dir, "x"))
+    # Available while the run is going ...
+    status, body, disposition = _get_bytes(station, f"/api/runs/{run_id}/session-config")
+    assert status == 200 and body == content
+    assert SESSION_CONFIG_NAME in disposition
+    station._end_run(run_id, "finished", summary={})
+    # ... and from the run history afterwards.
+    assert station._runs[-1]["data_dir"] == str(session_dir)
+    assert station._runs[-1]["session_id"] == "x"
+    status, body, _ = _get_bytes(station, f"/api/runs/{run_id}/session-config")
+    assert status == 200 and body == content
+
+    status, _, _ = _get_bytes(station, "/api/runs/99/session-config")
+    assert status == 404
+    status, _, _ = _get_bytes(station, "/api/runs/abc/session-config")
+    assert status == 404
+
+
+def test_session_config_download_without_data_dir(station) -> None:
+    run_id = _fake_run(station, station.draft)
+    station._end_run(run_id, "failed", error="window failed")
+    status, _, _ = _get_bytes(station, f"/api/runs/{run_id}/session-config")
+    assert status == 404
 
 
 def test_port_in_use_falls_back(station) -> None:
-    assert start_station("127.0.0.1", station.port) is None
+    assert (
+        start_station("127.0.0.1", station.port, base=station.base, families=FAMILIES)
+        is None
+    )
 
 
 def test_null_monitor_is_inert() -> None:
@@ -370,31 +822,146 @@ def test_null_monitor_is_inert() -> None:
 
 # ---------------------------------------------------------------- CLI wiring
 def test_cli_defaults_to_the_web_panel() -> None:
-    parser = build_parser()
-    config = load_config(parser.parse_args([]))
+    parser = build_parser(WEB_GRID, FAMILIES)
+
+    def load(*argv: str):
+        args = parser.parse_args(normalize_argv(list(argv)))
+        return args, resolve_run(args, WEB_GRID, FAMILIES).config
+
+    args, config = load()
+    assert args.command == "run" and args.run_now is False
     assert config.dashboard is True
     assert config.dashboard_port == 8765
     assert config.dashboard_open is True
-    assert load_config(parser.parse_args(["--no-dashboard"])).dashboard is False
-    assert load_config(parser.parse_args(["--no-open-dashboard"])).dashboard_open is False
-    assert load_config(parser.parse_args(["--run-now"])).dashboard is True
+    assert load("--no-dashboard")[1].dashboard is False
+    assert load("--no-dashboard-open")[1].dashboard_open is False
+    args, config = load("--run-now")
+    assert args.run_now is True and config.dashboard is True
+    args, config = load("run", "--trials", "7", "--no-fullscreen")
+    assert (config.trials, config.fullscreen) == (7, False)
+
+
+# ---------------------------------------------------------------- LSL state
+def test_lsl_live_switch_requires_a_run(station) -> None:
+    with pytest.raises(RuntimeError, match="运行中"):
+        station.set_lsl_live(True)
+    status, payload = _post(station, "/api/lsl", {"enabled": True})
+    assert status == 409
+    status, payload = _post(station, "/api/lsl", {"enabled": "yes"})
+    assert status == 400
+
+
+def test_lsl_live_switch_records_events(station, fake_lsl) -> None:
+    recorder = FakeRecorder()
+    run_id = _fake_run(station, station.draft, recorder)
+    assert station.lsl_status()["live"] is False  # lsl_state is off by default
+    assert fake_lsl.instances == []
+
+    status = station.set_lsl_live(True)
+    assert status["live"] is True and status["running"] is True
+    assert status["stream"] == "BcimiState"
+    status, payload = _post(station, "/api/lsl", {"enabled": False})
+    assert status == 200 and payload["live"] is False
+    assert fake_lsl.instances[0].stopped is True
+
+    names = [name for name, _, _ in recorder.events]
+    assert names == ["lsl_state_changed", "lsl_state_changed"]
+    first, second = (detail for _, _, detail in recorder.events)
+    assert first == {
+        "requested": True, "before": False, "after": True, "applied": True, "error": None,
+    }
+    assert (second["requested"], second["before"], second["after"]) == (False, True, False)
+    assert second["applied"] is True
+    station._end_run(run_id, "finished")
+
+
+def test_lsl_live_switch_records_a_failure(station, monkeypatch) -> None:
+    class Broken:
+        def __init__(self, *args: Any) -> None:
+            raise OSError("liblsl missing")
+
+    monkeypatch.setattr("bci_mi_paradigm.panel.state.LslStatePublisher", Broken)
+    recorder = FakeRecorder()
+    run_id = _fake_run(station, station.draft, recorder)
+    status = station.set_lsl_live(True)
+    assert status["live"] is False
+    assert "liblsl missing" in status["error"]
+    (_, _, detail), = recorder.events
+    assert detail["applied"] is False and "liblsl missing" in detail["error"]
+    station._end_run(run_id, "finished")
+
+
+def test_lsl_state_follows_the_run_config(station, fake_lsl) -> None:
+    resolved = station.resolve_edits(
+        {"values": {"lsl_state": True, "lsl_state_stream": "MyState", "lsl_state_rate": 5.0}}
+    )
+    run_id = begin_run(station, resolved, "test")
+    assert station.lsl_status()["live"] is False  # opens with the recorder
+    SessionView(station, run_id).session_started(FakeRecorder())
+    status = station.lsl_status()
+    assert status["live"] is True
+    assert (status["stream"], status["rate"]) == ("MyState", 5.0)
+    station._end_run(run_id, "finished")
+    status = station.lsl_status()
+    assert status["live"] is False and status["running"] is False
+    assert status["enabled"] is True  # the next run (the draft) has it on
+    assert fake_lsl.instances[0].stopped is True
+
+
+def test_lsl_state_rejects_bad_rate(station) -> None:
+    status, payload = _post(station, "/api/start", {"values": {"lsl_state_rate": 0.1}})
+    assert status == 400
+    assert payload["field"] == "lsl_state_rate"
+    status, payload = _post(
+        station, "/api/start", {"values": {"lsl_state_stream": "BcimiMarkers"}}
+    )
+    assert status == 400 and "lsl_state_stream" in payload["error"]
+
+
+def test_lsl_state_defaults_come_from_config() -> None:
+    board = make_station(base=make_resolved(lsl_state_stream="MyState", lsl_state_rate=5.0))
+    try:
+        status = board.lsl_status()
+        assert status["enabled"] is False and status["live"] is False
+        assert status["stream"] == "MyState"
+        assert status["rate"] == 5.0
+    finally:
+        board.close()
+
+
+def test_lsl_state_closes_when_the_end_screen_appears(station, fake_lsl) -> None:
+    """The renderer publishes phase=done at the end screen; the stream must go
+    away at that moment, not when the run teardown finishes."""
+    resolved = station.resolve_edits({"values": {"lsl_state": True}})
+    run_id = _fake_run(station, resolved)
+    assert station.lsl_status()["live"] is True
+
+    station._view_update(run_id, phase="run", trials_done=1)
+    assert station.lsl_status()["live"] is True
+
+    station._view_update(run_id, phase="done", target=None)
+    status = station.lsl_status()
+    assert status["live"] is False, "stream should close when the end screen shows"
+    assert status["sent"] >= 1
+    assert fake_lsl.instances[0].stopped is True
+
+    # The later teardown is harmless (the outlet is already gone).
+    station._end_run(run_id, "finished")
+    assert station.lsl_status()["live"] is False
+    assert len(fake_lsl.instances) == 1
 
 
 def test_lsl_state_stream_lives_only_during_a_run(station) -> None:
-    """Enabled while idle -> no outlet; the run opens it, its end closes it."""
-    import time as _time
-
+    """Real outlet: nothing while idle; the run opens it, its end closes it."""
     import pylsl
 
-    name = f"BcimiStateTest-{_time.time_ns()}"
-    status, payload = _post(station, "/api/lsl", {"enabled": True, "stream": name, "rate": 20})
-    assert status == 200
-    assert payload["enabled"] is True and payload["live"] is False
-    assert payload["stream"] == name
-    # Nothing is published between sessions.
-    assert pylsl.resolve_byprop("name", name, timeout=2) == []
+    name = f"BcimiStateTest-{time.time_ns()}"
+    resolved = station.resolve_edits(
+        {"values": {"lsl_state": True, "lsl_state_stream": name, "lsl_state_rate": 20.0}}
+    )
+    assert pylsl.resolve_byprop("name", name, timeout=1) == []
 
-    station._begin_run(WebGridConfig(blocks=1, targets=2), "test")
+    run_id = _fake_run(station, resolved)
     try:
         streams = pylsl.resolve_byprop("name", name, timeout=15)
         assert streams, "state stream was not opened with the run"
@@ -415,25 +982,15 @@ def test_lsl_state_stream_lives_only_during_a_run(station) -> None:
         assert state["lsl"]["live"] is True
         assert state["lsl"]["sent"] > 0
     finally:
-        station._end_run(station._current["id"], "finished")
+        station._end_run(run_id, "finished")
 
     # After the run the outlet is gone, and no more samples are produced.
     assert pylsl.resolve_byprop("name", name, timeout=3) == []
-    status = station.lsl_status()
-    assert status["enabled"] is True and status["live"] is False
-
-    status, payload = _post(station, "/api/lsl", {"enabled": False})
-    assert status == 200 and payload["enabled"] is False
-
-
-def test_lsl_state_rejects_bad_rate(station) -> None:
-    status, payload = _post(station, "/api/lsl", {"enabled": True, "rate": 0.1})
-    assert status == 400
-    assert "频率" in payload["error"]
+    assert station.lsl_status()["live"] is False
 
 
 def test_lsl_snapshot_tracks_the_run(station) -> None:
-    station._begin_run(WebGridConfig(blocks=2, targets=3, rows=5, cols=5), "test")
+    begin_run(station, make_resolved(blocks=2, trials=3, rows=5, cols=5), "test")
     station._view_update(
         station._current["id"],
         phase="run",
@@ -457,47 +1014,13 @@ def test_lsl_snapshot_tracks_the_run(station) -> None:
     assert doc["target"]["label"] == "r2c5"
     assert (doc["hits"], doc["timeouts"], doc["misclicks"]) == (1, 1, 2)
     assert doc["subject"] == "s9"
+    assert doc["event_markers"] is False
     station._end_run(station._current["id"], "aborted")
     assert station.lsl_snapshot()["status"] == "idle"
 
 
-def test_lsl_state_defaults_come_from_config() -> None:
-    config = WebGridConfig(lsl_state_stream="MyState", lsl_state_rate=5.0)
-    board = make_station(base_config=config, open_browser=False)
-    try:
-        assert board.lsl_status()["enabled"] is False
-        status = board.start_lsl_state()
-        assert status["stream"] == "MyState"
-        assert status["rate"] == 5.0
-    finally:
-        board.close()
-
-
-def test_lsl_state_closes_when_the_end_screen_appears(station) -> None:
-    """The renderer publishes phase=done at the end screen; the stream must go
-    away at that moment, not when the run teardown finishes."""
-    name = "EndScreenTest"
-    station.start_lsl_state(name, 20)
-    station._begin_run(WebGridConfig(blocks=1, targets=1), "test")
-    run_id = station._current["id"]
-    assert station.lsl_status()["live"] is True
-
-    station._view_update(run_id, phase="run", trials_done=1)
-    assert station.lsl_status()["live"] is True
-
-    station._view_update(run_id, phase="done", target=None)
-    status = station.lsl_status()
-    assert status["live"] is False, "stream should close when the end screen shows"
-    assert status["enabled"] is True, "but stay enabled for the next run"
-    assert status["sent"] >= 1
-
-    # The later teardown is harmless (the outlet is already gone).
-    station._end_run(run_id, "finished")
-    assert station.lsl_status()["live"] is False
-
-
 def test_final_sample_is_marked(station) -> None:
-    station._begin_run(WebGridConfig(blocks=1, targets=1), "test")
+    begin_run(station, make_resolved(blocks=1, trials=1), "test")
     station._view_update(station._current["id"], phase="done")
     assert station.lsl_snapshot()["final"] is False
     assert station.lsl_snapshot(final=True)["final"] is True
@@ -514,7 +1037,7 @@ def test_sse_delivers_runs_and_trials(station) -> None:
                 line = raw.decode("utf-8").strip()
                 if line.startswith("data: "):
                     messages.append(json.loads(line[6:]))
-                    if len(messages) >= 2:
+                    if messages[-1]["runs"]:
                         ready.set()
                         return
 
@@ -523,9 +1046,9 @@ def test_sse_delivers_runs_and_trials(station) -> None:
         if messages:
             break
         time.sleep(0.02)
-    station.request_start(WebGridConfig(blocks=1, targets=1), "test")
+    station.request_start(make_resolved(blocks=1, trials=1), "test")
 
-    def fake_run(config, view):
+    def fake_run(resolved, view):
         view.add_trial({"trial": 1, "outcome": "hit", "rt": 0.2, "misclicks": 0})
         return {"hits": 1, "attempts": 1, "bps": 0.0, "duration_s": 1.0}
 
@@ -538,3 +1061,70 @@ def test_sse_delivers_runs_and_trials(station) -> None:
     assert any(m["trials"] for m in messages)
     assert all("schema" not in m for m in messages)  # form comes from /api/config
     assert messages[-1]["runs"] and messages[-1]["runs"][0]["hits"] == 1
+    assert "reward_device" in messages[-1]
+
+
+def test_a_second_start_before_the_run_begins_is_refused() -> None:
+    station = make_station()
+    try:
+        station.start({})
+        with pytest.raises(RuntimeError, match="等待启动"):
+            station.start({})
+        assert len(station._pending) == 1  # noqa: SLF001
+    finally:
+        station.close()
+
+
+def _race(monkeypatch, during) -> None:
+    """Run ``during()`` once, right after the next resolve() of the panel finishes."""
+    import bci_mi_paradigm.panel.state as state_module
+
+    original = state_module.resolve
+    pending = [during]
+
+    def racing(*args, **kwargs):
+        result = original(*args, **kwargs)
+        if pending:
+            pending.pop()()
+        return result
+
+    monkeypatch.setattr(state_module, "resolve", racing)
+
+
+def test_an_import_racing_a_start_does_not_overwrite_the_run(monkeypatch) -> None:
+    station = make_station()
+    try:
+        started = {}
+        _race(monkeypatch, lambda: started.update(config=station.start({"values": {"rows": 5}})))
+        with pytest.raises(RuntimeError, match="刷新后重试"):
+            station.import_config("exp.toml", b"cols = 4\n")
+        # The draft is the queued run, not the import layered over the old draft.
+        assert station.draft.config.rows == 5
+        assert station.draft.config.cols == station.base.config.cols
+    finally:
+        station.close()
+
+
+def test_a_start_racing_an_import_does_not_overwrite_it(monkeypatch) -> None:
+    station = make_station()
+    try:
+        _race(monkeypatch, lambda: station.import_config("exp.toml", b"cols = 4\n"))
+        with pytest.raises(RuntimeError, match="刷新后重试"):
+            station.start({"values": {"rows": 5}})
+        assert not station._pending  # noqa: SLF001
+        assert station.draft.config.cols == 4
+        assert station.draft.config.rows == station.base.config.rows
+    finally:
+        station.close()
+
+
+def test_an_import_between_queueing_and_running_is_kept() -> None:
+    station = make_station()
+    try:
+        station.start({"values": {"rows": 5}})
+        station.import_config("exp.toml", b"cols = 4\n")
+        request = station._next_request()  # noqa: SLF001
+        station._begin_run(*request)  # noqa: SLF001
+        assert (station.draft.config.rows, station.draft.config.cols) == (5, 4)
+    finally:
+        station.close()

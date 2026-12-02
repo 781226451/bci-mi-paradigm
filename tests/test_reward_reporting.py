@@ -7,11 +7,10 @@ import json
 from pathlib import Path
 
 import pytest
+from conftest import make_config, make_resolved
 from loguru import logger
 
-from bci_mi_paradigm.app.cli_args import build_parser, load_config
-from bci_mi_paradigm.panel import form_schema
-from bci_mi_paradigm.paradigms.web_grid.config import WebGridConfig
+from bci_mi_paradigm.core.params import ConfigError
 from bci_mi_paradigm.paradigms.web_grid.geometry import Layout
 from bci_mi_paradigm.paradigms.web_grid.reporting import Reporter
 from bci_mi_paradigm.paradigms.web_grid.settings import TRIAL_FIELDS
@@ -29,11 +28,20 @@ from bci_mi_paradigm.reward.sink import (
 from bci_mi_paradigm.reward.system import RewardSystem
 
 
+def open_recorder(cfg, tmp_path: Path) -> SessionRecorder:
+    return SessionRecorder(
+        cfg,
+        directory=tmp_path / "data" / cfg.subject / f"ses-{cfg.session}",
+        session_id=cfg.session,
+        trial_fields=TRIAL_FIELDS,
+    )
+
+
 def make_reporter(tmp_path: Path, **config: object) -> Reporter:
-    cfg = WebGridConfig(
+    cfg = make_config(
         subject="sub-01", session="reward-test", output_dir=tmp_path / "data", **config
     )
-    recorder = SessionRecorder(cfg, trial_fields=TRIAL_FIELDS)
+    recorder = open_recorder(cfg, tmp_path)
     layout = Layout.create(800, 600, cfg.rows, cfg.cols)
     backend = DryRunRewardBackend()
     reporter = Reporter(
@@ -106,7 +114,7 @@ def test_reward_system_writes_csv_event_and_counters(tmp_path: Path) -> None:
 def test_reporter_without_recorder_still_simulates() -> None:
     backend = DryRunRewardBackend()
     reporter = Reporter(
-        WebGridConfig(reward="test"),
+        make_config(reward="test"),
         Layout.create(800, 600, 4, 4),
         recorder=None,
         reward_backend=backend,
@@ -119,10 +127,10 @@ def test_reporter_without_recorder_still_simulates() -> None:
 
 def test_off_backend_records_nothing(tmp_path: Path) -> None:
     """reward=off must not claim rewards in the data."""
-    cfg = WebGridConfig(
+    cfg = make_config(
         subject="sub-01", session="off-test", output_dir=tmp_path / "data", reward="off"
     )
-    recorder = SessionRecorder(cfg, trial_fields=TRIAL_FIELDS)
+    recorder = open_recorder(cfg, tmp_path)
     reporter = Reporter(cfg, Layout.create(800, 600, 4, 4), recorder=recorder)
     assert reporter.reward_system.deliver(
         1.0, RewardDecision(reason="hit")
@@ -151,11 +159,11 @@ def test_failed_delivery_is_recorded_as_error(tmp_path: Path) -> None:
         def poll(self) -> list[DeliveryReport]:
             return []
 
-    cfg = WebGridConfig(
+    cfg = make_config(
         subject="sub-01", session="broken-test", output_dir=tmp_path / "data",
         reward="test",
     )
-    recorder = SessionRecorder(cfg, trial_fields=TRIAL_FIELDS)
+    recorder = open_recorder(cfg, tmp_path)
     reporter = Reporter(
         cfg,
         Layout.create(800, 600, 4, 4),
@@ -179,9 +187,9 @@ def test_failed_delivery_is_recorded_as_error(tmp_path: Path) -> None:
     recorder.close()
 
 
-def test_off_backend_ignores_unit_and_magnitude() -> None:
+def test_off_backend_ignores_magnitude() -> None:
     system = RewardSystem(
-        WebGridConfig(reward="off", reward_unit="uL", reward_magnitude=0.5),
+        make_config(reward="off", reward_magnitude=0.5),
         backend=OffRewardBackend(),
     )
     assert system.deliver(1.0, RewardDecision(reason="hit")) is None
@@ -231,7 +239,7 @@ def test_reward_system_polls_queued_delivery_reports() -> None:
             return None
 
     system = RewardSystem(
-        WebGridConfig(reward="test", reward_magnitude=50.0),
+        make_config(reward="test", reward_magnitude=50.0),
         backend=AsyncBackend(),  # type: ignore[arg-type]
     )
     system.deliver(1.0, RewardDecision(reason="hit"))
@@ -256,7 +264,7 @@ def test_reward_system_closes_pending_rewards_when_backend_omits_report() -> Non
 
     reports: list[DeliveryReport] = []
     system = RewardSystem(
-        WebGridConfig(), backend=MissingReportBackend(), delivery_journal=reports.append
+        make_config(), backend=MissingReportBackend(), delivery_journal=reports.append
     )
     assert system.deliver(1.0, RewardDecision(reason="hit")).status == "queued"
     system.close()
@@ -305,11 +313,11 @@ def test_async_delivery_outcome_is_logged(tmp_path: Path) -> None:
         def close(self) -> None:
             return None
 
-    cfg = WebGridConfig(
+    cfg = make_config(
         subject="sub-01", session="async-test", output_dir=tmp_path / "data",
         reward="test",
     )
-    recorder = SessionRecorder(cfg, trial_fields=TRIAL_FIELDS)
+    recorder = open_recorder(cfg, tmp_path)
     backend = AsyncBackend()
     reporter = Reporter(
         cfg,
@@ -343,73 +351,46 @@ def test_async_delivery_outcome_is_logged(tmp_path: Path) -> None:
     recorder.close()
 
 
-def test_reward_system_rejects_a_unit_the_backend_does_not_support() -> None:
-    class VolumeBackend(DryRunRewardBackend):
-        capabilities = RewardCapabilities(
-            "volume", "volume_ul", 1.0, 100.0
-        )
-
-    with pytest.raises(ValueError, match="reward_unit"):
-        RewardSystem(
-            WebGridConfig(reward="test", reward_unit="pulse_ms"),
-            backend=VolumeBackend(),
-        )
+# ---------------------------------------------------------------- resolution
+def test_reward_selection_is_checked_by_the_resolver() -> None:
+    assert make_config(reward="test").reward == "test"
+    assert make_config().reward == "serial"
+    for name in ("magic", " "):
+        with pytest.raises(ConfigError, match="unknown reward device") as caught:
+            make_config(reward=name)
+        assert caught.value.path == "reward"
 
 
-# ---------------------------------------------------------------- wiring
-def test_reward_config_validation() -> None:
-    WebGridConfig(reward="test").validate()
-    with pytest.raises(ValueError, match="unknown reward device"):
-        WebGridConfig(reward="magic").validate()
-    WebGridConfig(reward="test", reward_magnitude=5001).validate()
-    with pytest.raises(ValueError, match="reward_unit"):
-        WebGridConfig(reward="test", reward_unit="volts").validate()
-    with pytest.raises(ValueError, match="reward device"):
-        WebGridConfig(reward=" ").validate()
-    with pytest.raises(ValueError, match="reward_pin"):
-        WebGridConfig.from_dict({"reward_device_config": {"serial": {"reward_pin": 159}}})
-    WebGridConfig.from_dict({
-        "reward": "test",
-        "reward_device_config": {"serial": {"reward_port": "", "reward_baud": 0, "reward_pin": 159}},
-    })
-    with pytest.raises(ValueError, match="reward_magnitude"):
-        WebGridConfig(reward="test", reward_magnitude=0).validate()
-    with pytest.raises(ValueError, match="reward_magnitude"):
-        load_config(build_parser().parse_args(["--reward", "test", "--reward-magnitude", "0"]))
-    with pytest.raises(ValueError, match="reward_unit"):
-        WebGridConfig(reward="test", reward_unit="").validate()
-    with pytest.raises(ValueError, match="reward_port"):
-        WebGridConfig.from_dict({"reward_device_config": {"serial": {"reward_port": "  "}}})
+def test_active_device_bounds_an_explicit_magnitude() -> None:
+    assert make_config(reward="test", reward_magnitude=5001).reward_magnitude == 5001.0
+    for magnitude in (0, 65536):
+        with pytest.raises(ConfigError, match=r"outside \[1, 65535\] for reward device 'test'"):
+            make_config(reward="test", reward_magnitude=magnitude)
+    with pytest.raises(ConfigError, match="reward_magnitude"):
+        make_config(reward="test", reward_magnitude=True)
 
 
-def test_cli_and_form_expose_reward_options() -> None:
-    parser = build_parser()
-    config = load_config(
-        parser.parse_args(
-            [
-                "--reward",
-                "test",
-                "--reward-magnitude",
-                "80",
-                "--reward-unit",
-                "pulse_ms",
-            ]
-        )
-    )
-    assert (config.reward, config.reward_magnitude, config.reward_unit) == (
-        "test",
-        80.0,
-        "pulse_ms",
-    )
-    assert load_config(parser.parse_args([])).reward == "serial"
-    names = {field["name"] for field in form_schema()}
-    # The panel exposes the backend choice, schedule and physical magnitude;
-    # port, baud rate and firmware amount belong to the device file/dialog.
-    assert {
-        "reward",
-        "reward_policy",
-        "reward_ratio",
-        "reward_magnitude",
-        "reward_unit",
-    } <= names
-    assert {"reward_port", "reward_baud", "reward_pin"}.isdisjoint(names)
+def test_off_keeps_an_explicit_magnitude() -> None:
+    resolved = make_resolved(reward="off", reward_magnitude=50)
+    assert resolved.config.reward_magnitude == 50.0
+    assert resolved.source("reward_magnitude").kind == "cli"
+    assert resolved.config.device("reward") == {}
+    # Without an explicit value the device default applies.
+    implicit = make_resolved(reward="off")
+    assert implicit.config.reward_magnitude == 0.0
+    assert implicit.source("reward_magnitude").kind == "device_default"
+    with pytest.raises(ConfigError, match="reward_magnitude"):
+        make_config(reward="off", reward_magnitude=float("nan"))
+
+
+def test_selected_serial_params_are_filled_and_checked() -> None:
+    resolved = make_resolved(reward="serial", reward_devices={"serial": {"port": "COM4"}})
+    assert dict(resolved.config.device("reward")) == {"port": "COM4", "baud": 115200, "pin": 13}
+    assert resolved.source("reward_devices.serial.port").kind == "cli"
+    assert resolved.source("reward_devices.serial.baud").kind == "device_default"
+    with pytest.raises(ConfigError) as caught:
+        make_config(reward_devices={"serial": {"pin": 159}})
+    assert caught.value.path == "reward_devices.serial.pin"
+    with pytest.raises(ConfigError, match="must not be empty") as caught:
+        make_config(reward_devices={"serial": {"port": ""}})
+    assert caught.value.path == "reward_devices.serial.port"

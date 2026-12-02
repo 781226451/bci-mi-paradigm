@@ -1,56 +1,44 @@
 <script setup lang="ts">
-import { NButton, NCard, NInput, NInputNumber } from "naive-ui";
-import { computed, ref, watch } from "vue";
+import { NButton, NCard } from "naive-ui";
+import { computed, ref } from "vue";
 
+import { fieldValue, form } from "@/stores/config";
 import { setLsl } from "@/stores/lsl";
 import { station } from "@/stores/station";
 
-const stream = ref("BcimiState");
-const rate = ref(10);
-const initialized = ref(false);
-const edited = ref(false);
+// While a run is active the stream can be switched live; while idle it is
+// configured by the form fields of the 标记 group and opens with the next run.
 const message = ref("");
 const busy = ref(false);
 
 const status = computed(() => station.lsl ?? null);
-const running = computed(() => Boolean(status.value?.enabled));
-
-// The SSE snapshot carries the stream/rate resolved from the CLI/TOML config.
-// Seed the editable fields once; later snapshots update sent/consumers and
-// must not overwrite a value the experimenter is editing.
-watch(
-  () => station.lsl,
-  (current) => {
-    if (current === null || initialized.value || edited.value) {
-      return;
-    }
-    stream.value = current.stream;
-    rate.value = current.rate;
-    initialized.value = true;
-  },
-  { immediate: true },
-);
-
-function markEdited(): void {
-  edited.value = true;
-}
+const running = computed(() => Boolean(status.value?.running));
+const live = computed(() => Boolean(status.value?.live));
 
 const statusText = computed(() => {
   const current = status.value;
-  if (current === null || !current.enabled) {
-    return "未启用";
+  if (current === null) {
+    return "未知";
   }
-  const base = `运行中 ${current.stream} @ ${current.rate} Hz · 已推送 ${current.sent} 条`;
+  if (!current.running) {
+    const enabled = Boolean(fieldValue("lsl_state") ?? current.enabled);
+    const stream = String(fieldValue("lsl_state_stream") ?? current.stream);
+    const rate = Number(fieldValue("lsl_state_rate") ?? current.rate);
+    return enabled
+      ? `空闲 · 下次运行时打开 ${stream} @ ${rate} Hz`
+      : "空闲 · 下次运行不发布状态流";
+  }
+  if (!current.live) {
+    return `本次运行未发布（${current.stream} @ ${current.rate} Hz）`;
+  }
+  const base = `发布中 ${current.stream} @ ${current.rate} Hz · 已推送 ${current.sent} 条`;
   return current.consumers > 0 ? `${base} · ${current.consumers} 个客户端` : base;
 });
 
 async function toggle(): Promise<void> {
   busy.value = true;
   message.value = "";
-  const error = await setLsl(!running.value, {
-    stream: stream.value.trim() || "BcimiState",
-    rate: rate.value,
-  });
+  const error = await setLsl(!live.value);
   busy.value = false;
   message.value = error ? `失败：${error}` : "";
 }
@@ -59,30 +47,21 @@ async function toggle(): Promise<void> {
 <template>
   <n-card title="LSL 状态流（供其他 LSL 客户端读取）" size="small">
     <div class="row">
-      <n-input
-        v-model:value="stream"
-        data-lsl="stream"
+      <span class="status" :class="live ? 'on' : ''" data-lsl="status">{{ statusText }}</span>
+      <n-button
         size="small"
-        placeholder="BcimiState"
-        :disabled="running"
-        @update:value="markEdited"
-      />
-      <n-input-number
-        v-model:value="rate"
-        data-lsl="rate"
-        size="small"
-        :min="0.5"
-        :max="100"
-        :step="1"
-        :disabled="running"
-        class="rate"
-        @update:value="markEdited"
-      />
-      <n-button size="small" :loading="busy" @click="toggle">
-        {{ running ? "停止" : "启动" }}
+        data-lsl="toggle"
+        :loading="busy"
+        :disabled="!running || !form.control"
+        @click="toggle"
+      >
+        {{ live ? "停止" : "启动" }}
       </n-button>
     </div>
-    <div class="status" :class="running ? 'on' : ''">{{ statusText }}</div>
+    <div v-if="!running" class="note">
+      空闲时由“标记”组的“发布 LSL 状态流 / 状态流名称 / 状态流频率”控制；运行中可在此实时开关。
+    </div>
+    <div v-if="status?.error" class="error">{{ status.error }}</div>
     <div v-if="message" class="error">{{ message }}</div>
   </n-card>
 </template>
@@ -94,18 +73,20 @@ async function toggle(): Promise<void> {
   align-items: center;
 }
 
-.rate {
-  width: 96px;
-}
-
 .status {
-  margin-top: 8px;
+  flex: 1;
   color: var(--muted);
   font-size: 12px;
 }
 
 .status.on {
   color: var(--green);
+}
+
+.note {
+  margin-top: 6px;
+  color: var(--muted);
+  font-size: 11px;
 }
 
 .error {

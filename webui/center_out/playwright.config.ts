@@ -28,7 +28,7 @@ export default defineConfig({
   ],
   webServer: {
     command:
-      "uv run --frozen centerout --debug --windowed --no-open-dashboard " +
+      "uv run --frozen centerout --debug --no-fullscreen --no-dashboard-open " +
       `--dashboard-port ${PORT} --output-dir .e2e-data-center-out --subject e2e-center ` +
       "--device-config webui/center_out/e2e/fixtures/device.toml " +
       "--lsl-state-stream E2EState --lsl-state-rate 25",

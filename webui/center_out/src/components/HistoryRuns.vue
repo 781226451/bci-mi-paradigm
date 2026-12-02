@@ -8,12 +8,12 @@ const rows = computed(() => [...station.runs].reverse());
 
 function outcome(run: (typeof station.runs)[number]): string {
   if (run.status === "aborted") return "中止";
-  if (run.status === "error") return "出错";
+  if (run.status === "error" || run.status === "failed") return "出错";
   return "完成";
 }
 
 function outcomeClass(run: (typeof station.runs)[number]): string {
-  return run.status === "aborted" || run.status === "error" ? "bad" : "ok";
+  return run.status === "aborted" || run.status === "error" || run.status === "failed" ? "bad" : "ok";
 }
 </script>
 
@@ -27,6 +27,7 @@ function outcomeClass(run: (typeof station.runs)[number]): string {
         <th>目标数</th>
         <th>命中/尝试</th>
         <th>状态</th>
+        <th>配置</th>
       </tr>
     </thead>
     <tbody>
@@ -37,6 +38,18 @@ function outcomeClass(run: (typeof station.runs)[number]): string {
         <td>{{ run.target_count ?? "–" }}</td>
         <td>{{ run.hits ?? "–" }} / {{ run.attempts ?? "–" }}</td>
         <td :class="outcomeClass(run)">{{ outcome(run) }}</td>
+        <td>
+          <a
+            v-if="run.data_dir"
+            class="download"
+            :href="`/api/runs/${run.id}/session-config`"
+            download
+            :title="`${run.data_dir}（session-config.toml）`"
+          >
+            下载配置
+          </a>
+          <span v-else class="none">–</span>
+        </td>
       </tr>
     </tbody>
   </n-table>
@@ -50,4 +63,7 @@ function outcomeClass(run: (typeof station.runs)[number]): string {
 
 .ok { color: var(--green); }
 .bad { color: var(--red); }
+.download { color: var(--blue); text-decoration: none; }
+.download:hover { text-decoration: underline; }
+.none { color: var(--muted); }
 </style>

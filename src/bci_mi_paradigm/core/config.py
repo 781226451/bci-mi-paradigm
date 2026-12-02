@@ -1,59 +1,54 @@
 """Shared experiment configuration.
 
-The configuration is deliberately a plain frozen dataclass so that every
-setting is explicit, validated once, and easy to serialise next to the data.
-Settings can come from a TOML file, the command line, or both (the command
-line wins).
+Every setting is declared once with :func:`~.params.param`: its type comes
+from the annotation; scope, replay class, range and form metadata from the
+declaration.  The CLI, the web form, file scopes and value checks are all
+generated from these declarations (see :mod:`.params`).
 
 This module holds only what every paradigm inherits: session identity, block
-flow, display, input devices, markers, reward and the web panel.  A paradigm
-subclasses :class:`BaseConfig` with its own design fields (for example the
-grid geometry and selection rule of the web-grid paradigm).
+flow, display, input selection, markers, reward and the web panel.  A paradigm
+subclasses :class:`BaseConfig` with its own design fields.
+
+Device-private parameters (serial ports, joystick speed, ...) are not fields
+here: they are declared by the device registrations and stored per device in
+``input_devices`` / ``reward_devices``.  Configurations handed to components
+are always produced by :func:`~.config_resolve.resolve`, which fills those
+sections and validates every value.
 """
 
 from __future__ import annotations
 
-import dataclasses
-import json
 import math
-import re
-import tomllib
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, ClassVar, Self
+from typing import Any, ClassVar
 
-from .settings import (
-    CONFIG_FILE_FIELDS,
-    DEVICE_FIELDS,
-    EXPERIMENT_FIELDS,
-    THEMES,
+from .params import (
+    ARCHIVE,
+    BOOTSTRAP,
+    CONDITION,
+    DEVICE,
+    EXPERIMENT,
+    HOST,
+    NON_BLANK,
+    SAFE_LABEL,
+    Form,
+    device_sections,
+    device_families_of,
+    param,
+    plain,
+    section_field,
 )
-
-if TYPE_CHECKING:
-    from .reward_config import RewardSchemas
-
-_SAFE_LABEL = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
-_INPUT_MODES = ("mouse", "demo", "joystick", "lsl")
-_LANGUAGES = ("zh", "en")
+from .settings import THEMES
 
 
-def parse_config_int(value: object, name: str) -> int:
-    """Accept integers and integer strings without truncating a value."""
-    if isinstance(value, bool) or not isinstance(value, (int, str)):
-        raise ValueError(f"{name} must be an integer")
-    try:
-        return int(value)
-    except ValueError as exc:
-        raise ValueError(f"{name} must be an integer") from exc
-
-
-def validate_reward_ratio(value: object) -> int:
-    ratio = parse_config_int(value, "reward_ratio")
-    if not 1 <= ratio <= 100:
-        raise ValueError("reward_ratio must be between 1 and 100")
-    return ratio
+def require_int(value: object, name: str) -> int:
+    """``value`` if it is an integer (booleans excluded); nothing is converted."""
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValueError(f"{name} must be an integer, got {value!r}")
+    return value
 
 
 def validate_finite_number(value: object, name: str) -> float:
@@ -68,17 +63,6 @@ def validate_finite_number(value: object, name: str) -> float:
     return number
 
 
-def validate_reward_magnitude_range(
-    magnitude: object, minimum: float, maximum: float, kind: str
-) -> None:
-    value = validate_finite_number(magnitude, "reward_magnitude")
-    if not minimum <= value <= maximum:
-        raise ValueError(
-            f"reward_magnitude {value:g} is outside [{minimum:g}, {maximum:g}] "
-            f"for {kind!r}"
-        )
-
-
 def normalize_config_text(value: object, name: str) -> str:
     if not isinstance(value, str):
         raise ValueError(f"{name} must be a string")
@@ -88,279 +72,209 @@ def normalize_config_text(value: object, name: str) -> str:
     return text
 
 
+_SESSION_GROUP = "会话"
+_DISPLAY = "显示"
+_INPUT = "输入"
+_MARKERS = "标记"
+_REWARD_DEVICE = "奖励设备"
+_REWARD_POLICY = "奖励策略"
+
+
 @dataclass(frozen=True)
 class BaseConfig:
     """All paradigm-independent parameters of one experimental session."""
 
     # --- identity / files -------------------------------------------------
-    subject: str = "sub-01"
-    session: str = ""  # empty -> local timestamp
-    output_dir: Path = field(default_factory=lambda: Path("data"))
-    language: str = "zh"
-    font: str = ""  # empty -> use the selected theme's font
-    theme: str = "dark"  # dark | classic
+    subject: str = param(
+        "sub-01", scope=EXPERIMENT, replay=ARCHIVE, pattern=SAFE_LABEL,
+        form=Form("被试", _SESSION_GROUP), help="subject label",
+    )
+    session: str = param(
+        "", scope=EXPERIMENT, replay=ARCHIVE, pattern=f"(?:{SAFE_LABEL})?",
+        form=Form("会话标签", _SESSION_GROUP, hint="留空 = 当前时间戳"),
+        help="session label (empty: local timestamp)",
+    )
+    output_dir: Path = param(
+        Path("data"), scope=EXPERIMENT, replay=ARCHIVE,
+        form=Form("数据目录", _SESSION_GROUP), help="data root directory",
+    )
+    language: str = param(
+        "zh", scope=EXPERIMENT, replay=CONDITION, choices=("zh", "en"),
+        help="UI language",
+    )
+    font: str = param(
+        "", scope=EXPERIMENT, replay=CONDITION, pattern=f"(?:{NON_BLANK})?",
+        help="override the selected theme's font (empty: theme font)",
+    )
+    theme: str = param(
+        "dark", scope=EXPERIMENT, replay=CONDITION, choices=THEMES,
+        form=Form("视觉主题", _DISPLAY),
+        help="visual theme (dark = glowing dark canvas, classic = white canvas)",
+    )
 
-    # --- block / session flow ---------------------------------------------
-    blocks: int = 1  # number of blocks in the session
-    block_rest: float = 10.0  # blank rest between blocks, seconds
-    max_seconds: float = 300.0  # per-block time limit; 0 disables
-    countdown_seconds: float = 2.0
-    seed: int = 20261107
-    require_clean_git: bool = False  # abort if the worktree is not clean
+    # --- block / session flow (placed in the form by each paradigm) -------
+    blocks: int = param(
+        1, scope=EXPERIMENT, replay=CONDITION, min=1, max=100,
+        form=Form("Block 数"), help="number of blocks",
+    )
+    block_rest: float = param(
+        10.0, scope=EXPERIMENT, replay=CONDITION, min=0, max=600,
+        form=Form("Block 间休息 (s)", step=5),
+        help="blank rest between blocks in seconds",
+    )
+    max_seconds: float = param(
+        300.0, scope=EXPERIMENT, replay=CONDITION, min=0, max=36000,
+        form=Form("单 Block 时间上限 (s)", hint="0 = 关闭", step=30),
+        help="per-block time limit in seconds (0 = off)",
+    )
+    countdown_seconds: float = param(
+        2.0, scope=EXPERIMENT, replay=CONDITION, min=0, max=10,
+        form=Form("倒计时 (s)", step=0.5), help="countdown duration in seconds",
+    )
+    seed: int = param(
+        20261107, scope=EXPERIMENT, replay=CONDITION, min=0, max=2147483647,
+        form=Form("随机种子"), help="target-sequence seed",
+    )
+    require_clean_git: bool = param(
+        False, scope=EXPERIMENT, replay=HOST,
+        form=Form("要求工作区干净", hint="严格可复现；有未提交修改时拒绝启动"),
+        help="abort if the git worktree has uncommitted or untracked files",
+    )
 
     # --- input ------------------------------------------------------------
-    input: str = "mouse"  # mouse | demo | joystick | lsl
-    demo_speed: float = 2.2  # normalised units per second
-
-    # serial hall-effect joystick (input = "joystick")
-    joystick_port: str = ""  # e.g. COM4 (Windows) or /dev/ttyUSB0
-    joystick_baud: int = 9600
-    joystick_address: int = 0  # 0 = universal 9-byte frame; 1..64 = bus mode
-    joystick_speed: float = 560.0  # pixels/s at full deflection
-    joystick_speed_factor: float = 1.0  # multiplier; 1.0 = joystick_speed
-    joystick_invert_x: bool = False  # reverse the joystick X axis
-    joystick_invert_y: bool = False  # reverse the joystick Y axis
-    joystick_stale_after: float = 0.4  # periodic stream watchdog, seconds
-
-    # LSL velocity decoder (input = "lsl")
-    lsl_velocity_stream: str = "BcimiVelocity"
-    lsl_velocity_type: str = "Velocity"
-    # total name+type resolve timeout, seconds
-    lsl_velocity_timeout: float = 5.0
-    lsl_velocity_stale_after: float = 1.0
+    input: str = param(
+        "mouse", scope=EXPERIMENT, replay=CONDITION, family="input",
+        form=Form("输入方式", _INPUT), help="cursor/click source",
+    )
+    input_devices: Mapping[str, Mapping[str, Any]] = device_sections("input")
 
     # --- display ----------------------------------------------------------
-    fullscreen: bool = True
-    window_width: int = 1280
-    window_height: int = 800
-    screen: int = 0
-    hide_cursor: bool = True
-    auto_exit: bool = False
+    fullscreen: bool = param(
+        True, scope=EXPERIMENT, replay=CONDITION,
+        form=Form("全屏运行", _DISPLAY), help="run fullscreen",
+    )
+    window_width: int = param(
+        1280, scope=EXPERIMENT, replay=CONDITION, min=640, max=7680,
+        form=Form("窗口宽", _DISPLAY), help="window width in pixels",
+    )
+    window_height: int = param(
+        800, scope=EXPERIMENT, replay=CONDITION, min=480, max=4320,
+        form=Form("窗口高", _DISPLAY), help="window height in pixels",
+    )
+    screen: int = param(
+        0, scope=EXPERIMENT, replay=HOST, min=0, max=16, help="monitor index",
+    )
+    hide_cursor: bool = param(
+        True, scope=EXPERIMENT, replay=CONDITION,
+        help="hide the operating-system cursor",
+    )
+    auto_exit: bool = param(
+        False, scope=EXPERIMENT, replay=HOST,
+        form=Form("结束后自动关闭", _DISPLAY),
+        help="close automatically 2.5 s after the final screen",
+    )
 
-    # --- event markers ----------------------------------------------------
-    lsl: bool = False
-    lsl_stream: str = "BcimiMarkers"
-
-    # --- LSL state stream (started from the web panel) -------------------
-    lsl_state: bool = False  # publish the state stream automatically
-    lsl_state_stream: str = "BcimiState"
-    lsl_state_rate: float = 10.0  # snapshots per second
+    # --- event markers and the LSL state stream ---------------------------
+    lsl: bool = param(
+        False, scope=DEVICE, replay=HOST,
+        form=Form("发布 LSL 标记", _MARKERS), help="publish an LSL marker stream",
+    )
+    lsl_stream: str = param(
+        "BcimiMarkers", scope=DEVICE, replay=HOST, pattern=NON_BLANK,
+        form=Form("标记流名称", _MARKERS), help="LSL marker stream name",
+    )
+    lsl_state: bool = param(
+        False, scope=DEVICE, replay=HOST,
+        form=Form("发布 LSL 状态流", _MARKERS, hint="仅在面板运行实验时发布"),
+        help="publish the LSL state stream while a panel session runs",
+    )
+    lsl_state_stream: str = param(
+        "BcimiState", scope=DEVICE, replay=HOST, pattern=NON_BLANK,
+        form=Form("状态流名称", _MARKERS), help="LSL state stream name",
+    )
+    lsl_state_rate: float = param(
+        10.0, scope=DEVICE, replay=HOST, min=0.5, max=100,
+        form=Form("状态流频率 (Hz)", _MARKERS, step=0.5),
+        help="LSL state snapshots per second",
+    )
 
     # --- reward -----------------------------------------------------------
-    # reward selects the device backend (registry in reward/sink.py);
-    # reward_policy decides *when*, magnitude/unit describe *how much*.
-    reward: str = "serial"  # selected reward-device kind
-    reward_policy: str = "per_hit"  # per_hit | ratio | none
-    reward_ratio: int = 2  # used by the "ratio" policy (FR-n)
-    reward_magnitude: float = 50.0  # physical quantity requested per payout
-    reward_unit: str = "pulse_ms"  # physical unit of reward_magnitude
-    reward_device_config: dict[str, dict[str, Any]] = field(default_factory=dict)
+    reward: str = param(
+        "serial", scope=EXPERIMENT, replay=CONDITION, family="reward",
+        form=Form("奖励设备", _REWARD_DEVICE, hint="选择当前 session 使用的奖励设备"),
+        help="reward device ('test' logs simulated rewards)",
+    )
+    reward_policy: str = param(
+        "per_hit", scope=EXPERIMENT, replay=CONDITION,
+        choices=("per_hit", "ratio", "none"),
+        form=Form(
+            "发放策略", _REWARD_POLICY,
+            hint="per_hit = 每次命中；ratio = 每 N 次命中；none = 不发",
+        ),
+        help="when to reward: every hit, every N-th hit, or never",
+    )
+    reward_ratio: int = param(
+        2, scope=EXPERIMENT, replay=CONDITION, min=1, max=100,
+        form=Form("每 N 次命中 (ratio)", _REWARD_POLICY),
+        help="N for the 'ratio' policy",
+    )
+    # No static range: the selected reward device defines it (and its default).
+    reward_magnitude: float = param(
+        50.0, scope=EXPERIMENT, replay=CONDITION,
+        form=Form("奖励强度", _REWARD_POLICY, hint="物理量；单位与范围由奖励设备决定", step=1),
+        help="physical reward magnitude per payout (default depends on the device)",
+    )
+    reward_devices: Mapping[str, Mapping[str, Any]] = device_sections("reward")
 
-    # --- live web dashboard -----------------------------------------------
-    dashboard: bool = True
-    dashboard_host: str = "127.0.0.1"  # "0.0.0.0" = reachable from the LAN
-    dashboard_port: int = 8765
-    dashboard_open: bool = True  # open a browser tab automatically
+    # --- live web dashboard (process settings) ----------------------------
+    dashboard: bool = param(
+        True, scope=BOOTSTRAP, replay=HOST, help="start the live web dashboard",
+    )
+    dashboard_host: str = param(
+        "127.0.0.1", scope=BOOTSTRAP, replay=HOST, pattern=NON_BLANK,
+        help="dashboard bind address (0.0.0.0 = allow other computers)",
+    )
+    dashboard_port: int = param(
+        8765, scope=BOOTSTRAP, replay=HOST, min=0, max=65535,
+        help="dashboard port (0 = pick a free port)",
+    )
+    dashboard_open: bool = param(
+        True, scope=BOOTSTRAP, replay=HOST,
+        help="open the dashboard in the default browser",
+    )
 
-    # --- metadata used by the serialisers and by a paradigm ---------------
     title: ClassVar[str] = "bci-mi-paradigm"
-    experiment_fields: ClassVar[frozenset[str]] = EXPERIMENT_FIELDS
-    device_fields: ClassVar[frozenset[str]] = DEVICE_FIELDS
-    config_fields: ClassVar[frozenset[str]] = CONFIG_FILE_FIELDS
-
-    def __post_init__(self) -> None:
-        if isinstance(self.output_dir, str):
-            object.__setattr__(self, "output_dir", Path(self.output_dir))
 
     # ------------------------------------------------------------------
-    @classmethod
-    def from_toml(cls, path: str | Path, *, reward_schemas: RewardSchemas | None = None) -> Self:
-        """Load a configuration from a flat TOML file.
-
-        Only top-level ``key = value`` pairs are accepted; sections are
-        rejected so every file has exactly one shape.  Unknown keys are
-        rejected so typos cannot silently change a session.
-        """
-        return cls.from_dict(read_config_table(path, cls), reward_schemas=reward_schemas)
-
-    @classmethod
-    def from_dict(cls, data: Mapping[str, Any], *, reward_schemas: RewardSchemas | None = None) -> Self:
-        """Build and validate a configuration from a flat key/value mapping."""
-        # The reward registry itself imports the base config and its validators.
-        from .reward_config import BUILTIN_REWARD_SCHEMAS, resolve_reward_config
-
-        config, _ = resolve_reward_config(
-            cls(**dict(data)),
-            explicit_fields=data.keys(),
-            schemas=BUILTIN_REWARD_SCHEMAS if reward_schemas is None else reward_schemas,
-        )
-        return config
-
-    # ------------------------------------------------------------------
-    def validate(self, *, reward_schemas: RewardSchemas | None = None) -> None:
-        """Raise ``ValueError`` when a setting cannot produce a valid run."""
-        from .reward_config import BUILTIN_REWARD_SCHEMAS, validate_reward_config
-
-        self.validate_experiment()
-        validate_reward_config(
-            self, BUILTIN_REWARD_SCHEMAS if reward_schemas is None else reward_schemas
-        )
-
-    def validate_experiment(self) -> None:
-        """Validate the shared and paradigm-specific experiment settings."""
-        if not _SAFE_LABEL.match(self.subject):
-            raise ValueError("subject must match [A-Za-z0-9][A-Za-z0-9._-]*")
-        if self.session and not _SAFE_LABEL.match(self.session):
-            raise ValueError("session must match [A-Za-z0-9][A-Za-z0-9._-]*")
-        if self.language not in _LANGUAGES:
-            raise ValueError(f"language must be one of {_LANGUAGES}")
-        if self.font and not self.font.strip():
-            raise ValueError("font must not be whitespace")
-        if self.theme not in THEMES:
-            raise ValueError(f"theme must be one of {THEMES}")
-        if not 1 <= self.blocks <= 100:
-            raise ValueError("blocks must be between 1 and 100")
-        if not 0 <= self.block_rest <= 600:
-            raise ValueError("block_rest must be between 0 and 600 s")
-        if self.max_seconds < 0:
-            raise ValueError("max_seconds must be >= 0")
-        if not 0 <= self.countdown_seconds <= 10:
-            raise ValueError("countdown_seconds must be between 0 and 10 s")
-        if self.input not in _INPUT_MODES:
-            raise ValueError(f"input must be one of {_INPUT_MODES}")
-        if self.demo_speed <= 0:
-            raise ValueError("demo_speed must be > 0")
-        if not 300 <= self.joystick_baud <= 2_000_000:
-            raise ValueError("joystick_baud must be between 300 and 2000000")
-        if not 0 <= self.joystick_address <= 64:
-            raise ValueError("joystick_address must be between 0 and 64")
-        if self.joystick_speed <= 0:
-            raise ValueError("joystick_speed must be > 0")
-        if self.joystick_speed_factor <= 0:
-            raise ValueError("joystick_speed_factor must be > 0")
-        if self.joystick_stale_after <= 0:
-            raise ValueError("joystick_stale_after must be > 0")
-        if self.input == "joystick" and not self.joystick_port.strip():
-            raise ValueError("joystick_port must be set when input = 'joystick'")
-        if self.lsl_velocity_timeout <= 0:
-            raise ValueError("lsl_velocity_timeout must be > 0")
-        if self.lsl_velocity_stale_after <= 0:
-            raise ValueError("lsl_velocity_stale_after must be > 0")
-        if self.input == "lsl" and not (
-            self.lsl_velocity_stream.strip() and self.lsl_velocity_type.strip()
-        ):
-            raise ValueError(
-                "lsl_velocity_stream and lsl_velocity_type must both be set "
-                "when input = 'lsl'"
-            )
-        if self.window_width < 640 or self.window_height < 480:
-            raise ValueError("window must be at least 640x480")
-        if not self.lsl_stream.strip():
-            raise ValueError("lsl_stream must not be empty")
-        if not self.lsl_state_stream.strip():
-            raise ValueError("lsl_state_stream must not be empty")
-        if not 0.5 <= self.lsl_state_rate <= 100:
-            raise ValueError("lsl_state_rate must be between 0.5 and 100 Hz")
+    def validate_relations(self) -> None:
+        """Cross-field rules; single values are checked by their declaration."""
         if self.lsl_state_stream == self.lsl_stream:
             raise ValueError("lsl_state_stream must differ from lsl_stream")
-        if not 0 <= self.dashboard_port <= 65535:
-            raise ValueError("dashboard_port must be between 0 and 65535")
-        if not self.dashboard_host.strip():
-            raise ValueError("dashboard_host must not be empty")
 
     # ------------------------------------------------------------------
+    def device(self, family: str) -> Mapping[str, Any]:
+        """Validated private parameters of the selected device of ``family``."""
+        sections = getattr(self, section_field(family))
+        kind = getattr(self, family)
+        try:
+            return sections[kind]
+        except KeyError:
+            raise RuntimeError(
+                f"{family} device {kind!r} has no resolved parameters; build "
+                "the configuration with core.config_resolve.resolve()"
+            ) from None
+
     @property
     def session_id(self) -> str:
+        """The session label, or the current local timestamp when empty."""
         return self.session or datetime.now().strftime("%Y%m%d-%H%M%S")
 
-    @property
-    def data_dir(self) -> Path:
-        return self.output_dir / self.subject / f"ses-{self.session_id}"
-
     def to_dict(self) -> dict[str, Any]:
-        data = dataclasses.asdict(self)
-        data["output_dir"] = str(self.output_dir)
+        """Plain JSON-compatible values (paths as strings, sections as dicts)."""
+        from .params import config_params
+
+        data = {item.name: plain(getattr(self, item.name)) for item in config_params(type(self))}
+        for family in device_families_of(type(self)):
+            name = section_field(family)
+            data[name] = plain(getattr(self, name))
         return data
-
-    def to_toml(self, *, role: str = "config") -> str:
-        """Serialise the configuration as a flat TOML file.
-
-        ``role="config"`` (the default) writes experiment and startup keys and
-        can be passed to ``--config``.  ``role="device"`` writes device keys
-        for ``--device-config``.  ``role="all"`` writes every field as a
-        snapshot; neither CLI flag accepts that file on its own.
-        """
-        roles: dict[str, frozenset[str] | None] = {
-            "config": type(self).config_fields,
-            "device": type(self).device_fields,
-            "all": None,
-        }
-        try:
-            allowed = roles[role]
-        except KeyError:
-            raise ValueError(
-                f"unknown TOML role {role!r}; use one of {tuple(roles)}"
-            ) from None
-        data = self.to_dict()
-        if allowed is not None:
-            data = {
-                name: value for name, value in data.items() if name in allowed
-            }
-        lines = [f"# {type(self).title} configuration ({role})", ""]
-        for name, value in data.items():
-            lines.append(f"{name} = {_toml_value(value)}")
-        return "\n".join(lines) + "\n"
-
-    def save_toml(self, path: str | Path, *, role: str = "config") -> Path:
-        path = Path(path)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(self.to_toml(role=role), encoding="utf-8")
-        return path
-
-
-def read_config_table(
-    path: str | Path, config_class: type[BaseConfig] = BaseConfig
-) -> dict[str, Any]:
-    """Parse a flat TOML configuration table for ``config_class``.
-
-    Nested tables (``[web_grid]``, ``[reward]``, ``[device]`` ...) and unknown
-    keys are rejected: a file must use exactly one shape, and every key must
-    be a real setting of the selected paradigm.  ``reward_device_config`` is
-    the single allowed inline table; it carries private backend settings.
-    """
-    path = Path(path)
-    data = tomllib.loads(path.read_text(encoding="utf-8-sig"))
-    nested = sorted(
-        name
-        for name, value in data.items()
-        if isinstance(value, Mapping) and name != "reward_device_config"
-    )
-    if nested:
-        labels = ", ".join(f"[{name}]" for name in nested)
-        raise ValueError(f"{path}: {labels} tables are not supported; use flat keys")
-    known = {field.name for field in dataclasses.fields(config_class)}
-    unknown = sorted(set(data) - known)
-    if unknown:
-        raise ValueError(
-            f"{path}: unknown configuration key(s): {', '.join(unknown)}"
-        )
-    return data
-
-
-def _toml_value(value: Any) -> str:
-    if isinstance(value, bool):
-        return "true" if value else "false"
-    if isinstance(value, int):
-        return str(value)
-    if isinstance(value, float):
-        return repr(value)
-    if isinstance(value, Mapping):
-        items = []
-        for key, item in value.items():
-            name = str(key)
-            if not re.fullmatch(r"[A-Za-z0-9_-]+", name):
-                name = json.dumps(name, ensure_ascii=False)
-            items.append(f"{name} = {_toml_value(item)}")
-        return "{ " + ", ".join(items) + " }"
-    text = str(value).replace("\\", "\\\\").replace('"', '\\"')
-    return f'"{text}"'

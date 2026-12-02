@@ -17,12 +17,8 @@ from loguru import logger
 from ..core.config import BaseConfig
 from ..core.protocols import Board, CursorTarget
 from .base import DeviceContext, VelocityFrame, VelocitySource
-from .demo import DemoVelocityOptions
 from .integrator import VelocityIntegrator
-from .joystick import SerialJoystickVelocityOptions
-from .lsl import LslVelocityOptions
-from .mouse import MouseVelocityOptions
-from .registry import build_velocity_source
+from .registry import build_velocity_options, build_velocity_source
 
 _CENTER_TOLERANCE_PX = 2.0
 
@@ -70,34 +66,8 @@ class InputReader:
     # construction
     # ------------------------------------------------------------------
     def _build_source(self, config: BaseConfig) -> VelocitySource:
-        name = config.input
-        if name == "mouse":
-            options: Any = MouseVelocityOptions(visible=not config.hide_cursor)
-        elif name == "demo":
-            options = DemoVelocityOptions(speed=config.demo_speed)
-        elif name == "joystick":
-            options = SerialJoystickVelocityOptions(
-                port=config.joystick_port,
-                baud=config.joystick_baud,
-                address=(
-                    None if config.joystick_address == 0 else config.joystick_address
-                ),
-                stale_after=config.joystick_stale_after,
-                speed_px_per_s=config.joystick_speed,
-                speed_factor=config.joystick_speed_factor,
-                invert_x=config.joystick_invert_x,
-                invert_y=config.joystick_invert_y,
-            )
-        elif name == "lsl":
-            options = LslVelocityOptions(
-                stream_name=config.lsl_velocity_stream,
-                stream_type=config.lsl_velocity_type,
-                resolve_timeout=config.lsl_velocity_timeout,
-                stale_after=config.lsl_velocity_stale_after,
-            )
-        else:  # pragma: no cover - config.validate() rejects unknown modes
-            raise ValueError(f"unknown input source {name!r}")
-        return build_velocity_source(name, options=options, context=self.context)
+        options = build_velocity_options(config)
+        return build_velocity_source(config.input, options=options, context=self.context)
 
     # ------------------------------------------------------------------
     # cursor / frame API used by the runner

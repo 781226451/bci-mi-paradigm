@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
-import pytest
+import dataclasses
 
-from bci_mi_paradigm.app.cli_args import build_parser, load_config
-from bci_mi_paradigm.panel import form_schema
-from bci_mi_paradigm.paradigms.web_grid.config import WebGridConfig
+import pytest
+from conftest import make_config, make_resolved
+
+from bci_mi_paradigm.core.params import ConfigError
 from bci_mi_paradigm.paradigms.web_grid.session import Cell, TrialResult
 from bci_mi_paradigm.reward.policy import (
     NoRewardPolicy,
@@ -40,19 +41,21 @@ def make_trial(
 
 
 def test_policy_selection() -> None:
-    assert isinstance(build_reward_policy(WebGridConfig()), PerHitPolicy)
+    assert isinstance(build_reward_policy(make_config()), PerHitPolicy)
     assert isinstance(
-        build_reward_policy(WebGridConfig(reward_policy="ratio")), RatioPolicy
+        build_reward_policy(make_config(reward_policy="ratio")), RatioPolicy
     )
     assert isinstance(
-        build_reward_policy(WebGridConfig(reward_policy="none")), NoRewardPolicy
+        build_reward_policy(make_config(reward_policy="none")), NoRewardPolicy
     )
+    # The declaration rejects unknown names; the builder still refuses them.
+    bogus = dataclasses.replace(make_config(), reward_policy="bogus")
     with pytest.raises(ValueError, match="unknown reward policy"):
-        build_reward_policy(WebGridConfig(reward_policy="bogus"))
+        build_reward_policy(bogus)
 
 
 def test_per_hit_policy_decides_only_whether_to_reward() -> None:
-    config = WebGridConfig()
+    config = make_config()
     policy = build_reward_policy(config)
     hit = make_trial()
     miss = make_trial(correct=False)
@@ -63,7 +66,7 @@ def test_per_hit_policy_decides_only_whether_to_reward() -> None:
 
 
 def test_ratio_policy_pays_every_nth_hit() -> None:
-    config = WebGridConfig(reward_policy="ratio", reward_ratio=2)
+    config = make_config(reward_policy="ratio", reward_ratio=2)
     policy = build_reward_policy(config)
     payouts = [
         policy.on_trial(make_trial(index=i), block=1, config=config)
@@ -78,62 +81,38 @@ def test_ratio_policy_pays_every_nth_hit() -> None:
     assert policy.on_trial(make_trial(index=2), block=1, config=config) is not None
 
 
-@pytest.mark.parametrize("ratio", [2.9, True])
-def test_ratio_policy_rejects_noninteger_ratios(ratio: object) -> None:
-    config = WebGridConfig(reward_policy="ratio", reward_ratio=ratio)
-    with pytest.raises(ValueError, match="reward_ratio must be an integer"):
-        config.validate()
-    policy = RatioPolicy()
-    with pytest.raises(ValueError, match="reward_ratio must be an integer"):
-        policy.on_trial(make_trial(), block=1, config=config)
-    assert policy.hits == 0
-
-
 def test_none_policy_never_rewards() -> None:
-    config = WebGridConfig(reward_policy="none")
+    config = make_config(reward_policy="none")
     policy = build_reward_policy(config)
     assert policy.on_trial(make_trial(), block=1, config=config) is None
 
 
-def test_policy_config_validation_and_cli() -> None:
-    with pytest.raises(ValueError, match="reward_policy"):
-        WebGridConfig(reward_policy="magic").validate()
-    with pytest.raises(ValueError, match="reward_ratio"):
-        WebGridConfig(reward_ratio=0).validate()
-    with pytest.raises(ValueError, match="reward_magnitude"):
-        WebGridConfig(reward_magnitude=0).validate()
-    with pytest.raises(ValueError, match="reward_magnitude"):
-        load_config(build_parser().parse_args(["--reward", "serial", "--reward-magnitude", "0"]))
-    with pytest.raises(ValueError, match="reward_unit"):
-        WebGridConfig(reward_unit="").validate()
-    WebGridConfig(reward="off", reward_magnitude=0).validate()
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("reward_policy", "magic"),
+        ("reward_ratio", 0),
+        ("reward_ratio", 101),
+        ("reward_ratio", 2.9),
+        ("reward_ratio", True),
+        ("reward_ratio", "4"),
+    ],
+)
+def test_policy_settings_are_checked_by_their_declaration(field: str, value: object) -> None:
+    with pytest.raises(ConfigError) as caught:
+        make_config(**{field: value})
+    assert caught.value.path == field
 
-    parser = build_parser()
-    config = load_config(
-        parser.parse_args(
-            [
-                "--reward-policy",
-                "ratio",
-                "--reward-ratio",
-                "4",
-                "--reward-magnitude",
-                "80",
-                "--reward-unit",
-                "pulse_ms",
-            ]
-        )
-    )
+
+def test_policy_settings_resolve() -> None:
+    resolved = make_resolved(reward_policy="ratio", reward_ratio=4, reward_magnitude=80)
+    config = resolved.config
     assert (config.reward_policy, config.reward_ratio) == ("ratio", 4)
-    assert (config.reward_magnitude, config.reward_unit) == (80.0, "pulse_ms")
-    defaults = load_config(parser.parse_args([]))
-    assert defaults.reward_policy == "per_hit"
-    assert defaults.reward_magnitude == 50.0
-    assert defaults.reward_unit == "pulse_ms"
+    assert config.reward_magnitude == 80.0
+    assert resolved.source("reward_ratio").kind == "cli"
 
-    names = {field["name"] for field in form_schema()}
-    assert {
-        "reward_policy",
-        "reward_ratio",
-        "reward_magnitude",
-        "reward_unit",
-    } <= names
+    defaults = make_resolved()
+    assert defaults.config.reward_policy == "per_hit"
+    assert defaults.config.reward_ratio == 2
+    assert defaults.config.reward_magnitude == 50.0
+    assert defaults.source("reward_magnitude").kind == "device_default"

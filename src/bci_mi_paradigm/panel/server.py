@@ -6,7 +6,7 @@ import json
 import mimetypes
 import socket
 import sys
-from collections.abc import Mapping
+from urllib.parse import parse_qs
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib import resources
@@ -14,13 +14,15 @@ from typing import TYPE_CHECKING, Any
 
 from loguru import logger
 
-from ..core.config import BaseConfig
-from ..core.paradigm import Paradigm
-from ..core.reward_config import DeviceConfigError
+from ..core.params import ConfigError
 
 if TYPE_CHECKING:
+    from ..core.config_resolve import ResolvedConfig
+    from ..core.devices import DeviceFamilies
     from ..reward.sink import RewardCatalog
-    from .state import Station
+    from .state import ExportMetadata, Station
+
+MAX_REQUEST_BYTES = 1024 * 1024
 
 class _Server(ThreadingHTTPServer):
     daemon_threads = True
@@ -88,7 +90,7 @@ def _make_handler(station: Station) -> type[BaseHTTPRequestHandler]:
         server_version = "bcimi-station"
 
         def do_GET(self) -> None:
-            path = self.path.split("?", 1)[0]
+            path, _, query = self.path.partition("?")
             try:
                 if path in ("/", "/index.html"):
                     self._send(
@@ -111,6 +113,14 @@ def _make_handler(station: Station) -> type[BaseHTTPRequestHandler]:
                     self._json(HTTPStatus.OK, station.snapshot())
                 elif path == "/api/config":
                     self._json(HTTPStatus.OK, station.config_payload())
+                elif path.startswith("/api/runs/") and path.endswith("/session-config"):
+                    run_id = path[len("/api/runs/") : -len("/session-config")]
+                    try:
+                        name, body = station.session_config_file(int(run_id))
+                    except (ValueError, KeyError, OSError) as exc:
+                        self._json(HTTPStatus.NOT_FOUND, {"error": str(exc)})
+                    else:
+                        self._download(name, body)
                 elif path == "/events":
                     self._events()
                 else:
@@ -119,7 +129,7 @@ def _make_handler(station: Station) -> type[BaseHTTPRequestHandler]:
                 return  # browser tab closed
 
         def do_POST(self) -> None:
-            path = self.path.split("?", 1)[0]
+            path, _, query = self.path.partition("?")
             try:
                 if path == "/api/start":
                     payload = self._read_json()
@@ -129,39 +139,47 @@ def _make_handler(station: Station) -> type[BaseHTTPRequestHandler]:
                     self._json(HTTPStatus.OK, {"ok": True, "stopping": stopped})
                 elif path == "/api/lsl":
                     payload = self._read_json()
-                    if payload.get("enabled", True):
-                        status = station.start_lsl_state(
-                            payload.get("stream"), payload.get("rate")
-                        )
-                    else:
-                        status = station.stop_lsl_state()
-                    self._json(HTTPStatus.OK, status)
-                elif path == "/api/reward/config/validate":
-                    settings = station.validate_reward_device_settings(self._read_json())
-                    self._json(HTTPStatus.OK, {"reward_device_config": settings})
+                    enabled = payload.get("enabled", True)
+                    if not isinstance(enabled, bool):
+                        raise ValueError("enabled must be true or false")
+                    self._json(HTTPStatus.OK, station.set_lsl_live(enabled))
+                elif path == "/api/devices/validate":
+                    self._json(HTTPStatus.OK, station.validate_devices(self._read_json()))
                 elif path == "/api/reward/test":
                     self._json(HTTPStatus.OK, station.reward_self_test(self._read_json()))
-                elif path == "/api/reward/connect":
+                elif path == "/api/config/import":
                     payload = self._read_json()
+                    content = payload.get("content")
+                    if not isinstance(content, str):
+                        raise ValueError("content must be the file text")
+                    filename = payload.get("filename") or "imported.toml"
+                    if not isinstance(filename, str):
+                        raise ValueError("filename must be a string")
                     self._json(
                         HTTPStatus.OK,
-                        station.connect_reward(
-                            payload.get("port"), payload.get("baud")
-                        ),
+                        station.import_config(filename, content.encode("utf-8")),
                     )
-                elif path == "/api/reward/disconnect":
-                    self._json(HTTPStatus.OK, station.disconnect_reward())
+                elif path == "/api/config/reset":
+                    self._json(HTTPStatus.OK, station.reset_draft())
+                elif path == "/api/config/export":
+                    fmt = (parse_qs(query).get("format") or ["session"])[0]
+                    name, text = station.export_config(self._read_json(), fmt)
+                    self._download(name, text.encode("utf-8"))
                 else:
                     self._json(HTTPStatus.NOT_FOUND, {"error": "not found"})
-            except DeviceConfigError as exc:
+            except ConfigError as exc:
                 self._json(HTTPStatus.BAD_REQUEST, {"error": str(exc), "field": exc.field})
             except (TypeError, ValueError) as exc:
                 self._json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
             except RuntimeError as exc:
                 self._json(HTTPStatus.CONFLICT, {"error": str(exc)})
+            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+                return
 
         def _read_json(self) -> dict[str, Any]:
             length = int(self.headers.get("Content-Length") or 0)
+            if length > MAX_REQUEST_BYTES:
+                raise ValueError("请求体过大")
             raw = self.rfile.read(length) if length else b"{}"
             try:
                 payload = json.loads(raw or b"{}")
@@ -197,6 +215,15 @@ def _make_handler(station: Station) -> type[BaseHTTPRequestHandler]:
                 ).encode()
             self._send(status, body, "application/json; charset=utf-8")
 
+        def _download(self, name: str, body: bytes) -> None:
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", "application/toml; charset=utf-8")
+            self.send_header("Content-Disposition", f'attachment; filename="{name}"')
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(body)
+
         def _send(self, status: HTTPStatus, body: bytes, content_type: str) -> None:
             self.send_response(status)
             self.send_header("Content-Type", content_type)
@@ -215,13 +242,13 @@ def start_station(
     host: str,
     port: int,
     *,
-    base_config: BaseConfig | None = None,
-    base_sources: Mapping[str, str] | None = None,
-    base_config_files: Mapping[str, str] | None = None,
-    paradigm: Paradigm | None = None,
+    base: ResolvedConfig,
+    families: DeviceFamilies,
     reward_catalog: RewardCatalog | None = None,
     control: bool = True,
     open_browser: bool = False,
+    locked: bool = False,
+    export_metadata: ExportMetadata | None = None,
 ) -> Station | None:
     """Start the panel; on failure log a warning and return ``None``."""
     from .state import Station, lan_ipv4_addresses
@@ -230,13 +257,13 @@ def start_station(
         station = Station(
             host,
             port,
-            base_config=base_config,
-            base_sources=base_sources,
-            base_config_files=base_config_files,
-            paradigm=paradigm,
+            base=base,
+            families=families,
             reward_catalog=reward_catalog,
             control=control,
             open_browser=open_browser,
+            locked=locked,
+            export_metadata=export_metadata,
         )
     except OSError as exc:
         logger.warning(
@@ -272,9 +299,4 @@ def start_station(
                 "  only reachable on this computer; add --dashboard-host 0.0.0.0 "
                 "to open it from another computer"
             )
-    if base_config is not None and base_config.lsl_state:
-        try:
-            station.start_lsl_state()
-        except Exception as exc:  # noqa: BLE001 - the panel still works
-            logger.warning("could not start the LSL state stream: {}", exc)
     return station

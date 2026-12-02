@@ -161,7 +161,7 @@ class Reporter:
                     "rows": self.cfg.rows,
                     "cols": self.cfg.cols,
                     "blocks": self.cfg.blocks,
-                    "trials_per_block": self.cfg.targets,
+                    "trials_per_block": self.cfg.trials,
                     "selection": self.cfg.selection,
                 },
             )
@@ -169,7 +169,7 @@ class Reporter:
     def block_start(self, now: float, block: int) -> None:
         self.markers.send(BLOCK_START, t=now, detail={"block": block})
         self._event(
-            "block_start", now, detail={"block": block, "trials": self.cfg.targets}
+            "block_start", now, detail={"block": block, "trials": self.cfg.trials}
         )
 
     def block_end(
@@ -303,7 +303,7 @@ class Reporter:
             "block {} trial {}/{} {} cell={} rt={:.3f}s misclicks={}",
             block,
             trial.index,
-            self.cfg.targets,
+            self.cfg.trials,
             trial.outcome,
             trial.cell.label,
             trial.rt,

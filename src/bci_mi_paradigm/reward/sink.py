@@ -32,31 +32,27 @@ from typing import Any, Protocol, TypeAlias
 
 from loguru import logger
 
-from ..core import reward_config
 from ..core.config import (
     BaseConfig,
     normalize_config_text,
-    parse_config_int,
+    require_int,
     validate_finite_number,
 )
+from ..core.devices import DeviceFamily
 from ..core.reward_config import (
     DEFAULT_BAUD,
     DEFAULT_PIN,
     DRY_RUN_CAPABILITIES,
     OFF_CAPABILITIES,
     SERIAL_CAPABILITIES,
-    UNIT as UNIT,
-    DeviceConfigField as DeviceConfigField,
     RewardCapabilities,
     RewardSchemas,
-    device_config_defaults as device_config_defaults,
+    reward_family,
     validate_reward_capabilities,
-    validate_reward_config,
 )
 from ..core.settings import (
-    MAX_REWARD_MAGNITUDE,
+    REWARD_UNIT,
     MAX_REWARD_PIN,
-    MIN_REWARD_MAGNITUDE,
     MIN_REWARD_PIN,
 )
 
@@ -65,10 +61,6 @@ from ..core.settings import (
 # uint16 duration in milliseconds.
 COMMAND_TIMED_TTL = 0x35
 PIN_CHAR_BASE = 97
-MIN_MAGNITUDE = MIN_REWARD_MAGNITUDE
-MAX_MAGNITUDE = MAX_REWARD_MAGNITUDE
-MIN_PIN = MIN_REWARD_PIN
-MAX_PIN = MAX_REWARD_PIN
 QUEUE_MAXSIZE = 64
 
 JsonValue: TypeAlias = (
@@ -177,7 +169,7 @@ class RewardBackend(Protocol):
 def encode_timed_ttl(pin: int, duration_ms: int) -> bytes:
     """Encode one timed-TTL pulse exactly as the pump firmware expects."""
     pin = _validate_pin(pin)
-    duration_ms = parse_config_int(duration_ms, "duration_ms")
+    duration_ms = require_int(duration_ms, "duration_ms")
     if not 1 <= duration_ms <= 65535:
         raise ValueError("duration_ms must be between 1 and 65535")
     return bytes((COMMAND_TIMED_TTL, PIN_CHAR_BASE + pin)) + struct.pack(
@@ -191,7 +183,7 @@ def format_packet(packet: bytes) -> str:
 
 
 def _validate_magnitude(
-    magnitude: float, minimum: float, maximum: float, unit: str = UNIT
+    magnitude: float, minimum: float, maximum: float, unit: str = REWARD_UNIT
 ) -> None:
     value = validate_finite_number(magnitude, "reward_magnitude")
     if not minimum <= value <= maximum:
@@ -202,10 +194,10 @@ def _validate_magnitude(
 
 
 def _validate_pin(pin: int) -> int:
-    value = parse_config_int(pin, "reward_pin")
-    if not MIN_PIN <= value <= MAX_PIN:
+    value = require_int(pin, "reward_devices.serial.pin")
+    if not MIN_REWARD_PIN <= value <= MAX_REWARD_PIN:
         raise ValueError(
-            f"reward_pin must be between {MIN_PIN} and {MAX_PIN}"
+            f"reward_devices.serial.pin must be between {MIN_REWARD_PIN} and {MAX_REWARD_PIN}"
         )
     return value
 
@@ -303,9 +295,9 @@ class SerialRewardBackend:
         close_timeout: float = 2.0,
         open_timeout: float = 2.0,
     ) -> None:
-        port = normalize_config_text(port, "reward_port")
+        port = normalize_config_text(port, "reward_devices.serial.port")
         self.port = port
-        self.baud = parse_config_int(baud, "reward_baud")
+        self.baud = require_int(baud, "reward_devices.serial.baud")
         self.pin = _validate_pin(pin)
         self.queued = 0
         self.dispatched = 0
@@ -568,11 +560,22 @@ class RewardCatalog:
     def schemas(self) -> RewardSchemas:
         return self._schemas
 
+    def family(self) -> DeviceFamily:
+        """The reward device family used by the resolver, CLI and panel."""
+        return reward_family(self._schemas)
+
     def create(self, config: BaseConfig, directory: Path | None = None) -> RewardBackend:
-        """Validate configuration, create a backend, and transfer its ownership."""
+        """Create the backend for an already-resolved configuration.
+
+        ``config`` comes from :func:`~bci_mi_paradigm.core.config_resolve.resolve`,
+        which has validated the selected device's parameters and magnitude.
+        """
         kind = config.reward
-        _, device_config = validate_reward_config(config, self.schemas)
-        registration = self._registrations[kind]
+        try:
+            registration = self._registrations[kind]
+        except KeyError:
+            raise ValueError(f"unknown reward device: {kind!r}") from None
+        device_config = dict(config.device("reward"))
         try:
             backend = registration.factory(config, device_config, directory)
         except Exception as exc:
@@ -652,9 +655,9 @@ def use_reward_catalog(catalog: RewardCatalog) -> Iterator[None]:
 
 
 def _build_serial(config: Any, device_config: dict[str, Any], directory: Path | None) -> RewardBackend:
-    port = str(device_config["reward_port"])
-    baud = int(device_config["reward_baud"])
-    pin = int(device_config["reward_pin"])
+    port = str(device_config["port"])
+    baud = int(device_config["baud"])
+    pin = int(device_config["pin"])
     try:
         return SerialRewardBackend(port, baud, pin=pin)
     except Exception as exc:  # noqa: BLE001 - report, but never silently degrade
@@ -684,30 +687,6 @@ def build_reward_backend(
 ) -> RewardBackend:
     """Build the one session-owned backend selected by the configuration."""
     return get_reward_catalog().create(config, directory)
-
-
-def reward_capabilities(kind: str) -> RewardCapabilities:
-    return reward_config.reward_capabilities(kind, get_reward_catalog().schemas)
-
-
-def reward_devices() -> tuple[str, ...]:
-    return reward_config.reward_devices(get_reward_catalog().schemas)
-
-
-def reward_device_schemas() -> dict[str, dict[str, Any]]:
-    return reward_config.reward_device_schemas(get_reward_catalog().schemas)
-
-
-def reward_form_schemas() -> dict[str, dict[str, Any]]:
-    return reward_config.reward_form_schemas(get_reward_catalog().schemas)
-
-
-def validate_device_config(kind: str, values: Mapping[str, Any] | None) -> dict[str, Any]:
-    return reward_config.validate_device_config(kind, values, get_reward_catalog().schemas)
-
-
-def validate_reward_selection(kind: str, unit: str, magnitude: float) -> None:
-    reward_config.validate_reward_selection(kind, unit, magnitude, get_reward_catalog().schemas)
 
 
 def _open_serial(port: str, baud: int, write_timeout: float) -> Any:

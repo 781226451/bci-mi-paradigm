@@ -23,6 +23,7 @@ import ProgressCard from "@/components/ProgressCard.vue";
 import RtChart from "@/components/RtChart.vue";
 import TrialTable from "@/components/TrialTable.vue";
 import { fmt, phaseLabel } from "@/lib/format";
+import { describeDevice, form } from "@/stores/config";
 import { connect, disconnect, station } from "@/stores/station";
 
 const cfg = computed(() => station.state.config ?? {});
@@ -69,32 +70,30 @@ const paradigmLabel = computed(() => {
   return `${paradigm.title}（${paradigm.name}）`;
 });
 
+function sessionDevice(family: string): string {
+  const config = cfg.value;
+  const kind = String(config[family] ?? "");
+  if (!kind) return "–";
+  const sections = (config[`${family}_devices`] ?? {}) as Record<string, Record<string, unknown>>;
+  const params = sections[kind] ?? {};
+  if (form.families[family]?.devices[kind]) {
+    return describeDevice(family, kind, params);
+  }
+  const text = Object.entries(params).map(([key, value]) => `${key} ${String(value)}`);
+  return text.length ? `${kind} · ${text.join(" · ")}` : kind;
+}
+
 const info = computed(() => {
   const config = cfg.value;
-  const deviceConfig = (config.reward_device_config ?? {}) as Record<
-    string,
-    any
-  >;
-  const reward =
-    config.reward === "serial"
-      ? (deviceConfig.reward_port ?? config.reward_port)
-        ? `串口 ${deviceConfig.reward_port ?? config.reward_port} @ ${deviceConfig.reward_baud ?? config.reward_baud}（运行时打开）`
-        : "串口（未配置）"
-      : config.reward === "test"
-        ? "test（不占用串口）"
-        : config.reward === "off"
-          ? "关闭"
-          : config.reward
-            ? `${config.reward}（设备后端初始化）`
-            : "–";
   return [
     ["Grid", station.state.grid ? `${station.state.grid.rows} × ${station.state.grid.cols}` : "–"],
-    ["Block × Trial", `${config.blocks ?? 1} × ${config.targets ?? 0}`],
-    ["输入 / 选择", `${config.input ?? "–"} / ${config.selection ?? "–"}`],
+    ["Block × Trial", `${config.blocks ?? 1} × ${config.trials ?? 0}`],
+    ["输入", sessionDevice("input")],
+    ["选择方式", String(config.selection ?? "–")],
     ["Trial 间休息", `${fmt(config.iti)} s`],
     ["Block 间休息", `${fmt(config.block_rest, 1)} s`],
     ["LSL 标记", config.lsl ? String(config.lsl_stream ?? "") : "关闭"],
-    ["奖励", reward],
+    ["奖励", sessionDevice("reward")],
     ["数据目录", String(station.state.data_dir ?? "–")],
     ["错误", String(station.state.error ?? "–")],
   ];

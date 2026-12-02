@@ -1,13 +1,21 @@
 import { expect, test } from "@playwright/test";
 
-import { choose, numberInput, toggle } from "./helpers";
+import { choose, numberInput, resetDraft, toggle } from "./helpers";
+
+test.beforeEach(async ({ request }) => {
+  await resetDraft(request);
+});
+
+test.afterAll(async ({ request }) => {
+  await resetDraft(request);
+});
 
 test("a short demo run completes and fills the tables", async ({ page }) => {
   await page.goto("/");
 
   await choose(page, "input", "demo");
   await numberInput(page, "blocks", "1");
-  await numberInput(page, "targets", "3");
+  await numberInput(page, "trials", "3");
   await numberInput(page, "countdown_seconds", "0");
   await numberInput(page, "iti", "0.1");
   await toggle(page, "fullscreen", false);
@@ -19,31 +27,47 @@ test("a short demo run completes and fills the tables", async ({ page }) => {
   // Parameters lock while the session runs.
   await expect(page.getByRole("button", { name: "中止" })).toBeEnabled();
   await expect(page.getByRole("button", { name: "启动实验" })).toBeDisabled();
+  await expect(page.locator("[data-field=trials] input")).toBeDisabled();
+  await expect(page.locator(".progress")).toContainText("/ 3");
 
   // Three demo trials finish by themselves; the KPI card then shows 3 hits.
   await expect(page.locator('[data-kpi="命中"] .value')).toHaveText("3", {
     timeout: 60_000,
   });
-  await expect(page.locator('[data-kpi="已下发"] .value')).toHaveText("3");
+  await expect(page.locator('[data-kpi="已模拟发放奖励"] .value')).toHaveText("3");
   await expect(page.locator("table tbody tr").first()).toBeVisible();
   // The neutral start banner must disappear once the session is running.
   await expect(page.locator(".n-alert.msg")).toHaveCount(0);
 
   // The run goes back to idle on its own (auto-exit) and unlocks the form.
   await expect(page.getByRole("button", { name: "启动实验" })).toBeEnabled({ timeout: 60_000 });
-  await expect(page.locator(".device[data-device=reward] .status")).toContainText("test 模式");
+  await expect(page.locator(".device[data-device=reward] .status")).toContainText("模拟");
 
-  // The finished run is listed in the history card.
+  // The run became the draft: its values are kept with their web source.
+  await expect(page.locator("[data-field=trials] input")).toHaveValue("3");
+  await expect(page.locator("[data-field=trials] .source")).toHaveText("WebUI");
+  const session = page.locator(".n-card", { hasText: "会话信息" });
+  await expect(session).toContainText("1 × 3");
+  await expect(session).toContainText("模拟（仅记录）");
+
+  // The finished run is listed in the history card with its snapshot.
   const history = page.locator(".n-card", { hasText: "历史运行" });
   await expect(history.locator("table tbody tr")).toHaveCount(1);
   await expect(history.locator("table tbody tr")).toContainText("完成");
+  const link = history.getByRole("link", { name: "下载配置" });
+  const href = await link.getAttribute("href");
+  expect(href).toMatch(/^\/api\/runs\/\d+\/session-config$/);
+  const snapshot = await page.request.get(href!);
+  expect(snapshot.ok()).toBe(true);
+  expect(snapshot.headers()["content-disposition"]).toContain("session-config.toml");
+  expect(await snapshot.text()).toContain("trials = 3");
 
   // The panel computes the block BPS itself; it must agree with the server.
   const bpsText = await page.locator('[data-kpi="本 block BPS"] .value').textContent();
   const bps = Number(bpsText);
-  const snapshot = await page.evaluate(async () => (await fetch("/api/state")).json());
+  const state = await page.evaluate(async () => (await fetch("/api/state")).json());
   expect(bps).toBeGreaterThan(0);
-  expect(Math.abs(bps - snapshot.state.block_bps)).toBeLessThan(0.05);
+  expect(Math.abs(bps - state.state.block_bps)).toBeLessThan(0.05);
 });
 
 test("a rejected start keeps the form usable and shows the error", async ({ page }) => {
@@ -51,14 +75,15 @@ test("a rejected start keeps the form usable and shows the error", async ({ page
     route.fulfill({
       status: 400,
       contentType: "application/json",
-      body: JSON.stringify({ error: "targets must be >= 1" }),
+      body: JSON.stringify({ error: "trials: must be >= 1, got 0", field: "trials" }),
     }),
   );
 
   await page.goto("/");
   await page.getByRole("button", { name: "启动实验" }).click();
 
-  await expect(page.locator(".n-alert")).toContainText("targets must be >= 1");
+  await expect(page.locator(".n-alert")).toContainText("trials: must be >= 1");
   await expect(page.getByRole("button", { name: "启动实验" })).toBeEnabled();
-  await expect(page.locator("[data-field=targets] input")).toBeEnabled();
+  await expect(page.locator("[data-field=trials] input")).toBeEnabled();
+  await expect(page.locator("[data-field=trials] .n-form-item-blank--error")).toHaveCount(1);
 });

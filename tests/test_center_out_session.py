@@ -7,7 +7,7 @@ import random
 
 import pytest
 
-from bci_mi_paradigm.paradigms.center_out.config import CenterOutConfig
+from conftest import make_config
 from bci_mi_paradigm.paradigms.center_out.geometry import Field
 from bci_mi_paradigm.paradigms.center_out.session import Phase, SessionEngine
 
@@ -23,8 +23,7 @@ def make_engine(**overrides: object) -> SessionEngine:
         "seed": 7,
     }
     values.update(overrides)
-    config = CenterOutConfig(**values)  # type: ignore[arg-type]
-    config.validate()
+    config = make_config("center_out", **values)
     field = Field.create(
         1280,
         800,

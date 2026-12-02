@@ -20,11 +20,10 @@ from psychopy import core, event
 
 from ...core.i18n import Strings
 from ...core.monitor import NullMonitor, SessionMonitor
-from ...core.reward_config import resolve_reward_config
 from ...presentation.themes import get_theme
-from ...presentation.window import create_window
+from ...presentation.window import create_window, window_state
 from ...recording.markers import MarkerSink, build_marker_sink
-from ...reward.sink import get_reward_catalog
+from ...recording.recorder import startup_stage
 from ...velocity_inputs.router import InputReader
 from .config import CenterOutConfig
 from .geometry import Field
@@ -68,8 +67,11 @@ class CenterOutApp:
         self.strings = Strings(config.language, CENTER_OUT_STRINGS)
         self.theme = get_theme(config.theme)
 
-        self.win = create_window(config)
+        with startup_stage(recorder, "window"):
+            self.win = create_window(config)
         width, height = (int(v) for v in self.win.size)
+        if recorder is not None:
+            recorder.window_opened(**window_state(self.win, config))
         try:
             self.field = Field.create(
                 width,
@@ -101,19 +103,22 @@ class CenterOutApp:
         self.stimuli.configure_intro_texts(config)
         self.renderer = Renderer(self.win, self.field, self.stimuli, self.theme)
         try:
-            self.input = InputReader(self.win, self.field, config)
+            with startup_stage(recorder, "input"):
+                self.input = InputReader(self.win, self.field, config)
         except BaseException:
             self.win.close()
             raise
         try:
-            self.reporter = Reporter(
-                config,
-                self.field,
-                recorder=recorder,
-                marker_sink=marker_sink,
-                monitor=self.monitor,
-            )
+            with startup_stage(recorder, "reward"):
+                self.reporter = Reporter(
+                    config,
+                    self.field,
+                    recorder=recorder,
+                    marker_sink=marker_sink,
+                    monitor=self.monitor,
+                )
         except BaseException:
+            self.input.close()
             self.win.close()
             raise
 
@@ -621,8 +626,8 @@ def run_center_out_session(
     monitor: SessionMonitor | None = None,
 ) -> dict[str, Any]:
     """Run one center-out session and return its summary."""
-    config, _ = resolve_reward_config(config, schemas=get_reward_catalog().schemas)
-    marker_sink = build_marker_sink(config)
+    with startup_stage(recorder, "markers"):
+        marker_sink = build_marker_sink(config)
     try:
         app = CenterOutApp(
             config,

@@ -51,9 +51,9 @@ export interface ExperimentConfigView {
   reward_policy?: string;
   reward_ratio?: number;
   reward_magnitude?: number;
-  reward_unit?: string;
-  reward_port?: string;
-  reward_baud?: number;
+  /** device kind -> parameters (only configured devices). */
+  input_devices?: Record<string, Record<string, unknown>>;
+  reward_devices?: Record<string, Record<string, unknown>>;
   lsl?: boolean;
   lsl_stream?: string;
   [key: string]: unknown;
@@ -122,12 +122,16 @@ export interface RunResult {
   cols?: number;
   hits: number | null;
   attempts: number | null;
+  session_id?: string;
   data_dir: string;
+  error?: string | null;
 }
 
 export interface LslStatus {
+  /** Running: the stream is open; idle: the draft lsl_state value. */
   enabled: boolean;
   live: boolean;
+  running: boolean;
   stream: string;
   rate: number;
   sent: number;
@@ -136,9 +140,9 @@ export interface LslStatus {
 }
 
 export interface RewardDeviceStatus {
-  session_owned: boolean;
-  port: string;
-  baud: number;
+  /** Reward device of the current run (idle: the draft) and its parameters. */
+  kind: string;
+  params: Record<string, unknown>;
   error: string | null;
   ports: { device: string; description: string }[];
 }
@@ -148,6 +152,7 @@ export interface Snapshot {
   server_time: number;
   status: string;
   control: boolean;
+  locked?: boolean;
   paradigm?: ParadigmInfo | null;
   state: StationState;
   trial_offset: number;

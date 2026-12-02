@@ -21,11 +21,10 @@ from psychopy import core, event
 
 from ...core.i18n import Strings
 from ...core.monitor import NullMonitor, SessionMonitor
-from ...core.reward_config import resolve_reward_config
 from ...presentation.themes import get_theme
-from ...presentation.window import create_window
+from ...presentation.window import create_window, window_state
 from ...recording.markers import MarkerSink, build_marker_sink
-from ...reward.sink import get_reward_catalog
+from ...recording.recorder import startup_stage
 from ...velocity_inputs.router import InputReader
 from .config import WebGridConfig
 from .geometry import Cell, Layout
@@ -61,8 +60,11 @@ class WebGridApp:
         self.strings = Strings(config.language, WEB_GRID_STRINGS)
         self.theme = get_theme(config.theme)
 
-        self.win = create_window(config)
+        with startup_stage(recorder, "window"):
+            self.win = create_window(config)
         width, height = (int(v) for v in self.win.size)
+        if recorder is not None:
+            recorder.window_opened(**window_state(self.win, config))
         try:
             self.layout = Layout.create(
                 width,
@@ -97,19 +99,24 @@ class WebGridApp:
             self.layout.clamp_to_board_px if config.clamp_cursor_to_grid else None
         )
         try:
-            self.input = InputReader(self.win, self.layout, config, clamp_px=clamp_px)
+            with startup_stage(recorder, "input"):
+                self.input = InputReader(
+                    self.win, self.layout, config, clamp_px=clamp_px
+                )
         except BaseException:
             self.win.close()
             raise
         try:
-            self.reporter = Reporter(
-                config,
-                self.layout,
-                recorder=recorder,
-                marker_sink=marker_sink,
-                monitor=self.monitor,
-            )
+            with startup_stage(recorder, "reward"):
+                self.reporter = Reporter(
+                    config,
+                    self.layout,
+                    recorder=recorder,
+                    marker_sink=marker_sink,
+                    monitor=self.monitor,
+                )
         except BaseException:
+            self.input.close()
             self.win.close()
             raise
 
@@ -330,7 +337,7 @@ class WebGridApp:
             "block {}/{} started: {} trials on a {}x{} grid",
             self.block,
             self.cfg.blocks,
-            self.cfg.targets,
+            self.cfg.trials,
             self.cfg.rows,
             self.cfg.cols,
         )
@@ -539,7 +546,7 @@ class WebGridApp:
                 "blocks_completed": sum(
                     1 for block in self._block_results if not block["aborted"]
                 ),
-                "trials_per_block": self.cfg.targets,
+                "trials_per_block": self.cfg.trials,
                 "blocks": self._block_results,
                 "paradigm": PARADIGM.name,
                 "subject": self.cfg.subject,
@@ -594,8 +601,8 @@ def run_grid_session(
     monitor: SessionMonitor | None = None,
 ) -> dict[str, Any]:
     """Run one grid session and return its summary."""
-    config, _ = resolve_reward_config(config, schemas=get_reward_catalog().schemas)
-    marker_sink = build_marker_sink(config)
+    with startup_stage(recorder, "markers"):
+        marker_sink = build_marker_sink(config)
     try:
         app = WebGridApp(
             config,

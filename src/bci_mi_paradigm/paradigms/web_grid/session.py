@@ -299,7 +299,7 @@ class SessionEngine:
             and now - self.session_start >= self.config.max_seconds
         ):
             return True
-        return self.stats.attempts >= self.config.targets
+        return self.stats.attempts >= self.config.trials
 
     def _end(self, now: float) -> None:
         self.phase = Phase.DONE

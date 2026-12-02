@@ -1,8 +1,21 @@
-"""Panel state: the run queue, the live snapshot and the per-run view.
+"""Panel state: the draft configuration, the run queue and the live snapshot.
 
 The HTTP server (see :mod:`.server`) only reads and writes this object; the
 render loop talks to it through :class:`SessionView`.  Everything is guarded
 by one condition variable, so the render loop never blocks on the network.
+
+Configuration lives on the server as a *draft* (a
+:class:`~bci_mi_paradigm.core.config_resolve.ResolvedConfig`):
+
+* it starts as the process configuration (``base``);
+* every run replaces it with that run's configuration, so an unchanged form
+  starts the next run with the same values and the same sources;
+* importing a file layers the file over it (sources ``import``);
+* ``reset`` restores ``base``.
+
+The page submits only what the user changed relative to the draft; the
+server layers those edits over it with the same resolver the command line
+uses.
 """
 
 from __future__ import annotations
@@ -14,46 +27,48 @@ import time
 import webbrowser
 from collections import deque
 from collections.abc import Callable, Mapping
-from dataclasses import replace
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
 from loguru import logger
 
-from ..core.config import BaseConfig, parse_config_int
-from ..core.paradigm import Paradigm
-from ..core.reward_config import (
-    SERIAL_CONFIG_FIELDS,
-    device_config_defaults,
-    resolve_reward_config,
-    reward_device_configs,
-    reward_device_schemas,
-    reward_form_schemas,
-    reward_selection_defaults,
-    validate_device_config,
+from ..core.config_io import (
+    EXPORT_KIND,
+    SESSION_CONFIG_NAME,
+    SESSION_KIND,
+    classify_table,
+    dumps_toml,
+    parse_session_document,
+    read_toml_bytes,
+    session_document,
+    split_table,
 )
-from ..core.settings import (
-    DEFAULT_SOURCE,
-    SCOPE_BOOTSTRAP,
-    SOURCE_WEBUI,
+from ..core.config_resolve import (
+    IMPORT,
+    PANEL_SCOPES,
+    WEBUI,
+    FileRef,
+    Layer,
+    ResolvedConfig,
+    resolve,
 )
-from ..paradigms import get_paradigm
+from ..core.devices import DeviceFamilies
+from ..core.params import BOOTSTRAP, DEVICE, EXPERIMENT, ConfigError, config_param_map, plain, section_field
+from ..core.config_io import sha256_bytes
 from ..reward.sink import DeliveryStatus, RewardCatalog, get_reward_catalog, serial_ports, use_reward_catalog
 from ..reward.system import log_simulated_reward
 from .lsl_state import LslStatePublisher
-from .schema import coerce_params, fields_by_name, form_groups, form_schema
+from .schema import form_field_names, form_schema
 from .server import _make_handler, _Server
 
-# Experiment fields shared by the device dialog and the reward self-test.
-_REWARD_CONFIG_KEYS = (
-    "reward",
-    "reward_magnitude",
-    "reward_unit",
-)
+MAX_IMPORT_BYTES = 256 * 1024
 
 # Addresses that make the server listen on every interface / only on loopback.
 _WILDCARD_HOSTS = frozenset({"", "0.0.0.0", "::", "[::]"})
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1", "[::1]"})
+
+ExportMetadata = Callable[[], Mapping[str, Any]]
 
 
 def is_wildcard(host: str) -> bool:
@@ -93,6 +108,10 @@ def lan_ipv4_addresses() -> list[str]:
     return found
 
 
+def _default_export_metadata() -> dict[str, Any]:
+    return {"created_utc": datetime.now(UTC).isoformat(timespec="milliseconds")}
+
+
 class Station:
     """Control panel server plus the shared state it publishes."""
 
@@ -104,71 +123,46 @@ class Station:
         host: str = "127.0.0.1",
         port: int = 8765,
         *,
-        base_config: BaseConfig | None = None,
-        base_sources: Mapping[str, str] | None = None,
-        base_config_files: Mapping[str, str] | None = None,
-        paradigm: Paradigm | None = None,
+        base: ResolvedConfig,
+        families: DeviceFamilies,
         reward_catalog: RewardCatalog | None = None,
         control: bool = True,
         open_browser: bool = False,
+        locked: bool = False,
+        export_metadata: ExportMetadata | None = None,
     ) -> None:
-        self.paradigm = paradigm or get_paradigm()
+        self.paradigm = base.paradigm
+        self.families = families
         self.reward_catalog = reward_catalog or get_reward_catalog()
-        self._fields = fields_by_name(self.paradigm, reward_schemas=self.reward_catalog.schemas)
-        self._groups = form_groups(self.paradigm)
-        self.base_config = base_config or self.paradigm.config_class()
-        if not isinstance(self.base_config, self.paradigm.config_class):
-            raise TypeError(
-                f"{type(self.base_config).__name__} is not the config class of "
-                f"paradigm {self.paradigm.name!r} "
-                f"({self.paradigm.config_class.__name__})"
-            )
-        source_fields = (*self.paradigm.field_scopes, *SERIAL_CONFIG_FIELDS)
-        self.base_sources = {
-            name: (base_sources or {}).get(name, DEFAULT_SOURCE)
-            for name in source_fields
-        }
-        self.base_config_files = {
-            name: str(path)
-            for name, path in (base_config_files or {}).items()
-            if name in source_fields
-        }
+        self.base = base
         self.control = control
+        self.locked = locked
+        self._export_metadata = export_metadata or _default_export_metadata
+        self._params = config_param_map(self.paradigm.config_class)
+        self._form_fields = tuple(form_field_names(self.paradigm))
         self._cond = threading.Condition()
         self._version = 0
         self._closed = False
         self._status = "idle"  # idle | running | stopping
+        self._draft = base
+        # Bumped whenever the draft is replaced: a request that resolved over
+        # an older draft must not overwrite a newer one.
+        self._draft_version = 0
         self._session: dict[str, Any] = {}
         self._trials: list[dict[str, Any]] = []
         self._blocks: list[dict[str, Any]] = []
         self._logs: deque[tuple[int, str]] = deque(maxlen=400)
         self._log_seq = 0
-        self._pending: list[
-            tuple[BaseConfig, str, dict[str, str], dict[str, str]]
-        ] = []
+        self._pending: list[tuple[ResolvedConfig, str]] = []
         self._stop = threading.Event()
         self._current: dict[str, Any] | None = None
         self._runs: list[dict[str, Any]] = []
         self._run_counter = 0
         self._sink_id: int | None = None
-        self._last_params: dict[str, Any] = {}
-        self._last_reward_device_config: dict[str, Any] | None = None
-        self._last_sources: dict[str, str] = {}
-        self._last_config_files: dict[str, str] | None = None
         self._lsl_publisher: LslStatePublisher | None = None
-        self._lsl_armed = False
-        self._lsl_name = self.base_config.lsl_state_stream
-        self._lsl_rate = self.base_config.lsl_state_rate
         self._lsl_sent = 0
         self._lsl_error: str | None = None
         self._lsl_counts = {"hits": 0, "timeouts": 0, "misclicks": 0}
-        configured_devices = {"serial": {}, self.base_config.reward: {}}
-        configured_devices.update(reward_device_configs(self.base_config, self.reward_catalog.schemas))
-        self._base_reward_device_configs = {
-            kind: {**device_config_defaults(kind, self.reward_catalog.schemas), **values}
-            for kind, values in configured_devices.items()
-        }
-        self._reward_port, self._reward_baud = self._startup_reward_serial()
         self._reward_error: str | None = None
 
         self._server = _Server((host, port), _make_handler(self))
@@ -194,11 +188,7 @@ class Station:
 
     @property
     def lan_urls(self) -> list[str]:
-        """URLs a browser on another computer can use.
-
-        Empty when the panel only listens on loopback; the default-route
-        address comes first.
-        """
+        """URLs a browser on another computer can use (empty on loopback)."""
         if not self._wildcard:
             return []
         return [f"http://{address}:{self.port}/" for address in lan_ipv4_addresses()]
@@ -210,6 +200,27 @@ class Station:
     @property
     def is_loopback(self) -> bool:
         return self._loopback
+
+    @property
+    def draft(self) -> ResolvedConfig:
+        with self._cond:
+            return self._draft
+
+    def _draft_state(self) -> tuple[ResolvedConfig, int]:
+        with self._cond:
+            return self._draft, self._draft_version
+
+    def _set_draft(self, resolved: ResolvedConfig) -> None:
+        """Replace the draft; the caller holds the lock."""
+        if resolved is not self._draft:
+            self._draft = resolved
+            self._draft_version += 1
+        self._bump()
+
+    def _check_draft_version(self, version: int) -> None:
+        """The caller holds the lock."""
+        if version != self._draft_version:
+            raise RuntimeError("参数草稿已被其他操作更新（例如实验已启动或导入了文件），请刷新后重试")
 
     def attach_logs(self, level: str = "INFO") -> None:
         """Mirror loguru output into the page's log panel."""
@@ -227,28 +238,195 @@ class Station:
             self._logs.append((self._log_seq, line))
             self._bump()
 
-    # --- control (called from HTTP threads) -------------------------------
-    def request_start(
-        self,
-        config: BaseConfig,
-        source: str = "web",
-        *,
-        sources: Mapping[str, str] | None = None,
-        config_files: Mapping[str, str] | None = None,
-    ) -> None:
+    def _require_control(self) -> None:
+        if not self.control:
+            raise RuntimeError("此页面为只读监控")
+
+    def _require_unlocked(self) -> None:
+        if self.locked:
+            raise RuntimeError("按快照重跑：参数已锁定，只能启动或中止")
+
+    # --- configuration ----------------------------------------------------
+    def _edit_layer(self, payload: Mapping[str, Any]) -> Layer | None:
+        """The page's edits (``{"values": {...}, "devices": {family: {...}}}``)."""
+        if not isinstance(payload, Mapping):
+            raise ValueError("请求体必须是 JSON 对象")
+        unknown = sorted(set(payload) - {"values", "devices"})
+        if unknown:
+            raise ValueError(f"未知请求字段: {', '.join(unknown)}")
+        values = payload.get("values") or {}
+        devices = payload.get("devices") or {}
+        if not isinstance(values, Mapping) or not isinstance(devices, Mapping):
+            raise ValueError("values 与 devices 必须是对象")
+        layer_values: dict[str, Any] = dict(values)
+        for family, sections in devices.items():
+            if family not in self.families.families:
+                raise ConfigError(f"unknown device family {family!r}", path="devices")
+            layer_values[section_field(family)] = sections
+        if not layer_values:
+            return None
+        return Layer(WEBUI, layer_values, "web form", PANEL_SCOPES)
+
+    def resolve_edits(
+        self, payload: Mapping[str, Any], *, draft: ResolvedConfig | None = None
+    ) -> ResolvedConfig:
+        """The draft (or ``draft``) with the page's edits applied; nothing is stored."""
+        layer = self._edit_layer(payload)
+        draft = draft if draft is not None else self.draft
+        if layer is None:
+            return draft
+        if self.locked:
+            raise RuntimeError("按快照重跑：参数已锁定，只能启动或中止")
+        return resolve(self.paradigm, self.families, [layer], base=draft)
+
+    def config_payload(self) -> dict[str, Any]:
+        """Form schema, the draft's values and sources, and panel flags."""
+        draft = self.draft
         with self._cond:
-            if self._status != "idle":
-                raise RuntimeError("已有实验在运行，请先中止或等待结束")
-            merged_sources = dict(self.base_sources)
-            if sources is not None:
-                merged_sources.update(sources)
-            files = (
-                dict(config_files)
-                if config_files is not None
-                else dict(self.base_config_files)
-            )
-            self._pending.append((config, source, merged_sources, files))
-            self._cond.notify_all()
+            busy = self._status != "idle"
+        config = draft.config.to_dict()
+        families = [section_field(family.name) for family in self.families]
+        return {
+            "paradigm": {
+                "name": self.paradigm.name,
+                "title": self.paradigm.title,
+                "description": self.paradigm.description,
+            },
+            "schema": form_schema(self.paradigm, self.families),
+            "values": {key: value for key, value in config.items() if key not in families},
+            "devices": {family.name: config[section_field(family.name)] for family in self.families},
+            "sources": {path: source.text() for path, source in draft.sources.items()},
+            "files": {
+                key: {"path": ref.path, "sha256": ref.sha256} for key, ref in draft.files.items()
+            },
+            "editable": {
+                name: not self.locked and self._params[name].scope != BOOTSTRAP
+                for name in self._form_fields
+            },
+            "locked": self.locked,
+            "replay_of": (
+                {
+                    "session_id": draft.replay_of.session_id,
+                    "path": draft.replay_of.path,
+                }
+                if draft.replay_of is not None
+                else None
+            ),
+            "busy": busy,
+            "control": self.control,
+            "options": {"serial_ports": serial_ports()},
+        }
+
+    def reset_draft(self) -> dict[str, Any]:
+        self._require_control()
+        self._require_unlocked()
+        with self._cond:
+            self._set_draft(self.base)
+        return self.config_payload()
+
+    def import_config(self, filename: str, data: bytes) -> dict[str, Any]:
+        """Layer an uploaded TOML file over the draft."""
+        self._require_control()
+        self._require_unlocked()
+        if len(data) > MAX_IMPORT_BYTES:
+            raise ValueError(f"文件过大（上限 {MAX_IMPORT_BYTES // 1024} KB）")
+        name = Path(filename or "imported.toml").name
+        table = read_toml_bytes(data, name)
+        kind = classify_table(self.paradigm.config_class, table)
+        if kind == SESSION_KIND:
+            document = parse_session_document(data, name)
+            if document.paradigm != self.paradigm.name:
+                raise ValueError(
+                    f"{name} 记录的是 {document.paradigm!r} 范式，当前面板为 {self.paradigm.name!r}"
+                )
+            values = dict(document.config)
+            scopes = PANEL_SCOPES
+        else:
+            values = dict(table)
+            scopes = frozenset({DEVICE}) if kind == DEVICE else frozenset({EXPERIMENT})
+        ignored = sorted(
+            key for key in values if key in self._params and self._params[key].scope == BOOTSTRAP
+        )
+        for key in ignored:
+            values.pop(key)
+        layer = Layer(IMPORT, values, name, scopes, FileRef(name, sha256_bytes(data)))
+        draft, version = self._draft_state()
+        resolved = resolve(self.paradigm, self.families, [layer], base=draft)
+        with self._cond:
+            self._check_draft_version(version)
+            self._set_draft(resolved)
+        logger.info("imported {} ({} file, {} key(s))", name, kind, len(values))
+        return {"ok": True, "kind": kind, "ignored": ignored, "config": self.config_payload()}
+
+    def export_config(self, payload: Mapping[str, Any], fmt: str) -> tuple[str, str]:
+        """``(filename, TOML text)`` for the draft plus the page's edits."""
+        resolved = self.resolve_edits(payload)
+        table = resolved.config.to_dict()
+        experiment, device = split_table(self.paradigm.config_class, table)
+        if fmt == "experiment":
+            return "experiment.toml", dumps_toml(experiment)
+        if fmt == "device":
+            return "devices.toml", dumps_toml(device)
+        if fmt == "session":
+            meta = {**dict(self._export_metadata()), "kind": EXPORT_KIND}
+            return SESSION_CONFIG_NAME, dumps_toml(session_document(resolved, meta))
+        raise ValueError("format 必须是 experiment、device 或 session")
+
+    def validate_devices(self, payload: Mapping[str, Any]) -> dict[str, Any]:
+        """Validate a device dialog without opening hardware or changing the draft."""
+        self._require_control()
+        resolved = self.resolve_edits(payload)
+        config = resolved.config
+        return {
+            family.name: {
+                "kind": getattr(config, family.name),
+                "params": plain(config.device(family.name)),
+            }
+            for family in self.families
+        }
+
+    def session_config_file(self, run_id: int) -> tuple[str, bytes]:
+        """The ``session-config.toml`` of one finished or running run."""
+        with self._cond:
+            record = next((run for run in self._runs if run["id"] == run_id), None)
+            if record is None and self._current is not None and self._current["id"] == run_id:
+                record = {"data_dir": self._session.get("data_dir", "")}
+        if record is None or not record.get("data_dir"):
+            raise KeyError(f"run {run_id} has no session directory")
+        path = Path(record["data_dir"]) / SESSION_CONFIG_NAME
+        return path.name, path.read_bytes()
+
+    # --- control (called from HTTP threads) -------------------------------
+    def request_start(self, resolved: ResolvedConfig, source: str = "web") -> None:
+        with self._cond:
+            self._queue(resolved, source)
+
+    def _queue(self, resolved: ResolvedConfig, source: str) -> None:
+        """Queue a run; it becomes the draft at once.  The caller holds the lock.
+
+        Updating the draft here, not when the run loop picks the request up,
+        keeps an import made in between from being overwritten later.
+        """
+        if self._status != "idle" or self._pending:
+            # A second click before the run loop picks up the first request
+            # must not queue a second session.
+            raise RuntimeError("已有实验在运行或等待启动，请先中止或等待结束")
+        self._pending.append((resolved, source))
+        if not self.locked:
+            self._set_draft(resolved)
+        self._cond.notify_all()
+
+    def start(self, payload: Mapping[str, Any]) -> dict[str, Any]:
+        """Resolve the page's edits over the draft and queue a run (HTTP thread)."""
+        self._require_control()
+        if self.locked and (payload.get("values") or payload.get("devices")):
+            raise RuntimeError("按快照重跑：参数已锁定，只能启动或中止")
+        draft, version = self._draft_state()
+        resolved = self.resolve_edits(payload, draft=draft)
+        with self._cond:
+            self._check_draft_version(version)
+            self._queue(resolved, "web")
+        return resolved.config.to_dict()
 
     def request_stop(self) -> bool:
         with self._cond:
@@ -260,199 +438,30 @@ class Station:
         logger.warning("stop requested from the web panel")
         return True
 
-    def run_config(self) -> dict[str, Any]:
-        """Form defaults: base config, last used values, schema, extra info."""
-        base_reward_device_config = self._base_reward_device_configs[self.base_config.reward]
-        with self._cond:
-            values = self._last_params or self._base_values()
-            sources = self._last_sources or self.base_sources
-            files = (
-                self._last_config_files
-                if self._last_config_files is not None
-                else self.base_config_files
-            )
-            busy = self._status != "idle"
-            reward_device_config = self._last_reward_device_config
-            if reward_device_config is None:
-                reward_device_config = base_reward_device_config
-        visible = tuple(self._fields)
-        return {
-            "schema": form_schema(self.paradigm, reward_schemas=self.reward_catalog.schemas),
-            "groups": list(self._groups),
-            "paradigm": {
-                "name": self.paradigm.name,
-                "title": self.paradigm.title,
-                "description": self.paradigm.description,
-            },
-            "values": values,
-            "sources": {
-                name: sources.get(name, DEFAULT_SOURCE) for name in visible
-            },
-            "source_files": {name: files.get(name) for name in visible},
-            "base_values": self._base_values(),
-            "base_sources": {
-                name: self.base_sources.get(name, DEFAULT_SOURCE)
-                for name in visible
-            },
-            "base_source_files": {
-                name: self.base_config_files.get(name) for name in visible
-            },
-            "scopes": {
-                name: self.paradigm.field_scopes[name] for name in visible
-            },
-            "editable": {
-                name: self.paradigm.field_scopes[name] != SCOPE_BOOTSTRAP
-                for name in visible
-            },
-            "busy": busy,
-            "control": self.control,
-            "base_config": self.base_config.to_dict(),
-            "reward_device_config": reward_device_config,
-            "base_reward_device_config": base_reward_device_config,
-            "base_reward_device_configs": self._base_reward_device_configs,
-            "reward_devices": reward_device_schemas(self.reward_catalog.schemas),
-            "reward_forms": reward_form_schemas(self.reward_catalog.schemas),
-            "options": {"reward_port": serial_ports()},
-        }
-
-    def _base_values(self) -> dict[str, Any]:
-        data = self.base_config.to_dict()
-        data["output_dir"] = str(self.base_config.output_dir)
-        return {name: data[name] for name in self._fields}
-
-    def _require_control(self) -> None:
-        if not self.control:
-            raise RuntimeError("此页面为只读监控")
-
     # --- reward hardware --------------------------------------------------
-    # Each session opens and closes its own backend.
-    def _startup_reward_serial(self) -> tuple[str, int]:
-        device = self._base_reward_device_configs["serial"]
-        port = device["reward_port"]
-        try:
-            baud = parse_config_int(device["reward_baud"], "reward_baud")
-        except ValueError:
-            baud = 0  # An invalid standby value must not prevent dry-run startup.
-        return port.strip() if isinstance(port, str) else "", baud
-
     def reward_status(self) -> dict[str, Any]:
         with self._cond:
-            port, baud = self._reward_port, self._reward_baud
-            if self._current is not None:
-                config = self._current["config"]
-                if config.reward == "serial":
-                    device = {
-                        **device_config_defaults("serial", self.reward_catalog.schemas),
-                        **config.reward_device_config.get("serial", {}),
-                    }
-                    port, baud = str(device["reward_port"]), int(device["reward_baud"])
-            return {
-                "session_owned": True,
-                "port": port,
-                "baud": baud,
-                "error": self._reward_error,
-                "ports": serial_ports(),
-            }
+            config = (
+                self._current["resolved"].config if self._current is not None else self._draft.config
+            )
+            error = self._reward_error
+        return {
+            "kind": config.reward,
+            "params": plain(config.device("reward")),
+            "error": error,
+            "ports": serial_ports(),
+        }
 
-    def connect_reward(
-        self, port: str | None = None, baud: int | None = None
-    ) -> dict[str, Any]:
-        """Store the serial configuration used when a session opens the port.
-
-        The port is not kept open here: a session owns the backend and closes it
-        when the run ends.
-        """
+    def reward_self_test(self, payload: Mapping[str, Any]) -> dict[str, Any]:
+        """Open a temporary backend, send one pulse, then close it."""
         self._require_control()
         with self._cond:
-            try:
-                device = validate_device_config(
-                    "serial",
-                    {
-                        "reward_port": self._reward_port if port is None else port,
-                        "reward_baud": self._reward_baud if baud is None else baud,
-                    },
-                    self.reward_catalog.schemas,
-                )
-            except ValueError as exc:
-                raise ValueError(f"串口或波特率无效: {exc}") from exc
-            port, baud = device["reward_port"], device["reward_baud"]
-            self._reward_port = port
-            self._reward_baud = baud
-            self._reward_error = None
-            self._bump()
-        logger.info("reward serial configured: {} @ {} baud (opened per session)", port, baud)
-        return self.reward_status()
-
-    def disconnect_reward(self) -> dict[str, Any]:
-        """Reset the panel's serial configuration to the startup values."""
-        self._require_control()
-        with self._cond:
-            self._reward_port, self._reward_baud = self._startup_reward_serial()
-            self._reward_error = None
-            self._bump()
-        return self.reward_status()
-
-    def _reward_mode_defaults(self, payload: Mapping[str, Any]) -> dict[str, Any]:
-        kind = payload.get("reward")
-        base_kind = self.base_config.reward
-        if (
-            not isinstance(kind, str)
-            or kind == base_kind
-            or kind not in self.reward_catalog.schemas
-            or {kind, base_kind} == {"serial", "test"}
-        ):
-            return {}
-        defaults = reward_selection_defaults(kind, self.reward_catalog.schemas)
-        return {name: value for name, value in defaults.items() if name not in payload}
-
-    def _reward_device_inputs(self, kind: str, overrides: Any) -> dict[str, Any]:
-        if overrides is not None and not isinstance(overrides, dict):
-            raise ValueError("reward_device_config must be an object")
-        return {**self._base_reward_device_configs.get(kind, {}), **(overrides or {})}
-
-    def validate_reward_device_settings(self, payload: dict[str, Any]) -> dict[str, Any]:
-        """Validate a device dialog without opening hardware or changing the session."""
-        self._require_control()
-        if not isinstance(payload.get("reward"), str):
-            raise ValueError("reward must be a string")
-        config = self._resolve_reward_payload(payload)
-        return config.reward_device_config.get(config.reward, {})
-
-    def _resolve_reward_device(self, config: BaseConfig, overrides: Any) -> BaseConfig:
-        supplied = self._reward_device_inputs(config.reward, overrides)
-        config, device = resolve_reward_config(
-            replace(config, reward_device_config={config.reward: supplied}),
-            schemas=self.reward_catalog.schemas,
-        )
-        return replace(config, reward_device_config={config.reward: device} if device else {})
-
-    def _resolve_reward_payload(self, payload: Mapping[str, Any]) -> BaseConfig:
-        values = {name: payload[name] for name in _REWARD_CONFIG_KEYS if name in payload}
-        values.update(self._reward_mode_defaults(values))
-        config = coerce_params(
-            values, self.base_config, self.paradigm, validate=False,
-            reward_schemas=self.reward_catalog.schemas,
-        )
-        return self._resolve_reward_device(config, payload.get("reward_device_config"))
-
-    def reward_self_test(self, payload: dict[str, Any]) -> dict[str, Any]:
-        """Open a temporary backend, send one pulse, then close it.
-
-        This is deliberately not a long-lived connection: the same session-owned
-        lifecycle is used by real runs.
-        """
-        self._require_control()
-        config = self._resolve_reward_payload(payload)
+            if self._status != "idle" or self._pending:
+                raise RuntimeError("实验运行中，奖励设备由会话占用，不能自检")
+        resolved = self.resolve_edits(payload)
+        config = resolved.config
         if not self.reward_catalog.schemas[config.reward].active:
-            return {
-                "ok": True,
-                "backend": config.reward,
-                "detail": "奖励已关闭，未发送",
-            }
-        if config.reward == "serial":
-            port = str(config.reward_device_config["serial"]["reward_port"])
-        else:
-            port = ""
+            return {"ok": True, "backend": config.reward, "detail": "奖励已关闭，未发送"}
         try:
             backend = self.reward_catalog.create(config)
         except Exception as exc:
@@ -503,7 +512,7 @@ class Station:
         return {
             "ok": True,
             "backend": backend.device_id,
-            "port": port,
+            "params": plain(config.device("reward")),
             "command": command.audit.wire,
             "description": command.audit.description,
             "magnitude": magnitude,
@@ -513,49 +522,42 @@ class Station:
             "utc": utc,
         }
 
-    # --- LSL state stream (start/stop from the page) ----------------------
-    def start_lsl_state(
-        self, stream_name: str | None = None, rate: float | None = None
-    ) -> dict[str, Any]:
-        """Enable the state stream.
-
-        The outlet only exists while a session runs: it is opened when a run
-        starts and closed (after one final sample) when the run ends, so no
-        traffic is produced between sessions.
-        """
-        name = (stream_name or self._lsl_name or self.base_config.lsl_state_stream)
-        name = name.strip()
-        hz = float(rate if rate is not None else self._lsl_rate)
-        if not name:
-            raise ValueError("LSL 状态流名称不能为空")
-        if not 0.5 <= hz <= 100:
-            raise ValueError("推送频率必须在 0.5–100 Hz 之间")
+    # --- LSL state stream -------------------------------------------------
+    def set_lsl_live(self, enabled: bool) -> dict[str, Any]:
+        """Switch the state stream of the running session on or off."""
+        self._require_control()
         with self._cond:
-            self._lsl_armed = True
-            self._lsl_name = name
-            self._lsl_rate = hz
-            running = self._status == "running"
-            self._bump()
-        if running:
+            current = self._current
+            running = self._status != "idle" and current is not None
+        if not running:
+            raise RuntimeError("LSL 状态流只能在运行中开关；空闲时请在表单中设置 lsl_state")
+        before = self._lsl_publisher is not None
+        if enabled:
             self._open_lsl_state()
-        logger.info(
-            "LSL state stream enabled ({}, {} Hz); it opens with each run", name, hz
-        )
-        return self.lsl_status()
-
-    def stop_lsl_state(self) -> dict[str, Any]:
-        with self._cond:
-            self._lsl_armed = False
-            self._bump()
-        self._close_lsl_state()
+        else:
+            self._close_lsl_state()
+        after = self._lsl_publisher is not None
+        recorder = current.get("recorder")
+        if recorder is not None:
+            recorder.event(
+                "lsl_state_changed",
+                recorder.now(),
+                detail={
+                    "requested": bool(enabled),
+                    "before": before,
+                    "after": after,
+                    "applied": after == bool(enabled),
+                    "error": self._lsl_error,
+                },
+            )
         return self.lsl_status()
 
     def _open_lsl_state(self) -> None:
-        """Create the outlet (called when a session starts)."""
         with self._cond:
-            if not self._lsl_armed or self._lsl_publisher is not None:
+            if self._lsl_publisher is not None or self._current is None:
                 return
-            name, hz = self._lsl_name, self._lsl_rate
+            config = self._current["resolved"].config
+            name, hz = config.lsl_state_stream, config.lsl_state_rate
         try:
             publisher = LslStatePublisher(self, name, hz)
             publisher.start()
@@ -567,15 +569,11 @@ class Station:
             return
         with self._cond:
             self._lsl_publisher = publisher
-            self._lsl_sent += publisher.sent
+            self._lsl_error = None
             self._bump()
-        logger.info(
-            "LSL state stream {!r} opened for this run; it closes when the run ends",
-            name,
-        )
+        logger.info("LSL state stream {!r} opened for this run ({} Hz)", name, hz)
 
     def _close_lsl_state(self, *, final_sample: bool = False) -> None:
-        """Close the outlet, optionally publishing one last snapshot first."""
         with self._cond:
             publisher = self._lsl_publisher
             self._lsl_publisher = None
@@ -590,23 +588,22 @@ class Station:
     def lsl_status(self) -> dict[str, Any]:
         with self._cond:
             publisher = self._lsl_publisher
-            status = {
-                "enabled": self._lsl_armed,
+            config = (
+                self._current["resolved"].config if self._current is not None else self._draft.config
+            )
+            return {
+                "enabled": publisher is not None if self._current is not None else config.lsl_state,
                 "live": publisher is not None,
-                "stream": self._lsl_name,
-                "rate": self._lsl_rate,
+                "running": self._current is not None,
+                "stream": publisher.stream_name if publisher else config.lsl_state_stream,
+                "rate": publisher.rate if publisher else config.lsl_state_rate,
                 "sent": self._lsl_sent + (publisher.sent if publisher else 0),
                 "consumers": publisher.outlet.consumers() if publisher else 0,
                 "error": self._lsl_error or (publisher.error if publisher else None),
             }
-        return status
 
     def lsl_snapshot(self, *, final: bool = False) -> dict[str, Any]:
-        """The JSON document published on the LSL state stream.
-
-        ``final=True`` marks the last sample, pushed when the end screen
-        appears and the stream is about to be closed.
-        """
+        """The JSON document published on the LSL state stream."""
         with self._cond:
             session = dict(self._session)
             config = session.get("config") or {}
@@ -638,6 +635,18 @@ class Station:
             }
 
     # --- producer (render loop, via SessionView) -------------------------
+    def _view_started(self, run_id: int, recorder: Any) -> None:
+        with self._cond:
+            if not self._owns(run_id):
+                return
+            self._current["recorder"] = recorder
+            self._session["data_dir"] = str(getattr(recorder, "dir", ""))
+            self._session["session_id"] = getattr(recorder, "session_id", "")
+            wanted = self._current["resolved"].config.lsl_state
+            self._bump()
+        if wanted:
+            self._open_lsl_state()
+
     def _view_update(self, run_id: int, **fields: Any) -> None:
         with self._cond:
             if not self._owns(run_id):
@@ -651,15 +660,11 @@ class Station:
                 self._bump()
             # The end screen has appeared: stop the LSL state stream right
             # here (outside the lock) instead of waiting for the teardown.
-            finished = (
-                fields.get("phase") == "done" and self._lsl_publisher is not None
-            )
+            finished = fields.get("phase") == "done" and self._lsl_publisher is not None
         if finished:
             self._close_lsl_state(final_sample=True)
 
-    def _view_cursor(
-        self, run_id: int, x_px: float, y_px: float, fps: float | None
-    ) -> None:
+    def _view_cursor(self, run_id: int, x_px: float, y_px: float, fps: float | None) -> None:
         with self._cond:
             if not self._owns(run_id):
                 return
@@ -674,8 +679,7 @@ class Station:
                 return
             self._trials.append(row)
             # The live counters use the trial-row convention documented on
-            # ``Paradigm.trial_fields`` (outcome/misclicks); rows from a
-            # paradigm without those keys simply do not update them.
+            # ``Paradigm.trial_fields`` (outcome/misclicks).
             if row.get("outcome") == "hit":
                 self._lsl_counts["hits"] += 1
             else:
@@ -698,18 +702,18 @@ class Station:
         self._cond.notify_all()
 
     # --- run loop (main thread) ------------------------------------------
-    def serve(self, run: Callable[[BaseConfig, SessionView], Any]) -> None:
+    def serve(self, run: Callable[[ResolvedConfig, SessionView], Any]) -> None:
         """Run sessions one after another until the station is closed."""
         while True:
             request = self._next_request()
             if request is None:
                 return
-            config, source, sources, config_files = request
-            run_id = self._begin_run(config, source, sources, config_files)
+            resolved, source = request
+            run_id = self._begin_run(resolved, source)
             view = SessionView(self, run_id)
             try:
                 with use_reward_catalog(self.reward_catalog):
-                    result = run(config, view)
+                    result = run(resolved, view)
             except KeyboardInterrupt:
                 self._end_run(run_id, "stopped")
                 raise
@@ -720,12 +724,9 @@ class Station:
                     raise
             else:
                 stopped = self._stop.is_set() or bool((result or {}).get("aborted"))
-                self._end_run(run_id, "aborted" if stopped else "finished",
-                              summary=result)
+                self._end_run(run_id, "aborted" if stopped else "finished", summary=result)
 
-    def _next_request(
-        self,
-    ) -> tuple[BaseConfig, str, dict[str, str], dict[str, str]] | None:
+    def _next_request(self) -> tuple[ResolvedConfig, str] | None:
         with self._cond:
             while not self._pending and not self._closed:
                 self._cond.wait(0.5)
@@ -733,25 +734,16 @@ class Station:
                 return None
             return self._pending.pop(0)
 
-    def _begin_run(
-        self,
-        config: BaseConfig,
-        source: str,
-        sources: Mapping[str, str] | None = None,
-        config_files: Mapping[str, str] | None = None,
-    ) -> int:
-        sources = sources or self.base_sources
-        files = (
-            dict(config_files)
-            if config_files is not None
-            else dict(self.base_config_files)
-        )
+    def _begin_run(self, resolved: ResolvedConfig, source: str) -> int:
+        config = resolved.config
         with self._cond:
             self._run_counter += 1
             run_id = self._run_counter
             self._trials = []
             self._blocks = []
             self._lsl_counts = {"hits": 0, "timeouts": 0, "misclicks": 0}
+            self._lsl_sent = 0
+            self._lsl_error = None
             self._session = {
                 "phase": "starting",
                 "block": 1,
@@ -763,27 +755,12 @@ class Station:
             self._current = {
                 "id": run_id,
                 "source": source,
-                "sources": dict(sources),
-                "config_files": dict(files),
-                "config": config,
+                "resolved": resolved,
+                "recorder": None,
                 "started": time.time(),
             }
             self._status = "running"
             self._stop.clear()
-            self._last_params = {
-                name: getattr(config, name) for name in self._fields
-            }
-            self._last_params["output_dir"] = str(config.output_dir)
-            self._last_reward_device_config = {
-                **device_config_defaults(config.reward, self.reward_catalog.schemas),
-                **config.reward_device_config.get(config.reward, {}),
-            }
-            self._last_sources = {
-                name: sources.get(name, DEFAULT_SOURCE) for name in self._fields
-            }
-            self._last_config_files = {
-                name: files[name] for name in self._fields if name in files
-            }
             self._bump()
         logger.info(
             "run #{} started from the web panel ({}): {}",
@@ -791,7 +768,6 @@ class Station:
             source,
             self.paradigm.describe(config),
         )
-        self._open_lsl_state()
         return run_id
 
     def _end_run(
@@ -805,7 +781,7 @@ class Station:
         with self._cond:
             if self._current is None or self._current["id"] != run_id:
                 return
-            config = self._current["config"]
+            config = self._current["resolved"].config
             record = {
                 "id": run_id,
                 "status": status,
@@ -818,8 +794,7 @@ class Station:
                 "finished": time.time(),
                 "error": error,
             }
-            for key in ("attempts", "hits", "misclicks", "timeouts",
-                        "bps", "duration_s"):
+            for key in ("attempts", "hits", "misclicks", "timeouts", "bps", "duration_s"):
                 record[key] = (summary or {}).get(key)
             self._runs.append(record)
             self._runs = self._runs[-50:]
@@ -833,8 +808,7 @@ class Station:
             self._stop.clear()
             self._bump()
         logger.info("run #{} {}", run_id, status)
-        # The state stream lives only as long as the run: publish one final
-        # snapshot, then close the outlet so clients see the stream end.
+        # The state stream lives only as long as the run.
         self._close_lsl_state(final_sample=True)
 
     # --- consumers (HTTP threads) ----------------------------------------
@@ -842,18 +816,14 @@ class Station:
         with self._cond:
             return self._payload(0, 0, reset=True)
 
-    def config_payload(self) -> dict[str, Any]:
-        return self.run_config()
-
-    def _payload(
-        self, trials_sent: int, log_seq: int, *, reset: bool
-    ) -> dict[str, Any]:
+    def _payload(self, trials_sent: int, log_seq: int, *, reset: bool) -> dict[str, Any]:
         """Build one message; caller holds the lock."""
         return {
             "reset": reset,
             "server_time": time.time(),
             "status": self._status,
             "control": self.control,
+            "locked": self.locked,
             "paradigm": {
                 "name": self.paradigm.name,
                 "title": self.paradigm.title,
@@ -898,60 +868,6 @@ class Station:
                 write(f"data: {body}\n\n".encode())
             time.sleep(self.PUSH_INTERVAL)
 
-    def start(self, payload: dict[str, Any]) -> dict[str, Any]:
-        """Validate form values and queue a run (HTTP thread)."""
-        self._require_control()
-        blocked = sorted(
-            name
-            for name in payload
-            if self.paradigm.field_scopes.get(name) == SCOPE_BOOTSTRAP
-        )
-        if blocked:
-            raise ValueError(f"启动参数不能在面板中修改: {', '.join(blocked)}")
-        form_payload = {
-            key: value
-            for key, value in payload.items()
-            if key != "reward_device_config"
-        }
-        reward_defaults = self._reward_mode_defaults(form_payload)
-        config = coerce_params(
-            {**form_payload, **reward_defaults},
-            self.base_config,
-            self.paradigm,
-            validate=False,
-            reward_schemas=self.reward_catalog.schemas,
-        )
-        config = self._resolve_reward_device(
-            config, payload.get("reward_device_config")
-        )
-        sources = {
-            name: SOURCE_WEBUI
-            for name in payload
-            if name in self._fields
-            and getattr(config, name) != getattr(self.base_config, name)
-        }
-        sources.update(dict.fromkeys(reward_defaults, DEFAULT_SOURCE))
-        base_device = self._base_reward_device_configs.get(config.reward, {})
-        device = config.reward_device_config.get(config.reward, {})
-        if device != base_device:
-            sources["reward_device_config"] = SOURCE_WEBUI
-        if config.reward == "serial":
-            for name in SERIAL_CONFIG_FIELDS:
-                if device[name] != base_device[name]:
-                    sources[name] = SOURCE_WEBUI
-        config_files = {
-            name: path
-            for name, path in self.base_config_files.items()
-            if name not in sources
-        }
-        self.request_start(
-            config,
-            source="web",
-            sources=sources,
-            config_files=config_files,
-        )
-        return config.to_dict()
-
     # ------------------------------------------------------------------
     def close(self) -> None:
         with self._cond:
@@ -959,7 +875,7 @@ class Station:
                 return
             self._closed = True
             self._cond.notify_all()
-        self.stop_lsl_state()
+        self._close_lsl_state()
         if self._sink_id is not None:
             try:
                 logger.remove(self._sink_id)
@@ -971,7 +887,7 @@ class Station:
 
 
 class SessionView:
-    """Per-run monitoring handle handed to the renderer."""
+    """Per-run monitoring handle handed to the session and the renderer."""
 
     def __init__(self, station: Station, run_id: int) -> None:
         self._station = station
@@ -981,21 +897,8 @@ class SessionView:
     def stop_requested(self) -> bool:
         return self._station._stop.is_set()
 
-    @property
-    def config_sources(self) -> dict[str, str]:
-        with self._station._cond:
-            current = self._station._current
-            if current is None or current["id"] != self._run_id:
-                return {}
-            return dict(current.get("sources") or {})
-
-    @property
-    def config_files(self) -> dict[str, str]:
-        with self._station._cond:
-            current = self._station._current
-            if current is None or current["id"] != self._run_id:
-                return {}
-            return dict(current.get("config_files") or {})
+    def session_started(self, recorder: Any) -> None:
+        self._station._view_started(self._run_id, recorder)
 
     def update(self, **fields: Any) -> None:
         self._station._view_update(self._run_id, **fields)

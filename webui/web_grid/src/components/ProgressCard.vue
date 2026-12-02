@@ -10,7 +10,7 @@ const { elapsed: elapsedSeconds, bps } = useBlockMetrics();
 
 const cfg = computed(() => station.state.config ?? {});
 const blocksTotal = computed(() => Number(cfg.value.blocks ?? 1));
-const perBlock = computed(() => Number(cfg.value.targets ?? 0));
+const perBlock = computed(() => Number(cfg.value.trials ?? 0));
 const done = computed(() => Number(station.state.trials_done ?? 0));
 
 const blockPercent = computed(() =>

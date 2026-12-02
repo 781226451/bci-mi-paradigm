@@ -156,14 +156,8 @@ class RewardSystem:
         self._next_id = 0
         self._pending: dict[int, float] = {}
         self._closed = False
-        if backend.active:
-            if str(config.reward_unit) != self.unit:
-                raise ValueError(
-                    f"reward_unit {config.reward_unit!r} is not supported by "
-                    f"device {backend.device_id!r} (unit {self.unit!r})"
-                )
-            if validate_configured_magnitude:
-                backend.validate(float(config.reward_magnitude))
+        if backend.active and validate_configured_magnitude:
+            backend.validate(float(config.reward_magnitude))
 
     # ------------------------------------------------------------------
     def state(self) -> RewardState:

@@ -20,6 +20,7 @@ from .base import (
     VelocitySample,
     VelocitySourceStatus,
 )
+from ..core.params import CONDITION, Form, Param
 from .registry import register_velocity_source
 
 
@@ -30,7 +31,19 @@ class DemoVelocityOptions:
     speed: float = 2.2  # normalised units per second
 
 
-@register_velocity_source("demo")
+@register_velocity_source(
+    "demo",
+    params=(
+        Param(
+            "speed", "float", 2.2, CONDITION, min=0.1, max=20,
+            form=Form("autopilot 速度", step=0.1),
+            help="autopilot speed in normalised units per second",
+        ),
+    ),
+    build_options=lambda params, config: DemoVelocityOptions(speed=params["speed"]),
+    label="演示（自动）",
+    summary={"zh": "输入：演示模式（光标自动移动）", "en": "Input: demo autopilot"},
+)
 class DemoVelocitySource(InitialPositionProvider):
     """Autopilot that steers to the target and clicks once it arrives."""
 

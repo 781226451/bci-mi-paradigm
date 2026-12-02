@@ -19,6 +19,7 @@ interface StationStore {
   connected: boolean;
   status: string;
   control: boolean;
+  locked: boolean;
   paradigm: ParadigmInfo | null;
   state: StationState;
   trials: Trial[];
@@ -36,6 +37,7 @@ export const station = reactive<StationStore>({
   connected: false,
   status: "idle",
   control: true,
+  locked: false,
   paradigm: null,
   state: {},
   trials: [],
@@ -56,6 +58,7 @@ function apply(message: Snapshot): void {
   station.receivedAt = performance.now();
   station.status = message.status;
   station.control = message.control;
+  station.locked = Boolean(message.locked);
   station.paradigm = message.paradigm ?? station.paradigm ?? null;
   station.state = message.state ?? {};
 

@@ -1,6 +1,12 @@
 # Deterministic device settings for the Playwright control-panel tests.
 # Keep this file stable: the e2e tests assert that source badges point at it.
 
-joystick_port = "COM_TEST"
-reward_device_config = { serial = { reward_port = "COM_REWARD", reward_baud = 57600, reward_pin = 8 } }
 lsl = false
+
+[input_devices.joystick]
+port = "COM_TEST"
+
+[reward_devices.serial]
+port = "COM_REWARD"
+baud = 57600
+pin = 8

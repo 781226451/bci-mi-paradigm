@@ -12,10 +12,6 @@ from collections.abc import Mapping
 
 STRINGS: dict[str, dict[str, str]] = {
     "zh": {
-        "mode_mouse": "输入：鼠标（用于本地调试）",
-        "mode_demo": "输入：演示模式（光标自动移动）",
-        "mode_joystick": "输入：串口摇杆（{port}）",
-        "mode_lsl": "输入：LSL 速度流（{stream}）",
         "start_hint": "空格 / 点击 开始        Esc 退出",
         "saved": "数据已保存：{path}",
         "exit_hint": "按 空格 退出",
@@ -24,10 +20,6 @@ STRINGS: dict[str, dict[str, str]] = {
         "get_ready": "准备开始…",
     },
     "en": {
-        "mode_mouse": "Input: mouse (local testing)",
-        "mode_demo": "Input: demo autopilot",
-        "mode_joystick": "Input: serial joystick ({port})",
-        "mode_lsl": "Input: LSL velocity stream ({stream})",
         "start_hint": "Space / click to start        Esc to quit",
         "saved": "Data saved to: {path}",
         "exit_hint": "Press space to exit",

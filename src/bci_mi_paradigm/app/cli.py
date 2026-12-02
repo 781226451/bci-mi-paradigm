@@ -1,180 +1,163 @@
-"""Entry point: ``bcimi`` (or a paradigm command such as ``webgrid``) runs a session.
+"""Entry point: ``bcimi`` (or a paradigm command such as ``webgrid``).
 
-The command-line options live in :mod:`.cli_args`; the experiment is run by the
-selected paradigm (see :mod:`bci_mi_paradigm.paradigms`).  The generic ``bcimi``
-entry resolves ``--paradigm``; a paradigm command (``webgrid``) pins its own
-paradigm and keeps the framework dispatch available through ``bcimi``.
+The options are generated in :mod:`.cli_args`; a session is started by
+:func:`.session.start_session`.  The generic ``bcimi`` entry resolves
+``--paradigm``; a paradigm command pins its own paradigm.  ``replay`` takes
+the paradigm from the snapshot.
 """
 
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import sys
-from collections.abc import Mapping
 from pathlib import Path
-from typing import Any
 
 from loguru import logger
 
 from .. import __version__
-from ..core.config import BaseConfig
-from ..core.paradigm import Paradigm
-from ..paradigms import DEFAULT_PARADIGM, get_paradigm
-from ..recording.recorder import SessionRecorder
-from ..reward.sink import RewardCatalog, get_reward_catalog, use_reward_catalog
-from .cli_args import build_parser, load_config_resolved
-from .log import add_session_log, setup_logging
-from .provenance import (
-    collect_code_version,
-    format_code_version,
-    write_code_version,
+from ..core.config_io import (
+    EXPORT_KIND,
+    SessionDocument,
+    export_files,
+    read_session_config,
 )
+from ..core.config_resolve import ResolvedConfig
+from ..core.devices import DeviceFamilies
+from ..core.paradigm import Paradigm
+from ..paradigms import get_paradigm
+from ..reward.sink import RewardCatalog, get_reward_catalog
+from .cli_args import (
+    build_parser,
+    has_config_flags,
+    normalize_argv,
+    probe_paradigm,
+    probe_replay_file,
+    resolve_replay,
+    resolve_run,
+    resolve_snapshot,
+)
+from .families import build_device_families
+from .log import setup_logging
+from .provenance import collect_code_version, format_code_version
+from .session import session_metadata, start_session, utc_now
 
 
-def _preselect_paradigm(argv: list[str]) -> Paradigm:
-    """Read ``--paradigm`` before the full parser exists.
+def _select_paradigm(
+    argv: list[str], pinned: str | None, families: DeviceFamilies
+) -> tuple[Paradigm, Paradigm | None, SessionDocument | None]:
+    """The paradigm for the parser and, for ``replay``, the snapshot document."""
+    command = argv[0]
+    if command == "replay":
+        path = probe_replay_file(argv, families)
+        if path is None:
+            selected = get_paradigm(pinned)
+            return selected, selected, None
+        document = read_session_config(path)
+        recorded = get_paradigm(document.paradigm)
+        if pinned is not None and recorded.name != get_paradigm(pinned).name:
+            raise ValueError(
+                f"{path} records the {recorded.name!r} paradigm; "
+                f"use `bcimi replay` or `{recorded.command} replay`"
+            )
+        return recorded, recorded, document
+    if pinned is not None:
+        return get_paradigm(pinned), None, None
+    if command in ("-h", "--help", "--version"):
+        return get_paradigm(None), None, None
+    return get_paradigm(probe_paradigm(argv)), None, None
 
-    Every paradigm registers its own flags, so the parser must be built for the
-    selected one; a tiny probe parser gets the name without rejecting the
-    paradigm's own options.
-    """
-    probe = argparse.ArgumentParser(add_help=False)
-    probe.add_argument("--paradigm", default=DEFAULT_PARADIGM)
-    known, _ = probe.parse_known_args(argv)
-    return get_paradigm(known.paradigm)
 
-
-def _preview(config: BaseConfig, path: Path, paradigm: Paradigm) -> int:
-    written = paradigm.preview(config, path)
-    logger.info("preview written to {}", written)
-    return 0
-
-
-def _run(
-    config: BaseConfig,
-    view: Any = None,
-    *,
-    paradigm: Paradigm | None = None,
-    sources: Mapping[str, str] | None = None,
-    config_files: Mapping[str, str] | None = None,
-    reward_catalog: RewardCatalog | None = None,
-) -> dict[str, Any]:
-    """Run one session; ``view`` receives live progress for the web panel."""
-    import psychopy
-
-    from .runner import run_experiment
-
-    resolved = paradigm or get_paradigm()
-    run_sources = getattr(view, "config_sources", None) or sources
-    run_files = getattr(view, "config_files", None) or config_files
-    code_version = collect_code_version()
-    if config.require_clean_git and (
-        code_version["dirty"] is not False or code_version["commit"] is None
-    ):
-        detail = format_code_version(code_version)
-        logger.error(
-            "refusing to start: require_clean_git is set but the git state is {}",
-            detail,
-        )
-        raise RuntimeError(
-            "require_clean_git: the worktree is not a clean git commit "
-            f"({detail}); commit or stash the changes first"
-        )
-    recorder = SessionRecorder(
-        config,
-        trial_fields=resolved.trial_fields,
-        paradigm=resolved.name,
-        psychopy_version=psychopy.__version__,
-        sources=run_sources,
-        config_files=run_files,
+def _check_code(resolved: ResolvedConfig, require_same: bool) -> None:
+    ref = resolved.replay_of
+    if ref is None:
+        return
+    original = ref.code.get("commit")
+    current = collect_code_version()
+    same = original is not None and current.get("commit") == original
+    clean = current.get("dirty") is False
+    if same and clean:
+        return
+    message = (
+        f"code differs from the original session: original commit {original or 'unknown'}, "
+        f"current {format_code_version(current)}"
     )
-    sink_id = add_session_log(recorder.dir)
-    logger.info("code version: {}", format_code_version(code_version))
-    if code_version["dirty"]:
-        logger.warning(
-            "git worktree is dirty; only the recorded code.diff/tracked changes "
-            "are reproducible from {}",
-            code_version["commit_short"] or "the current checkout",
-        )
-    write_code_version(recorder.dir, code_version)
-    try:
-        logger.info("paradigm={} ({})", resolved.name, resolved.title)
-        logger.info(
-            "subject={} session={} {}",
-            config.subject,
-            recorder.session_id,
-            resolved.describe(config),
-        )
-        logger.info("input={}", config.input)
-        logger.info("saving to {}", recorder.dir)
-        logger.debug(
-            "psychopy {} / config {}", psychopy.__version__, config.to_dict()
-        )
-        if config.input == "joystick":
-            logger.info(
-                "joystick input on {} at {} baud (address={}, periodic)",
-                config.joystick_port,
-                config.joystick_baud,
-                config.joystick_address or "universal",
+    if require_same:
+        raise RuntimeError(f"--require-same-code: {message}")
+    logger.warning(message)
+
+
+def _export(
+    args: argparse.Namespace,
+    paradigm: Paradigm,
+    families: DeviceFamilies,
+    *,
+    pinned: bool,
+) -> list[Path]:
+    if args.source_file is not None:
+        if args.config or args.device_config or has_config_flags(args):
+            raise ValueError("export --from takes no other configuration inputs")
+        document = read_session_config(args.source_file)
+        recorded = get_paradigm(document.paradigm)
+        if pinned and recorded.name != paradigm.name:
+            raise ValueError(
+                f"{args.source_file} records the {recorded.name!r} paradigm; "
+                f"use `bcimi export` or `{recorded.command} export`"
             )
-        elif config.input == "lsl":
-            logger.info(
-                "LSL velocity input: name={!r} type={!r}",
-                config.lsl_velocity_stream,
-                config.lsl_velocity_type,
-            )
-        if config.lsl:
-            logger.info("LSL marker stream: {}", config.lsl_stream)
-        with use_reward_catalog(reward_catalog or get_reward_catalog()):
-            return run_experiment(config, recorder, monitor=view, paradigm=resolved)
-    finally:
-        recorder.close()
-        logger.remove(sink_id)
+        # Checked like a replay (no missing or unknown fields); the export is
+        # a template, not a replay, so it records no replay_of.
+        resolved = dataclasses.replace(
+            resolve_snapshot(document, recorded, families), replay_of=None
+        )
+    else:
+        resolved = resolve_run(args, paradigm, families)
+    return export_files(resolved, args.to, _export_metadata())
+
+
+def _export_metadata() -> dict[str, object]:
+    return session_metadata(
+        session_id=None,
+        data_dir=None,
+        created_utc=utc_now(),
+        code_version=collect_code_version(),
+        kind=EXPORT_KIND,
+    )
 
 
 def _serve(
-    config: BaseConfig,
+    resolved: ResolvedConfig,
     *,
     run_now: bool,
-    paradigm: Paradigm,
-    sources: dict[str, str] | None = None,
-    config_files: dict[str, str] | None = None,
-    reward_catalog: RewardCatalog | None = None,
+    families: DeviceFamilies,
+    reward_catalog: RewardCatalog,
+    locked: bool,
 ) -> int:
     """Start the web control panel and run whatever the page asks for."""
     from ..panel import start_station
 
+    config = resolved.config
     station = start_station(
         config.dashboard_host,
         config.dashboard_port,
-        base_config=config,
-        base_sources=sources,
-        base_config_files=config_files,
-        paradigm=paradigm,
+        base=resolved,
+        families=families,
         reward_catalog=reward_catalog,
         control=True,
         open_browser=config.dashboard_open,
+        locked=locked,
+        export_metadata=_export_metadata,
     )
     if station is None:
         logger.warning("web panel unavailable; running once from the command line")
-        _run(
-            config,
-            paradigm=paradigm,
-            sources=sources,
-            config_files=config_files,
-            reward_catalog=reward_catalog,
-        )
+        start_session(resolved, reward_catalog=reward_catalog)
         return 0
     logger.info("open {} and press 启动实验 (Ctrl+C quits)", station.url)
     try:
         if run_now:
-            station.request_start(
-                config,
-                source="cli",
-                sources=sources,
-                config_files=config_files,
-            )
-        station.serve(lambda cfg, view: _run(cfg, view, paradigm=paradigm))
+            station.request_start(resolved, source="cli")
+        station.serve(
+            lambda run, view: start_session(run, view, reward_catalog=reward_catalog)
+        )
     finally:
         station.close()
     return 0
@@ -189,59 +172,56 @@ def main(
     """Run the command line.
 
     ``paradigm`` pins the command to one paradigm; the per-paradigm console
-    scripts (``webgrid``) pass it, while the framework entry point (``bcimi``)
-    leaves it unset and resolves ``--paradigm`` from the arguments.  ``prog`` is
-    the name shown in help/version output and in the error messages.
+    scripts (``webgrid``) pass it, while ``bcimi`` resolves ``--paradigm``.
     """
-    argv = list(sys.argv[1:] if argv is None else argv)
-    if paradigm is None:
-        try:
-            selected = _preselect_paradigm(argv)
-        except ValueError as exc:
-            logger.error("configuration error: {}", exc)
-            return 2
-        parser = build_parser(selected, prog=prog)
-        args = parser.parse_args(argv)
-    else:
-        try:
-            selected = get_paradigm(paradigm)
-        except ValueError as exc:
-            logger.error("configuration error: {}", exc)
-            return 2
-        parser = build_parser(selected, prog=prog)
-        args = parser.parse_args(argv)
-        if args.paradigm != selected.name:
-            parser.error(
-                f"{prog} always runs the {selected.name!r} paradigm; "
-                f"use `bcimi --paradigm {args.paradigm}` for another one"
-            )
-    setup_logging(debug=args.debug, log_file=args.log_file)
-    logger.debug("{} {} started with argv={}", prog, __version__, argv)
+    argv = normalize_argv(sys.argv[1:] if argv is None else argv)
+    reward_catalog = get_reward_catalog()
+    families = build_device_families(reward_catalog)
     try:
-        resolved = load_config_resolved(args, selected)
-        config = resolved.config
-    except Exception as exc:  # noqa: BLE001 - report any configuration problem
+        selected, replay_paradigm, document = _select_paradigm(argv, paradigm, families)
+    except ValueError as exc:
+        setup_logging()
         logger.error("configuration error: {}", exc)
         return 2
+    parser = build_parser(
+        selected, families, prog=prog, pinned=paradigm is not None,
+        replay_paradigm=replay_paradigm,
+    )
+    args = parser.parse_args(argv)
+    setup_logging(debug=args.debug, log_file=args.log_file)
+    logger.debug("{} {} started with argv={}", prog, __version__, argv)
+    if args.command != "replay" and getattr(args, "paradigm", None):
+        selected = get_paradigm(args.paradigm)
     try:
-        if args.screenshot is not None:
-            return _preview(config, args.screenshot, selected)
-        if not config.dashboard:
-            _run(
-                config,
-                paradigm=selected,
-                sources=resolved.sources,
-                config_files=resolved.config_files,
-                reward_catalog=resolved.reward_catalog,
-            )
+        if args.command == "export":
+            for path in _export(args, selected, families, pinned=paradigm is not None):
+                logger.info("wrote {}", path)
+            return 0
+        if args.command == "replay":
+            resolved = resolve_replay(args, document, selected, families)
+            _check_code(resolved, args.require_same_code)
+        else:
+            resolved = resolve_run(args, selected, families)
+    except Exception as exc:  # noqa: BLE001 - report any configuration problem
+        if args.debug:
+            logger.exception("configuration error: {}", exc)
+        else:
+            logger.error("configuration error: {}", exc)
+        return 2
+    try:
+        if args.command == "preview":
+            written = selected.preview(resolved.config, args.png)
+            logger.info("preview written to {}", written)
+            return 0
+        if not resolved.config.dashboard:
+            start_session(resolved, reward_catalog=reward_catalog)
             return 0
         return _serve(
-            config,
+            resolved,
             run_now=args.run_now,
-            paradigm=selected,
-            sources=resolved.sources,
-            config_files=resolved.config_files,
-            reward_catalog=resolved.reward_catalog,
+            families=families,
+            reward_catalog=reward_catalog,
+            locked=args.command == "replay",
         )
     except KeyboardInterrupt:
         logger.warning("interrupted")

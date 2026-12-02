@@ -22,7 +22,7 @@ uv run centerout --config configs/center_out.example.toml
 uv run centerout --target-count 8 --trials 40 --ring-radius 0.6
 uv run centerout --selection click
 uv run centerout --selection dwell --dwell-time 0.3
-uv run centerout --screenshot docs/center-out.png
+uv run centerout preview docs/center-out.png
 ```
 
 `bcimi --paradigm center_out` 与 `uv run centerout` 等价（`--paradigm centerout` / `center-out` 也接受）；`uv run centerout --help` 查看全部参数。
@@ -37,7 +37,7 @@ uv run centerout --screenshot docs/center-out.png
 | `--ring-radius` | 0.6 | 目标中心到屏幕中心的距离 |
 | `--target-radius` | 0.09 | 目标圆半径 |
 | `--start-radius` | 0.12 | 中心起始区半径 |
-| `--angle-offset` | 0 | 整个环的旋转角度 |
+| `--angle-offset-deg` | 0 | 整个环的旋转角度 |
 
 校验会拒绝：目标环与起始区重叠、相邻目标圆重叠、半径越界等情况。
 

@@ -29,6 +29,7 @@ from typing import Any
 
 from loguru import logger
 
+from ..core.params import CONDITION, HOST, ConfigError, Form, Param
 from ..core.protocols import Board
 from .base import (
     DeviceContext,
@@ -95,7 +96,55 @@ class SerialJoystickVelocityOptions:
         return self.speed_px_per_s * self.speed_factor
 
 
-@register_velocity_source("joystick")
+def _joystick_options(params: Any, config: Any) -> SerialJoystickVelocityOptions:
+    return SerialJoystickVelocityOptions(
+        port=params["port"],
+        baud=params["baud"],
+        address=None if params["address"] == 0 else params["address"],
+        stale_after=params["stale_after"],
+        speed_px_per_s=params["speed"],
+        speed_factor=params["speed_factor"],
+        invert_x=params["invert_x"],
+        invert_y=params["invert_y"],
+    )
+
+
+def _validate_joystick(params: Any, config: Any) -> None:
+    if not params["port"].strip():
+        raise ConfigError(
+            "must be set when input = 'joystick'", path="input_devices.joystick.port"
+        )
+
+
+@register_velocity_source(
+    "joystick",
+    params=(
+        Param("port", "serial_port", "", HOST, form=Form("串口", hint="如 COM4"),
+              help="serial port of the hall-effect joystick (e.g. COM4)"),
+        Param("baud", "int", 9600, HOST, min=300, max=2_000_000,
+              form=Form("波特率"), help="joystick baud rate"),
+        Param("address", "int", 0, HOST, min=0, max=64,
+              form=Form("总线地址", hint="0 = 通用 9 字节帧；1–64 = 总线模式"),
+              help="bus address 1-64; 0 = universal 9-byte frame"),
+        Param("speed", "float", 560.0, CONDITION, min=1, max=5000,
+              form=Form("满偏速度 (px/s)", step=10),
+              help="full-deflection speed in px/s"),
+        Param("speed_factor", "float", 1.0, CONDITION, min=0.05, max=5,
+              form=Form("速度系数", hint="1.0 = 原始速度；实际速度 = 满偏速度 × 系数", step=0.05),
+              help="multiplier on the full-deflection speed"),
+        Param("invert_x", "bool", False, CONDITION,
+              form=Form("X 轴反向", hint="左右方向取反"), help="reverse the X axis"),
+        Param("invert_y", "bool", False, CONDITION,
+              form=Form("Y 轴反向", hint="上下方向取反"), help="reverse the Y axis"),
+        Param("stale_after", "float", 0.4, CONDITION, min=0.05, max=10,
+              form=Form("无帧超时 (s)", hint="定时发送超过该时长无帧则停住光标（默认 0.4s）", step=0.05),
+              help="stop the cursor after this many seconds without frames"),
+    ),
+    build_options=_joystick_options,
+    validate=_validate_joystick,
+    label="串口摇杆",
+    summary={"zh": "输入：串口摇杆（{port}）", "en": "Input: serial joystick ({port})"},
+)
 class SerialJoystickVelocitySource:
     """Velocity samples and trigger edges from the serial hall-effect joystick."""
 
@@ -174,7 +223,7 @@ class SerialJoystickVelocitySource:
             if not self.options.port:
                 raise VelocitySourceError(
                     "serial joystick port is not configured "
-                    "(set joystick_port to e.g. COM4)"
+                    "(set input_devices.joystick.port or --input-joystick-port, e.g. COM4)"
                 )
             try:
                 import serial  # lazy: pyserial is only needed by this strategy

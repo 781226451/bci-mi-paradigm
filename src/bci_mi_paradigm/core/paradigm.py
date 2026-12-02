@@ -7,15 +7,13 @@ recording, reward, web panel, CLI) never import the paradigm's modules.
 A paradigm owns:
 
 * its configuration subclass (design fields on top of
-  :class:`~bci_mi_paradigm.core.config.BaseConfig`),
-* the field scopes and web-form fields for those settings,
-* the extra command-line flags that feed them,
+  :class:`~bci_mi_paradigm.core.config.BaseConfig`, each declared once),
+* the layout of its own form groups,
 * the session runner and the CSV trial columns it produces.
 """
 
 from __future__ import annotations
 
-import argparse
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
@@ -25,7 +23,7 @@ from .config import BaseConfig
 
 @runtime_checkable
 class Paradigm(Protocol):
-    """One experiment type: a config subclass, a form, a CLI hook and a runner."""
+    """One experiment type: a config subclass, a form layout and a runner."""
 
     name: str
     """Stable identifier used by ``--paradigm`` and in data files."""
@@ -40,16 +38,12 @@ class Paradigm(Protocol):
     """One paragraph for the CLI help and the panel."""
 
     config_class: type[BaseConfig]
-    """The dataclass holding this paradigm's settings."""
+    """The dataclass holding this paradigm's settings.
 
-    field_scopes: Mapping[str, str]
-    """Every config field mapped to its scope (bootstrap/experiment/device)."""
-
-    config_fields: frozenset[str]
-    """Keys accepted in a ``--config`` file."""
-
-    device_fields: frozenset[str]
-    """Keys accepted in a ``--device-config`` file."""
+    Every field is declared with :func:`~bci_mi_paradigm.core.params.param`;
+    the CLI flags, the web form, file scopes and value checks are generated
+    from those declarations.
+    """
 
     trial_fields: Sequence[str]
     """Extra ``trials.csv`` columns this paradigm writes (after the shared ones).
@@ -66,17 +60,13 @@ class Paradigm(Protocol):
     its own front end instead of sharing one page.
     """
 
-    form_fields: Sequence[Mapping[str, Any]]
-    """Web-panel form entries for the paradigm's own settings."""
+    form_layout: Sequence[tuple[str, Sequence[str]]]
+    """The paradigm's own form groups, in display order, with their fields.
 
-    form_groups: Sequence[str]
-    """Form group names, in display order, owned by the paradigm."""
-
-    def add_cli_arguments(self, parser: argparse.ArgumentParser) -> None:
-        """Register the paradigm's own flags on the shared parser."""
-
-    def cli_overrides(self, args: argparse.Namespace) -> Mapping[str, Any]:
-        """Translate parsed flags into config-field overrides."""
+    A group may list shared fields (``blocks``, ``seed`` ...) as well as the
+    paradigm's design fields.  Every field with form metadata and no default
+    group must appear in exactly one of these groups.
+    """
 
     def progress(self, config: BaseConfig) -> Mapping[str, Any]:
         """Progress keys the panel shows for a run (blocks, trials, extras)."""
