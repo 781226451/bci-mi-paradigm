@@ -25,6 +25,8 @@ from typing import Any
 
 from .params import DEVICE, ConfigError, Param, section_field
 
+_NAME = r"[a-z][a-z0-9]*(?:_[a-z0-9]+)*"
+
 DeviceValidator = Callable[[Mapping[str, Any], Any], None]
 """``validate(params, config)``: raise ``ValueError`` for an unusable selection."""
 
@@ -45,7 +47,9 @@ class DeviceSpec:
     info: Mapping[str, Any] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
-        if not re.fullmatch(r"[a-z][a-z0-9_]*", self.kind):
+        # Single underscores only: names become flags (``_`` -> ``-``) and
+        # ``__`` separates the parts of internal keys.
+        if not re.fullmatch(_NAME, self.kind):
             raise ValueError(f"invalid device name {self.kind!r}")
         names: set[str] = set()
         for item in self.params:
@@ -55,6 +59,8 @@ class DeviceSpec:
                 raise ValueError(f"device {self.kind!r}: {item.name} must use the device scope")
             if item.family is not None:
                 raise ValueError(f"device {self.kind!r}: {item.name} cannot select a device")
+            if not re.fullmatch(_NAME, item.name):
+                raise ValueError(f"device {self.kind!r}: invalid parameter name {item.name!r}")
             if item.name in names:
                 raise ValueError(f"device {self.kind!r}: duplicate parameter {item.name!r}")
             names.add(item.name)
@@ -102,6 +108,19 @@ class DeviceFamily:
                 raise ValueError(f"{self.name}: device {kind!r} is registered as {spec.kind!r}")
         if not self.devices:
             raise ValueError(f"device family {self.name!r} has no devices")
+        # Each parameter becomes ``--<family>-<device>-<parameter>``; two
+        # devices must not produce the same flag (``ttl_box`` + ``pin`` and
+        # ``ttl`` + ``box_pin`` would).
+        seen: dict[str, str] = {}
+        for kind, spec in self.devices.items():
+            for item in spec.params:
+                key = f"{kind}_{item.name}"
+                owner = seen.setdefault(key, f"{kind}.{item.name}")
+                if owner != f"{kind}.{item.name}":
+                    raise ValueError(
+                        f"{self.name} devices {owner} and {kind}.{item.name} both "
+                        f"map to --{self.name}-{key.replace('_', '-')}"
+                    )
         object.__setattr__(self, "devices", MappingProxyType(dict(self.devices)))
 
     @property

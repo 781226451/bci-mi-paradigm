@@ -371,3 +371,43 @@ def test_unknown_device_in_a_section_names_the_section_path() -> None:
         make_config(reward_devices={"unknown": {}})
     assert info.value.path == "reward_devices.unknown"
 
+
+
+def test_device_names_that_would_clash_as_flags_are_rejected() -> None:
+    from bci_mi_paradigm.core.devices import DeviceFamily, DeviceSpec
+
+    pin = Param("pin", "int", 1, "host")
+    box_pin = Param("box_pin", "int", 1, "host")
+    with pytest.raises(ValueError, match="--reward-ttl-box-pin"):
+        DeviceFamily("reward", {
+            "ttl_box": DeviceSpec("ttl_box", (pin,)),
+            "ttl": DeviceSpec("ttl", (box_pin,)),
+        })
+    for bad in ("my__dev", "dev_", "Dev"):
+        with pytest.raises(ValueError, match="invalid device name"):
+            DeviceSpec(bad)
+    with pytest.raises(ValueError, match="invalid parameter name"):
+        DeviceSpec("dev", (Param("a__b", "int", 1, "host"),))
+
+
+def test_a_device_flag_clashing_with_a_field_flag_is_rejected() -> None:
+    import dataclasses
+
+    from bci_mi_paradigm.app.cli_args import build_parser
+    from bci_mi_paradigm.core.devices import DeviceFamilies, DeviceFamily, DeviceSpec
+    from bci_mi_paradigm.core.params import param
+
+    @dataclasses.dataclass(frozen=True)
+    class Shadowed(WebGridConfig):
+        input_dev_x: int = param(1, scope="experiment", replay="condition")
+
+    class ShadowParadigm(type(GRID)):
+        config_class = Shadowed
+
+    shadow = DeviceFamily("input", {
+        **FAMILIES["input"].devices,
+        "dev": DeviceSpec("dev", (Param("x", "int", 1, "host"),)),
+    })
+    families = DeviceFamilies({"input": shadow, "reward": FAMILIES["reward"]})
+    with pytest.raises(ValueError, match="--input-dev-x"):
+        build_parser(ShadowParadigm(), families)

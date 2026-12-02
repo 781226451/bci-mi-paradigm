@@ -146,6 +146,16 @@ def add_config_arguments(
         return groups[title]
 
     layout = {name: title for title, names in paradigm.form_layout for name in names}
+    field_flags = {flag_name(item.name): item.name for item in config_params(config_class)}
+    for family_name in device_families_of(config_class):
+        for kind, spec in families[family_name].devices.items():
+            for item in spec.params:
+                flag = device_flag(family_name, kind, item.name)
+                if flag in field_flags:
+                    raise ValueError(
+                        f"{family_name} device parameter {kind}.{item.name} and field "
+                        f"{field_flags[flag]!r} both map to {flag}"
+                    )
     for item in config_params(config_class):
         if replay_classes is not None and item.replay not in replay_classes:
             continue
