@@ -201,10 +201,10 @@ def _validate_magnitude(
 
 
 def _validate_pin(pin: int) -> int:
-    value = parse_config_int(pin, "reward_pin")
+    value = parse_config_int(pin, "reward_devices.serial.pin")
     if not MIN_PIN <= value <= MAX_PIN:
         raise ValueError(
-            f"reward_pin must be between {MIN_PIN} and {MAX_PIN}"
+            f"reward_devices.serial.pin must be between {MIN_PIN} and {MAX_PIN}"
         )
     return value
 
@@ -302,9 +302,9 @@ class SerialRewardBackend:
         close_timeout: float = 2.0,
         open_timeout: float = 2.0,
     ) -> None:
-        port = normalize_config_text(port, "reward_port")
+        port = normalize_config_text(port, "reward_devices.serial.port")
         self.port = port
-        self.baud = parse_config_int(baud, "reward_baud")
+        self.baud = parse_config_int(baud, "reward_devices.serial.baud")
         self.pin = _validate_pin(pin)
         self.queued = 0
         self.dispatched = 0

@@ -282,3 +282,22 @@ def test_mouse_button_edges_are_reported_once() -> None:
     device.buttons[1] = True  # PsychoPy middle -> paradigm button 3
     assert mouse.read(now=1.4).clicks == (3,)
     assert mouse.button_pressed() is True
+
+
+def test_a_missing_joystick_port_names_the_current_setting() -> None:
+    from bci_mi_paradigm.velocity_inputs import (
+        SerialJoystickVelocityOptions,
+        SerialJoystickVelocitySource,
+        VelocitySourceError,
+    )
+
+    source = SerialJoystickVelocitySource(
+        options=SerialJoystickVelocityOptions(port=""),
+        context=make_context(),
+        auto_thread=False,
+    )
+    with pytest.raises(VelocitySourceError) as info:
+        source.open()
+    assert "input_devices.joystick.port" in str(info.value)
+    assert "--input-joystick-port" in str(info.value)
+    assert "joystick_port" not in str(info.value)

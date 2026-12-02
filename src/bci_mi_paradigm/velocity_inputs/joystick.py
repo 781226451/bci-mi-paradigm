@@ -223,7 +223,7 @@ class SerialJoystickVelocitySource:
             if not self.options.port:
                 raise VelocitySourceError(
                     "serial joystick port is not configured "
-                    "(set joystick_port to e.g. COM4)"
+                    "(set input_devices.joystick.port or --input-joystick-port, e.g. COM4)"
                 )
             try:
                 import serial  # lazy: pyserial is only needed by this strategy

@@ -92,7 +92,7 @@ def test_backend_validates_unit_range_and_pin() -> None:
     with pytest.raises(ValueError, match="outside"):
         backend.validate(65536)
     for bad_pin in (159, 13.9, True):
-        with pytest.raises(ValueError, match="reward_pin"):
+        with pytest.raises(ValueError, match=r"reward_devices\.serial\.pin"):
             SerialRewardBackend("COM7", pin=bad_pin)
 
 
