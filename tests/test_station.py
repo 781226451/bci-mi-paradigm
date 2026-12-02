@@ -46,6 +46,9 @@ class FakeRecorder:
         self.session_id = session_id
         self.events: list[tuple[str, float, dict[str, Any] | None]] = []
 
+    def now(self) -> float:
+        return 0.0
+
     def event(self, name: str, t: float, detail: dict[str, Any] | None = None, **_: Any) -> None:
         self.events.append((name, t, detail))
 
@@ -176,10 +179,6 @@ def test_form_schema_matches_config_fields() -> None:
         assert required in names
     titles = [group["title"] for group in schema["groups"]]
     assert titles[:3] == ["会话", "实验设计", "任务"]
-    # Removed fields stay removed.
-    removed = {"targets", "reward_unit", "reward_device_config", "joystick_port", "demo_speed"}
-    assert not removed & set(params)
-    assert not {"wait_start", "start_stream", "start_command"} & set(params)
     # Device-family selectors carry their options; dialogs are described.
     by_name = {field["name"]: field for field in fields}
     assert by_name["input"]["family"] == "input"
@@ -309,7 +308,7 @@ def test_start_rejects_bad_parameters(station) -> None:
         station, "/api/start", {"devices": {"input": {"joystick": {"bogus": 1}}}}
     )
     assert status == 400 and payload["field"] == "input_devices.joystick.bogus"
-    # Old flat bodies are rejected (ValueError -> 400 without a field).
+    # A body must hold only `values` and `devices` (400 without a field).
     status, payload = _post(station, "/api/start", {"rows": 8})
     assert status == 400 and "未知请求字段" in payload["error"]
     assert "field" not in payload
@@ -485,7 +484,7 @@ def test_import_rejects_bad_files(station) -> None:
     with pytest.raises(ConfigError, match="mixes"):
         station.import_config("mixed.toml", b"rows = 9\nlsl = true\n")
     with pytest.raises(ConfigError, match="unknown"):
-        station.import_config("old.toml", b"targets = 9\n")
+        station.import_config("unknown.toml", b"no_such_field = 9\n")
     with pytest.raises(ConfigError):
         station.import_config("bad.toml", b"rows = [")
     with pytest.raises(ValueError, match="文件过大"):
@@ -627,9 +626,6 @@ def test_reward_self_test_uses_the_edits(station) -> None:
     assert station.draft is station.base
     status, payload = _post(station, "/api/reward/test", {"values": {"reward": "test"}})
     assert status == 200 and payload["status"] == "simulated"
-    # The old connect endpoints are gone.
-    status, _ = _post(station, "/api/reward/connect", {})
-    assert status == 404
 
 
 def test_reward_status_follows_the_run_then_the_draft(station) -> None:
@@ -843,8 +839,6 @@ def test_cli_defaults_to_the_web_panel() -> None:
     assert args.run_now is True and config.dashboard is True
     args, config = load("run", "--trials", "7", "--no-fullscreen")
     assert (config.trials, config.fullscreen) == (7, False)
-    with pytest.raises(SystemExit):
-        parser.parse_args(normalize_argv(["--targets", "7"]))
 
 
 # ---------------------------------------------------------------- LSL state

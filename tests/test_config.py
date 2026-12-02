@@ -210,7 +210,7 @@ def test_layer_scopes_reject_misplaced_fields() -> None:
     with pytest.raises(ConfigError, match="startup"):
         resolve(GRID, FAMILIES, [Layer(WEBUI, {"dashboard_port": 1}, "web form", PANEL_SCOPES)])
     with pytest.raises(ConfigError, match="unknown configuration key"):
-        resolve(GRID, FAMILIES, [cli({"targets": 3})])
+        resolve(GRID, FAMILIES, [cli({"no_such_field": 3})])
 
 
 def test_replay_classes_limit_a_layer() -> None:

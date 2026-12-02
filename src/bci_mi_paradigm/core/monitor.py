@@ -21,9 +21,9 @@ class SessionMonitor(Protocol):
         """The snapshot is written and the data files are open.
 
         Called by the session start before the paradigm opens its window and
-        devices.  ``recorder`` exposes ``dir``, ``session_id`` and
-        ``event(name, t, detail=...)``; the panel opens the LSL state stream
-        here and records later changes to it.
+        devices.  ``recorder`` exposes ``dir``, ``session_id``, ``now()``
+        and ``event(name, t, detail=...)``; the panel opens the LSL state
+        stream here and records later changes to it.
         """
 
     def update(self, **fields: Any) -> None: ...

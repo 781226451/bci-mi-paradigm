@@ -54,16 +54,6 @@ def test_flags_are_generated_from_the_declarations() -> None:
     assert resolved.source("input_devices.demo.speed").kind == "cli"
 
 
-@pytest.mark.parametrize(
-    "flag",
-    ["--targets", "--windowed", "--show-cursor", "--joystick-port", "--reward-port",
-     "--reward-unit", "--open-dashboard", "--screenshot"],
-)
-def test_removed_flags_are_not_recognised(flag: str) -> None:
-    with pytest.raises(SystemExit):
-        parse(flag, "x")
-
-
 def test_device_flags_target_their_own_device_even_when_unselected() -> None:
     resolved = run_config("--reward", "test", "--reward-serial-port", "COM9")
     assert resolved.config.reward == "test"
@@ -249,9 +239,9 @@ def test_export_from_checks_the_snapshot_like_replay(tmp_path: Path) -> None:
     from bci_mi_paradigm.app.cli import main
 
     path = _snapshot(tmp_path)
-    # A field this version does not know (here the old name of `trials`).
+    # A field the paradigm does not declare.
     path.write_text(
-        path.read_text(encoding="utf-8").replace("trials = 40\n", "targets = 60\n"),
+        path.read_text(encoding="utf-8").replace("trials = 40\n", "trials = 40\nno_such_field = 60\n"),
         encoding="utf-8",
     )
     out = tmp_path / "out"

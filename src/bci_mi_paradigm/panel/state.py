@@ -539,10 +539,9 @@ class Station:
         after = self._lsl_publisher is not None
         recorder = current.get("recorder")
         if recorder is not None:
-            now = recorder.now() if hasattr(recorder, "now") else time.monotonic()
             recorder.event(
                 "lsl_state_changed",
-                now,
+                recorder.now(),
                 detail={
                     "requested": bool(enabled),
                     "before": before,

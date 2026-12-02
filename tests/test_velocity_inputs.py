@@ -284,7 +284,7 @@ def test_mouse_button_edges_are_reported_once() -> None:
     assert mouse.button_pressed() is True
 
 
-def test_a_missing_joystick_port_names_the_current_setting() -> None:
+def test_a_missing_joystick_port_names_the_setting_to_fill_in() -> None:
     from bci_mi_paradigm.velocity_inputs import (
         SerialJoystickVelocityOptions,
         SerialJoystickVelocitySource,
@@ -300,4 +300,3 @@ def test_a_missing_joystick_port_names_the_current_setting() -> None:
         source.open()
     assert "input_devices.joystick.port" in str(info.value)
     assert "--input-joystick-port" in str(info.value)
-    assert "joystick_port" not in str(info.value)

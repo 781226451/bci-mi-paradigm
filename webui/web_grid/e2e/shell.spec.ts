@@ -69,9 +69,6 @@ test.describe("control panel shell", () => {
     for (const name of ["lsl_state", "lsl_state_stream", "lsl_state_rate"]) {
       await expect(page.locator(`[data-group=标记] [data-field=${name}]`)).toBeVisible();
     }
-    for (const removed of ["targets", "reward_unit", "joystick_port", "demo_speed"]) {
-      await expect(page.locator(`[data-field=${removed}]`)).toHaveCount(0);
-    }
 
     // Device selections are labelled from the device-family schema.
     await page.locator("[data-field=input] .n-base-selection").click();

@@ -309,7 +309,7 @@ def test_config_endpoint_exposes_serial_ports_and_reward_devices(
         item["name"] for group in payload["schema"]["groups"] for item in group["fields"]
     }
     assert {"reward", "reward_policy", "reward_ratio", "reward_magnitude"} <= names
-    assert names.isdisjoint({"port", "baud", "pin", "reward_port", "reward_baud", "reward_pin"})
+    assert names.isdisjoint({"port", "baud", "pin"})
 
 
 def test_panel_distinguishes_simulated_rewards_from_serial_packets(

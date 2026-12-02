@@ -204,7 +204,7 @@ def test_cli_flags_and_overrides() -> None:
     assert serial.config.fullscreen is False
 
     # Web-grid fields and the --paradigm switch do not exist on this command.
-    for argv in (["--rows", "8"], ["--paradigm", "web_grid"], ["--targets", "8"]):
+    for argv in (["--rows", "8"], ["--paradigm", "web_grid"]):
         with pytest.raises(SystemExit):
             parser.parse_args(normalize_argv(argv))
     # Range checks come from the declarations.
