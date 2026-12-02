@@ -81,12 +81,8 @@ class Source:
             raise ValueError(f"unknown source kind {self.kind!r}")
 
     def text(self) -> str:
+        """``kind``, or ``kind:file`` for a value read from a file (the panel's form)."""
         return f"{self.kind}:{self.file}" if self.file else self.kind
-
-    @classmethod
-    def parse(cls, text: str) -> Source:
-        kind, _, file = text.partition(":")
-        return cls(kind, file or None)
 
 
 @dataclass(frozen=True)

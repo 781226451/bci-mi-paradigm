@@ -411,3 +411,12 @@ def test_a_device_flag_clashing_with_a_field_flag_is_rejected() -> None:
     families = DeviceFamilies({"input": shadow, "reward": FAMILIES["reward"]})
     with pytest.raises(ValueError, match="--input-dev-x"):
         build_parser(ShadowParadigm(), families)
+
+
+def test_sources_are_reported_as_kind_or_kind_and_file(tmp_path: Path) -> None:
+    experiment = tmp_path / "exp.toml"
+    experiment.write_text("rows = 5\n", encoding="utf-8")
+    resolved = resolve(GRID, FAMILIES, [experiment_file_layer(experiment), cli({"cols": 6})])
+    assert resolved.source("rows").text() == "config:exp"
+    assert resolved.source("cols").text() == "cli"
+    assert resolved.source("seed").text() == "default"
