@@ -35,7 +35,7 @@ from loguru import logger
 from ..core.config import (
     BaseConfig,
     normalize_config_text,
-    parse_config_int,
+    require_int,
     validate_finite_number,
 )
 from ..core.devices import DeviceFamily
@@ -169,7 +169,7 @@ class RewardBackend(Protocol):
 def encode_timed_ttl(pin: int, duration_ms: int) -> bytes:
     """Encode one timed-TTL pulse exactly as the pump firmware expects."""
     pin = _validate_pin(pin)
-    duration_ms = parse_config_int(duration_ms, "duration_ms")
+    duration_ms = require_int(duration_ms, "duration_ms")
     if not 1 <= duration_ms <= 65535:
         raise ValueError("duration_ms must be between 1 and 65535")
     return bytes((COMMAND_TIMED_TTL, PIN_CHAR_BASE + pin)) + struct.pack(
@@ -194,7 +194,7 @@ def _validate_magnitude(
 
 
 def _validate_pin(pin: int) -> int:
-    value = parse_config_int(pin, "reward_devices.serial.pin")
+    value = require_int(pin, "reward_devices.serial.pin")
     if not MIN_REWARD_PIN <= value <= MAX_REWARD_PIN:
         raise ValueError(
             f"reward_devices.serial.pin must be between {MIN_REWARD_PIN} and {MAX_REWARD_PIN}"
@@ -297,7 +297,7 @@ class SerialRewardBackend:
     ) -> None:
         port = normalize_config_text(port, "reward_devices.serial.port")
         self.port = port
-        self.baud = parse_config_int(baud, "reward_devices.serial.baud")
+        self.baud = require_int(baud, "reward_devices.serial.baud")
         self.pin = _validate_pin(pin)
         self.queued = 0
         self.dispatched = 0

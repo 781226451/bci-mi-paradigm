@@ -44,14 +44,11 @@ from .params import (
 from .settings import THEMES
 
 
-def parse_config_int(value: object, name: str) -> int:
-    """Accept integers and integer strings without truncating a value."""
-    if isinstance(value, bool) or not isinstance(value, (int, str)):
-        raise ValueError(f"{name} must be an integer")
-    try:
-        return int(value)
-    except ValueError as exc:
-        raise ValueError(f"{name} must be an integer") from exc
+def require_int(value: object, name: str) -> int:
+    """``value`` if it is an integer (booleans excluded); nothing is converted."""
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValueError(f"{name} must be an integer, got {value!r}")
+    return value
 
 
 def validate_finite_number(value: object, name: str) -> float:

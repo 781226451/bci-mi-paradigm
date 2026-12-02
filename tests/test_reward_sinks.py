@@ -717,3 +717,18 @@ def test_the_serial_backend_accepts_exactly_the_declared_pin_range() -> None:
     for value in (MIN_REWARD_PIN - 1, MAX_REWARD_PIN + 1):
         with pytest.raises(ValueError, match="reward_devices.serial.pin"):
             encode_timed_ttl(value, 50)
+
+
+@pytest.mark.parametrize(
+    ("pin", "duration_ms"), [("13", 50), (13, "50"), (13.0, 50), (True, 50), (13, 50.0)]
+)
+def test_the_serial_encoder_takes_integers_only(pin: object, duration_ms: object) -> None:
+    from bci_mi_paradigm.reward.sink import encode_timed_ttl
+
+    with pytest.raises(ValueError, match="must be an integer"):
+        encode_timed_ttl(pin, duration_ms)  # type: ignore[arg-type]
+
+
+def test_the_serial_backend_takes_an_integer_baud_rate() -> None:
+    with pytest.raises(ValueError, match="reward_devices.serial.baud must be an integer"):
+        SerialRewardBackend("COM_INT_CHECK", "115200")  # type: ignore[arg-type]
