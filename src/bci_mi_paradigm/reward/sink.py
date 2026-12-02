@@ -46,13 +46,13 @@ from ..core.reward_config import (
     DRY_RUN_CAPABILITIES,
     OFF_CAPABILITIES,
     SERIAL_CAPABILITIES,
-    UNIT as UNIT,
     RewardCapabilities,
     RewardSchemas,
     reward_family,
     validate_reward_capabilities,
 )
 from ..core.settings import (
+    REWARD_UNIT,
     MAX_REWARD_MAGNITUDE,
     MAX_REWARD_PIN,
     MIN_REWARD_MAGNITUDE,
@@ -190,7 +190,7 @@ def format_packet(packet: bytes) -> str:
 
 
 def _validate_magnitude(
-    magnitude: float, minimum: float, maximum: float, unit: str = UNIT
+    magnitude: float, minimum: float, maximum: float, unit: str = REWARD_UNIT
 ) -> None:
     value = validate_finite_number(magnitude, "reward_magnitude")
     if not minimum <= value <= maximum:

@@ -28,7 +28,6 @@ from .settings import (
 
 DEFAULT_BAUD = 115200
 DEFAULT_PIN = 13
-UNIT = REWARD_UNIT
 
 
 @dataclass(frozen=True, slots=True)
@@ -92,7 +91,7 @@ def _validate_serial(selection: ResolvedRewardConfig) -> None:
 
 SERIAL_CAPABILITIES = RewardCapabilities(
     "serial",
-    UNIT,
+    REWARD_UNIT,
     MIN_REWARD_MAGNITUDE,
     MAX_REWARD_MAGNITUDE,
     async_delivery=True,
@@ -120,7 +119,7 @@ SERIAL_CAPABILITIES = RewardCapabilities(
 
 DRY_RUN_CAPABILITIES = RewardCapabilities(
     "test",
-    UNIT,
+    REWARD_UNIT,
     MIN_REWARD_MAGNITUDE,
     MAX_REWARD_MAGNITUDE,
     default_magnitude=50.0,
@@ -129,7 +128,7 @@ DRY_RUN_CAPABILITIES = RewardCapabilities(
 )
 
 OFF_CAPABILITIES = RewardCapabilities(
-    "off", UNIT, 0.0, 0.0, default_magnitude=0.0, active=False,
+    "off", REWARD_UNIT, 0.0, 0.0, default_magnitude=0.0, active=False,
     label="关闭",
     summary={"zh": "奖励：关闭", "en": "Reward: off"},
 )

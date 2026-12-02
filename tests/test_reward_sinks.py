@@ -697,3 +697,10 @@ def test_off_backend_does_not_encode_or_send() -> None:
     assert command.transport is None
     assert backend.deliver(command.transport) is DeliveryStatus.DROPPED
 
+
+
+def test_builtin_reward_devices_take_their_unit_from_the_settings() -> None:
+    from bci_mi_paradigm.core.reward_config import BUILTIN_REWARD_SCHEMAS
+    from bci_mi_paradigm.core.settings import REWARD_UNIT
+
+    assert {caps.unit for caps in BUILTIN_REWARD_SCHEMAS.values()} == {REWARD_UNIT}
