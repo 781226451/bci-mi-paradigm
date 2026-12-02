@@ -19,7 +19,7 @@ from bci_mi_paradigm.core.config_resolve import resolve
 from bci_mi_paradigm.core.params import CONDITION, EXPERIMENT, ConfigError, Form, param
 from bci_mi_paradigm.panel import form_groups, form_schema
 from bci_mi_paradigm.recording.recorder import SessionRecorder
-from conftest import make_station
+from conftest import begin_run, make_station
 
 SHARED_TASK_FIELDS = (
     "blocks", "block_rest", "max_seconds", "countdown_seconds", "seed", "require_clean_git",
@@ -125,7 +125,7 @@ def test_panel_composes_and_records_the_paradigm() -> None:
         assert "threshold" in names
         assert payload["values"]["threshold"] == 0.5
 
-        run_id = station._begin_run(station.draft, "test")  # noqa: SLF001
+        run_id = begin_run(station, station.draft, "test")
         station._end_run(run_id, "finished", summary={})  # noqa: SLF001
         record = station._runs[-1]  # noqa: SLF001
         assert record["paradigm"] == "dummy"

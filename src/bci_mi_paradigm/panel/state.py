@@ -145,6 +145,9 @@ class Station:
         self._closed = False
         self._status = "idle"  # idle | running | stopping
         self._draft = base
+        # Bumped whenever the draft is replaced: a request that resolved over
+        # an older draft must not overwrite a newer one.
+        self._draft_version = 0
         self._session: dict[str, Any] = {}
         self._trials: list[dict[str, Any]] = []
         self._blocks: list[dict[str, Any]] = []
@@ -203,6 +206,22 @@ class Station:
         with self._cond:
             return self._draft
 
+    def _draft_state(self) -> tuple[ResolvedConfig, int]:
+        with self._cond:
+            return self._draft, self._draft_version
+
+    def _set_draft(self, resolved: ResolvedConfig) -> None:
+        """Replace the draft; the caller holds the lock."""
+        if resolved is not self._draft:
+            self._draft = resolved
+            self._draft_version += 1
+        self._bump()
+
+    def _check_draft_version(self, version: int) -> None:
+        """The caller holds the lock."""
+        if version != self._draft_version:
+            raise RuntimeError("参数草稿已被其他操作更新（例如实验已启动或导入了文件），请刷新后重试")
+
     def attach_logs(self, level: str = "INFO") -> None:
         """Mirror loguru output into the page's log panel."""
         if self._sink_id is None:
@@ -248,10 +267,12 @@ class Station:
             return None
         return Layer(WEBUI, layer_values, "web form", PANEL_SCOPES)
 
-    def resolve_edits(self, payload: Mapping[str, Any]) -> ResolvedConfig:
-        """The draft with the page's edits applied (nothing is stored)."""
+    def resolve_edits(
+        self, payload: Mapping[str, Any], *, draft: ResolvedConfig | None = None
+    ) -> ResolvedConfig:
+        """The draft (or ``draft``) with the page's edits applied; nothing is stored."""
         layer = self._edit_layer(payload)
-        draft = self.draft
+        draft = draft if draft is not None else self.draft
         if layer is None:
             return draft
         if self.locked:
@@ -300,8 +321,7 @@ class Station:
         self._require_control()
         self._require_unlocked()
         with self._cond:
-            self._draft = self.base
-            self._bump()
+            self._set_draft(self.base)
         return self.config_payload()
 
     def import_config(self, filename: str, data: bytes) -> dict[str, Any]:
@@ -330,12 +350,11 @@ class Station:
         for key in ignored:
             values.pop(key)
         layer = Layer(IMPORT, values, name, scopes, FileRef(name, sha256_bytes(data)))
-        with self._cond:
-            draft = self._draft
+        draft, version = self._draft_state()
         resolved = resolve(self.paradigm, self.families, [layer], base=draft)
         with self._cond:
-            self._draft = resolved
-            self._bump()
+            self._check_draft_version(version)
+            self._set_draft(resolved)
         logger.info("imported {} ({} file, {} key(s))", name, kind, len(values))
         return {"ok": True, "kind": kind, "ignored": ignored, "config": self.config_payload()}
 
@@ -380,24 +399,33 @@ class Station:
     # --- control (called from HTTP threads) -------------------------------
     def request_start(self, resolved: ResolvedConfig, source: str = "web") -> None:
         with self._cond:
-            if self._status != "idle" or self._pending:
-                # A second click before the run loop picks up the first request
-                # must not queue a second session.
-                raise RuntimeError("已有实验在运行或等待启动，请先中止或等待结束")
-            self._pending.append((resolved, source))
-            self._cond.notify_all()
+            self._queue(resolved, source)
+
+    def _queue(self, resolved: ResolvedConfig, source: str) -> None:
+        """Queue a run; it becomes the draft at once.  The caller holds the lock.
+
+        Updating the draft here, not when the run loop picks the request up,
+        keeps an import made in between from being overwritten later.
+        """
+        if self._status != "idle" or self._pending:
+            # A second click before the run loop picks up the first request
+            # must not queue a second session.
+            raise RuntimeError("已有实验在运行或等待启动，请先中止或等待结束")
+        self._pending.append((resolved, source))
+        if not self.locked:
+            self._set_draft(resolved)
+        self._cond.notify_all()
 
     def start(self, payload: Mapping[str, Any]) -> dict[str, Any]:
         """Resolve the page's edits over the draft and queue a run (HTTP thread)."""
         self._require_control()
         if self.locked and (payload.get("values") or payload.get("devices")):
             raise RuntimeError("按快照重跑：参数已锁定，只能启动或中止")
-        resolved = self.resolve_edits(payload)
-        self.request_start(resolved, source="web")
-        if not self.locked:
-            with self._cond:
-                self._draft = resolved
-                self._bump()
+        draft, version = self._draft_state()
+        resolved = self.resolve_edits(payload, draft=draft)
+        with self._cond:
+            self._check_draft_version(version)
+            self._queue(resolved, "web")
         return resolved.config.to_dict()
 
     def request_stop(self) -> bool:
@@ -734,10 +762,6 @@ class Station:
             }
             self._status = "running"
             self._stop.clear()
-            if not self.locked:
-                # An unchanged form starts the next run with the same values
-                # and sources as this one.
-                self._draft = resolved
             self._bump()
         logger.info(
             "run #{} started from the web panel ({}): {}",

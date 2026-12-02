@@ -24,7 +24,7 @@ from bci_mi_paradigm.core.monitor import NullMonitor
 from bci_mi_paradigm.core.params import BOOTSTRAP, ConfigError, config_param_map
 from bci_mi_paradigm.panel import SessionView, form_schema, start_station
 from bci_mi_paradigm.paradigms import get_paradigm
-from conftest import make_resolved, make_station
+from conftest import begin_run, make_resolved, make_station
 
 WEB_GRID = get_paradigm("web_grid")
 FAMILIES = build_device_families()
@@ -127,7 +127,7 @@ def _post(station, path: str, payload: dict | None = None) -> tuple[int, dict]:
 
 def _fake_run(station, resolved, recorder: FakeRecorder | None = None) -> int:
     """Begin a run without hardware; returns the run id."""
-    run_id = station._begin_run(resolved, "test")
+    run_id = begin_run(station, resolved, "test")
     SessionView(station, run_id).session_started(recorder or FakeRecorder())
     return run_id
 
@@ -342,7 +342,7 @@ def test_start_queues_a_validated_run(station) -> None:
     assert resolved.sources["dashboard_host"].text() == "default"
     assert resolved.files == {}
     # A second start while one is queued/running is refused.
-    station._begin_run(resolved, "web")
+    begin_run(station, resolved, "web")
     status, payload = _post(station, "/api/start", {})
     assert status == 409
     station._end_run(station._current["id"], "finished")
@@ -901,7 +901,7 @@ def test_lsl_state_follows_the_run_config(station, fake_lsl) -> None:
     resolved = station.resolve_edits(
         {"values": {"lsl_state": True, "lsl_state_stream": "MyState", "lsl_state_rate": 5.0}}
     )
-    run_id = station._begin_run(resolved, "test")
+    run_id = begin_run(station, resolved, "test")
     assert station.lsl_status()["live"] is False  # opens with the recorder
     SessionView(station, run_id).session_started(FakeRecorder())
     status = station.lsl_status()
@@ -996,7 +996,7 @@ def test_lsl_state_stream_lives_only_during_a_run(station) -> None:
 
 
 def test_lsl_snapshot_tracks_the_run(station) -> None:
-    station._begin_run(make_resolved(blocks=2, trials=3, rows=5, cols=5), "test")
+    begin_run(station, make_resolved(blocks=2, trials=3, rows=5, cols=5), "test")
     station._view_update(
         station._current["id"],
         phase="run",
@@ -1026,7 +1026,7 @@ def test_lsl_snapshot_tracks_the_run(station) -> None:
 
 
 def test_final_sample_is_marked(station) -> None:
-    station._begin_run(make_resolved(blocks=1, trials=1), "test")
+    begin_run(station, make_resolved(blocks=1, trials=1), "test")
     station._view_update(station._current["id"], phase="done")
     assert station.lsl_snapshot()["final"] is False
     assert station.lsl_snapshot(final=True)["final"] is True
@@ -1077,5 +1077,60 @@ def test_a_second_start_before_the_run_begins_is_refused() -> None:
         with pytest.raises(RuntimeError, match="等待启动"):
             station.start({})
         assert len(station._pending) == 1  # noqa: SLF001
+    finally:
+        station.close()
+
+
+def _race(monkeypatch, during) -> None:
+    """Run ``during()`` once, right after the next resolve() of the panel finishes."""
+    import bci_mi_paradigm.panel.state as state_module
+
+    original = state_module.resolve
+    pending = [during]
+
+    def racing(*args, **kwargs):
+        result = original(*args, **kwargs)
+        if pending:
+            pending.pop()()
+        return result
+
+    monkeypatch.setattr(state_module, "resolve", racing)
+
+
+def test_an_import_racing_a_start_does_not_overwrite_the_run(monkeypatch) -> None:
+    station = make_station()
+    try:
+        started = {}
+        _race(monkeypatch, lambda: started.update(config=station.start({"values": {"rows": 5}})))
+        with pytest.raises(RuntimeError, match="刷新后重试"):
+            station.import_config("exp.toml", b"cols = 4\n")
+        # The draft is the queued run, not the import layered over the old draft.
+        assert station.draft.config.rows == 5
+        assert station.draft.config.cols == station.base.config.cols
+    finally:
+        station.close()
+
+
+def test_a_start_racing_an_import_does_not_overwrite_it(monkeypatch) -> None:
+    station = make_station()
+    try:
+        _race(monkeypatch, lambda: station.import_config("exp.toml", b"cols = 4\n"))
+        with pytest.raises(RuntimeError, match="刷新后重试"):
+            station.start({"values": {"rows": 5}})
+        assert not station._pending  # noqa: SLF001
+        assert station.draft.config.cols == 4
+        assert station.draft.config.rows == station.base.config.rows
+    finally:
+        station.close()
+
+
+def test_an_import_between_queueing_and_running_is_kept() -> None:
+    station = make_station()
+    try:
+        station.start({"values": {"rows": 5}})
+        station.import_config("exp.toml", b"cols = 4\n")
+        request = station._next_request()  # noqa: SLF001
+        station._begin_run(*request)  # noqa: SLF001
+        assert (station.draft.config.rows, station.draft.config.cols) == (5, 4)
     finally:
         station.close()

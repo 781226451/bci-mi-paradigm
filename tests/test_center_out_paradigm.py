@@ -37,7 +37,7 @@ from bci_mi_paradigm.paradigms.center_out.settings import FORM_LAYOUT, TRIAL_FIE
 from bci_mi_paradigm.recording import markers
 from bci_mi_paradigm.recording.recorder import SessionRecorder
 from bci_mi_paradigm.reward.sink import OffRewardBackend
-from conftest import make_config, make_resolved, make_station
+from conftest import begin_run, make_config, make_resolved, make_station
 
 FAMILIES = build_device_families()
 
@@ -269,7 +269,7 @@ def test_run_record_uses_paradigm_progress() -> None:
         resolved = make_resolved("center_out", trials=12, target_count=4)
         assert "targets=4" in paradigm.describe(resolved.config)
         assert "trials/block=12" in paradigm.describe(resolved.config)
-        run_id = station._begin_run(resolved, "test")  # noqa: SLF001
+        run_id = begin_run(station, resolved, "test")
         progress = station.snapshot()["state"]["progress"]
         assert progress == {
             "blocks": 1, "trials_per_block": 12, "target_count": 4, "ring_radius": 0.6,
