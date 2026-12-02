@@ -53,9 +53,7 @@ from ..core.reward_config import (
 )
 from ..core.settings import (
     REWARD_UNIT,
-    MAX_REWARD_MAGNITUDE,
     MAX_REWARD_PIN,
-    MIN_REWARD_MAGNITUDE,
     MIN_REWARD_PIN,
 )
 
@@ -64,10 +62,6 @@ from ..core.settings import (
 # uint16 duration in milliseconds.
 COMMAND_TIMED_TTL = 0x35
 PIN_CHAR_BASE = 97
-MIN_MAGNITUDE = MIN_REWARD_MAGNITUDE
-MAX_MAGNITUDE = MAX_REWARD_MAGNITUDE
-MIN_PIN = MIN_REWARD_PIN
-MAX_PIN = MAX_REWARD_PIN
 QUEUE_MAXSIZE = 64
 
 JsonValue: TypeAlias = (
@@ -202,9 +196,9 @@ def _validate_magnitude(
 
 def _validate_pin(pin: int) -> int:
     value = parse_config_int(pin, "reward_devices.serial.pin")
-    if not MIN_PIN <= value <= MAX_PIN:
+    if not MIN_REWARD_PIN <= value <= MAX_REWARD_PIN:
         raise ValueError(
-            f"reward_devices.serial.pin must be between {MIN_PIN} and {MAX_PIN}"
+            f"reward_devices.serial.pin must be between {MIN_REWARD_PIN} and {MAX_REWARD_PIN}"
         )
     return value
 

@@ -704,3 +704,17 @@ def test_builtin_reward_devices_take_their_unit_from_the_settings() -> None:
     from bci_mi_paradigm.core.settings import REWARD_UNIT
 
     assert {caps.unit for caps in BUILTIN_REWARD_SCHEMAS.values()} == {REWARD_UNIT}
+
+
+def test_the_serial_backend_accepts_exactly_the_declared_pin_range() -> None:
+    from bci_mi_paradigm.core.reward_config import SERIAL_CAPABILITIES
+    from bci_mi_paradigm.core.settings import MAX_REWARD_PIN, MIN_REWARD_PIN
+    from bci_mi_paradigm.reward.sink import encode_timed_ttl
+
+    pin = next(item for item in SERIAL_CAPABILITIES.params if item.name == "pin")
+    assert (pin.min, pin.max) == (MIN_REWARD_PIN, MAX_REWARD_PIN)
+    for value in (MIN_REWARD_PIN, MAX_REWARD_PIN):
+        assert encode_timed_ttl(value, 50)[1] == 97 + value
+    for value in (MIN_REWARD_PIN - 1, MAX_REWARD_PIN + 1):
+        with pytest.raises(ValueError, match="reward_devices.serial.pin"):
+            encode_timed_ttl(value, 50)
