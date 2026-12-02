@@ -1,7 +1,7 @@
 # 参数管理系统重构方案
 
 > 状态：已实施（见第 12 节“实施记录”；架构图见 [parameter-architecture.md](parameter-architecture.md)）  
-> 实现分支：`codex/session-config`  
+> 实现分支：`refactor/parameter-system`  
 > `dev` 基线：`ec2ef21`
 
 ## 1. 目标与范围
