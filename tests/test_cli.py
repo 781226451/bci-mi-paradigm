@@ -173,6 +173,29 @@ def test_replay_does_not_inherit_the_panel_settings(tmp_path: Path) -> None:
     assert explicit.source("dashboard_host").kind == "replay_override"
 
 
+@pytest.mark.parametrize(
+    "before",
+    [
+        ["--reward-serial-port", "COM5"],
+        ["--log-file", "run.log"],
+        ["--subject", "sub-02", "--run-now"],
+        ["--dashboard-port", "9000"],
+    ],
+)
+def test_replay_finds_the_snapshot_after_options_with_values(
+    tmp_path: Path, before: list[str]
+) -> None:
+    from bci_mi_paradigm.app.cli import _select_paradigm
+    from bci_mi_paradigm.app.cli_args import probe_replay_file
+
+    path = _snapshot(tmp_path)
+    argv = ["replay", *before, str(path)]
+    assert probe_replay_file(argv, FAMILIES) == path
+    selected, replay_paradigm, document = _select_paradigm(argv, None, FAMILIES)
+    assert selected.name == "web_grid" and replay_paradigm is selected
+    assert document is not None and document.path == str(path.resolve())
+
+
 def test_replay_rejects_incomplete_snapshots(tmp_path: Path) -> None:
     path = _snapshot(tmp_path)
     text = path.read_text(encoding="utf-8").replace("rows = 12\n", "")

@@ -45,12 +45,12 @@ from .session import session_metadata, start_session, utc_now
 
 
 def _select_paradigm(
-    argv: list[str], pinned: str | None
+    argv: list[str], pinned: str | None, families: DeviceFamilies
 ) -> tuple[Paradigm, Paradigm | None, SessionDocument | None]:
     """The paradigm for the parser and, for ``replay``, the snapshot document."""
     command = argv[0]
     if command == "replay":
-        path = probe_replay_file(argv)
+        path = probe_replay_file(argv, families)
         if path is None:
             selected = get_paradigm(pinned)
             return selected, selected, None
@@ -172,7 +172,7 @@ def main(
     reward_catalog = get_reward_catalog()
     families = build_device_families(reward_catalog)
     try:
-        selected, replay_paradigm, document = _select_paradigm(argv, paradigm)
+        selected, replay_paradigm, document = _select_paradigm(argv, paradigm, families)
     except ValueError as exc:
         setup_logging()
         logger.error("configuration error: {}", exc)

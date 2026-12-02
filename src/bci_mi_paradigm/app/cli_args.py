@@ -274,9 +274,23 @@ def probe_paradigm(argv: Sequence[str]) -> str:
     return known.paradigm
 
 
-def probe_replay_file(argv: Sequence[str]) -> Path | None:
-    probe = argparse.ArgumentParser(add_help=False)
+def probe_replay_file(argv: Sequence[str], families: DeviceFamilies) -> Path | None:
+    """The snapshot path of a ``replay`` command line, before its paradigm is known.
+
+    The probe must know every option that takes a value, or the value after
+    ``--reward-serial-port COM5`` would be taken for the path.  The options
+    ``replay`` accepts depend on the paradigm, so the probe takes the replay
+    options of every registered paradigm.
+    """
+    from ..paradigms import get_paradigm
+
+    probe = argparse.ArgumentParser(add_help=False, conflict_handler="resolve")
     probe.add_argument("file", nargs="?", type=Path)
+    probe.add_argument("--require-same-code", action="store_true")
+    probe.add_argument("--run-now", action="store_true")
+    _add_logging(probe)
+    for name in paradigm_names():
+        add_config_arguments(probe, get_paradigm(name), families, replay_classes=REPLAY_CLASSES)
     known, _ = probe.parse_known_args(list(argv)[1:])
     return known.file
 
