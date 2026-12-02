@@ -91,16 +91,63 @@ def test_startup_shows_centre_and_retries_before_starting_task(
     app.reporter.countdown_start.assert_called_once_with(app.countdown_start)
 
 
-def test_next_block_preserves_position_without_recentring(monkeypatch):
-    app, device, clock, rendered, started = make_startup(monkeypatch, countdown=0.0)
+@pytest.mark.parametrize("countdown", [0.0, 0.3])
+def test_every_block_starts_with_the_cursor_recentred(monkeypatch, countdown):
+    app, device, clock, rendered, started = make_startup(
+        monkeypatch, countdown=countdown
+    )
     app._loop()
     attempts = device.attempts
+    assert started[-1][1] == (0.0, 0.0)
+
+    # The participant ends block 1 away from the centre.
     device.pos = (200.0, 150.0)
     app.input.poll_cursor(clock.now)
+    assert app.input.cursor_px == (200.0, 150.0)
+
     app.block = 2
+    app._exit = False
     app._begin_countdown(clock.now)
-    assert device.attempts == attempts
-    assert started[-1][1] == (200.0, 150.0)
+    assert app.state == "countdown" and app._cursor_centered is False
+    rendered.clear()
+    app._loop()
+    # The pointer is warped again and block 2 starts from the centre.
+    assert device.attempts == attempts + 1
+    assert device.pos == (0.0, 0.0)
+    assert rendered and rendered[0][1] == (0.0, 0.0)
+    assert len(started) == 2 and started[-1][1] == (0.0, 0.0)
+    assert app.reporter.countdown_start.call_count == 2
+
+
+def test_next_block_recentres_a_velocity_cursor(monkeypatch):
+    app, device, clock, rendered, started = make_startup(monkeypatch, countdown=0.0)
+    app._loop()
+    # A velocity source (joystick, LSL, demo) has no pointer to warp: the
+    # integrator alone is reset to the centre.
+    app.input.source = SimpleNamespace(read=lambda now: None)
+    app.input.integrator.set_position_px(-300.0, 120.0)
+    app.block = 2
+    app._exit = False
+    app._begin_countdown(clock.now)
+    app._loop()
+    assert started[-1][1] == (0.0, 0.0)
+
+
+def test_a_later_block_that_cannot_recentre_does_not_start(monkeypatch):
+    app, device, clock, rendered, started = make_startup(monkeypatch, countdown=0.0)
+    app._loop()
+    device.pos = (200.0, 150.0)
+
+    def refuse(position):
+        raise OSError("pointer locked")
+
+    device.setPos = refuse
+    app.block = 2
+    app._exit = False
+    app._begin_countdown(clock.now)
+    with pytest.raises(RuntimeError, match="centre"):
+        app._loop()
+    assert len(started) == 1
 
 
 def test_startup_failure_cannot_silently_begin_trials(monkeypatch):

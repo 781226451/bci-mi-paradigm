@@ -236,3 +236,14 @@ def test_demo_strategy_through_the_facade() -> None:
         assert (x, y) == pytest.approx(centre)
     finally:
         reader.close()
+
+
+def test_center_cursor_also_recentres_the_demo_autopilot() -> None:
+    config = make_config(input="demo")
+    reader = InputReader(None, LAYOUT, config)
+    try:
+        reader.source.x, reader.source.y = 0.6, -0.4
+        reader.center_cursor()
+        assert (reader.source.x, reader.source.y) == (0.0, 0.0)
+    finally:
+        reader.close()

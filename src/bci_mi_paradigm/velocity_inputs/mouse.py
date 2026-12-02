@@ -16,7 +16,7 @@ the cursor back immediately.
 On Windows the position is read from ``GetCursorPos`` every frame instead of
 Pyglet's event cache, which can lag or freeze during a fast flick and make the
 cursor appear to hit a wall before jumping.  Other platforms keep PsychoPy's
-mouse position.  Before the one-time centring warp, :class:`WindowsFocus`
+mouse position.  Before each centring warp, :class:`WindowsFocus`
 brings the experiment window to the foreground: a background process cannot
 move the pointer with ``SetCursorPos``.
 
@@ -282,9 +282,10 @@ class MouseVelocitySource(InitialPositionProvider):
     def center_pointer(self) -> bool:
         """Move the OS pointer to the window centre.
 
-        The cursor is absolute, so this is the only time the pointer is
-        warped: it aligns the physical pointer with the centred cursor at the
-        start of a session.  No periodic re-centring happens afterwards.
+        The cursor is absolute, so the pointer is warped only when the
+        paradigm asks for it (web-grid: at the start of every block): it aligns
+        the physical pointer with the centred cursor.  No periodic re-centring
+        happens during a block.
 
         Returns ``False`` when the warp call itself fails.  The facade then
         reads an absolute frame and verifies the resulting cursor position;

@@ -276,16 +276,20 @@ class WebGridApp:
     # block flow
     # ------------------------------------------------------------------
     def _begin_countdown(self, now: float) -> None:
+        """Enter the countdown of the current block, starting from the centre.
+
+        Every block, not only the first, begins with the cursor at the window
+        centre: the countdown waits until :meth:`_center_step` has confirmed
+        the centring.
+        """
         self.state = "countdown"
-        if not self._cursor_centered:
-            self._centering_started = now
-            logger.info(
-                "block {}/{}: waiting for the window before centring the cursor",
-                self.block,
-                self.cfg.blocks,
-            )
-            return
-        self._start_countdown(now)
+        self._cursor_centered = False
+        self._centering_started = now
+        logger.info(
+            "block {}/{}: centring the cursor before the countdown",
+            self.block,
+            self.cfg.blocks,
+        )
 
     def _center_step(self, now: float) -> None:
         """Show a frame, then try to centre the pointer without starting trials.
@@ -294,7 +298,8 @@ class WebGridApp:
         geometry until at least one buffer swap.  Centring before that frame
         can place the OS pointer at the centre of a temporary window, so the
         absolute cursor starts offset.  Draw/flip first, retry, and only start
-        the countdown once the source confirms the pointer is centred.
+        the countdown once the source confirms the pointer is centred.  Later
+        blocks take the same path, so a block never starts off-centre.
         """
         self.renderer.draw_countdown(now, (0.0, 0.0))
         flip_time = self.win.flip()

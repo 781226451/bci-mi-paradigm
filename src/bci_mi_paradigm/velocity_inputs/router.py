@@ -114,6 +114,9 @@ class InputReader:
         """
         self.integrator.set_position_norm(0.0, 0.0)
         self._initial_synced = True
+        reset = getattr(self.source, "reset_position", None)
+        if callable(reset):
+            reset()  # the demo autopilot keeps its own position
         center_pointer = getattr(self.source, "center_pointer", None)
         if not callable(center_pointer):
             return True
