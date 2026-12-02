@@ -118,7 +118,6 @@ const SOURCE_LABELS: Record<string, string> = {
   import: "导入",
   replay: "快照",
   replay_override: "重跑覆盖",
-  derived: "派生",
 };
 
 const SOURCE_DESCRIPTIONS: Record<string, string> = {
@@ -131,7 +130,6 @@ const SOURCE_DESCRIPTIONS: Record<string, string> = {
   import: "网页导入的文件",
   replay: "重跑的会话快照",
   replay_override: "重跑时的命令行覆盖",
-  derived: "由其他字段推导",
 };
 
 export function sourceLabel(kind: string): string {

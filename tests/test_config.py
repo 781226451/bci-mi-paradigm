@@ -420,3 +420,32 @@ def test_sources_are_reported_as_kind_or_kind_and_file(tmp_path: Path) -> None:
     assert resolved.source("rows").text() == "config:exp"
     assert resolved.source("cols").text() == "cli"
     assert resolved.source("seed").text() == "default"
+
+
+def test_every_source_kind_is_one_the_system_produces(tmp_path: Path) -> None:
+    """No reserved kinds: each declared source kind occurs in a real resolution."""
+    from bci_mi_paradigm.core.config_resolve import (
+        IMPORT,
+        REPLAY,
+        REPLAY_OVERRIDE,
+        SOURCE_KINDS,
+        replace_sources,
+    )
+
+    experiment = tmp_path / "exp.toml"
+    experiment.write_text("rows = 5" + chr(10), encoding="utf-8")
+    devices = tmp_path / "devices.toml"
+    devices.write_text("lsl = true" + chr(10), encoding="utf-8")
+    run = resolve(GRID, FAMILIES, [
+        experiment_file_layer(experiment),
+        device_file_layer(devices),
+        cli({"cols": 6}),
+        Layer(WEBUI, {"trials": 3}, "web form", PANEL_SCOPES),
+        Layer(IMPORT, {"blocks": 2}, "imported.toml"),
+    ])
+    replayed = resolve(
+        GRID, FAMILIES, [Layer(REPLAY_OVERRIDE, {"subject": "sub-02"}, "cli")],
+        base=replace_sources(run, REPLAY),
+    )
+    produced = {source.kind for source in (*run.sources.values(), *replayed.sources.values())}
+    assert produced == set(SOURCE_KINDS)
