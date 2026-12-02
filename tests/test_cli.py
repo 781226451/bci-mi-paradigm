@@ -160,6 +160,19 @@ def test_replay_allows_host_and_archive_overrides_only(tmp_path: Path) -> None:
             _replay(path, *flag)
 
 
+def test_replay_does_not_inherit_the_panel_settings(tmp_path: Path) -> None:
+    # Recorded with the panel open to the network: replay must not reopen it.
+    path = _snapshot(tmp_path, dashboard_host="0.0.0.0", dashboard_port=9000)
+    assert "dashboard_host" not in read_session_config(path).config
+    resolved = _replay(path)
+    assert resolved.config.dashboard_host == "127.0.0.1"
+    assert resolved.config.dashboard_port == 8765
+    assert resolved.source("dashboard_host").kind == "default"
+    explicit = _replay(path, "--dashboard-host", "0.0.0.0")
+    assert explicit.config.dashboard_host == "0.0.0.0"
+    assert explicit.source("dashboard_host").kind == "replay_override"
+
+
 def test_replay_rejects_incomplete_snapshots(tmp_path: Path) -> None:
     path = _snapshot(tmp_path)
     text = path.read_text(encoding="utf-8").replace("rows = 12\n", "")

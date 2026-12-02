@@ -243,7 +243,7 @@ flowchart LR
     subgraph files["文件"]
         EXP["experiment.toml<br/>实验 + 启动字段"]
         DEV["devices.toml<br/>LSL 字段 + [input_devices.*] + [reward_devices.*]"]
-        SC["session-config.toml<br/>[session] 元数据 + [config] 全部值"]
+        SC["session-config.toml<br/>[session] 元数据 + [config]（不含 dashboard*）"]
     end
 
     EXP -- "run --config" --> RES((resolve))

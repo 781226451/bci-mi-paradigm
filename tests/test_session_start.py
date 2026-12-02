@@ -82,6 +82,7 @@ def test_snapshot_is_written_before_the_paradigm_runs(tmp_path: Path) -> None:
     assert document["session"]["kind"] == "session"
     assert document["session"]["code"]["commit"] == "abc1234"
     assert document["config"]["rows"] == 5
+    assert "dashboard" not in document["config"]
     assert "sources" not in document
     assert not (directory / "config.json").exists()
     summary_file = json.loads((directory / "summary.json").read_text(encoding="utf-8"))

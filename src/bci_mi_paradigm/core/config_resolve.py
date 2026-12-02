@@ -14,7 +14,7 @@ its ``config``.
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -353,12 +353,21 @@ def _path_order(params: Mapping[str, Any], sections: Mapping[str, str]):
     return key
 
 
-def replace_sources(resolved: ResolvedConfig, kind: str) -> ResolvedConfig:
-    """The same values with every source recorded as ``kind`` (used by replay)."""
+def replace_sources(
+    resolved: ResolvedConfig, kind: str, *, keep: Collection[str] = ()
+) -> ResolvedConfig:
+    """The same values with every source recorded as ``kind`` (used by replay).
+
+    Paths in ``keep`` (fields the snapshot did not record, such as start-up
+    settings) keep their own source.
+    """
     return ResolvedConfig(
         paradigm=resolved.paradigm,
         config=resolved.config,
-        sources={path: Source(kind) for path in resolved.sources},
+        sources={
+            path: source if path in keep else Source(kind)
+            for path, source in resolved.sources.items()
+        },
         files={},
         replay_of=resolved.replay_of,
     )

@@ -6,8 +6,10 @@ Three kinds of TOML file share one value format:
 * a **device file** holds flat ``DEVICE`` keys plus ``[input_devices.<kind>]``
   and ``[reward_devices.<kind>]`` tables;
 * a **session configuration file** (``session-config.toml``) holds
-  ``[session]`` metadata and the complete ``[config]`` (the union of the two
-  files above).
+  ``[session]`` metadata and ``[config]``: every value of the session except
+  the process start-up settings (``BOOTSTRAP`` scope, the web panel's
+  ``dashboard*``), which describe how the operator ran the panel rather than
+  the session, and must be chosen again on each start.
 
 The session file exists to reproduce a session, so it holds values only.
 Where each value came from (files, flags, panel edits) lives in memory
@@ -193,6 +195,17 @@ def config_table(config: BaseConfig) -> dict[str, Any]:
     return config.to_dict()
 
 
+def bootstrap_fields(config_class: type[BaseConfig]) -> frozenset[str]:
+    """Process start-up settings (the web panel); never part of a session snapshot."""
+    return frozenset(item.name for item in config_params(config_class) if item.scope == BOOTSTRAP)
+
+
+def snapshot_table(config: BaseConfig) -> dict[str, Any]:
+    """The ``[config]`` table of a session file: everything but start-up settings."""
+    excluded = bootstrap_fields(type(config))
+    return {key: value for key, value in config_table(config).items() if key not in excluded}
+
+
 def split_table(
     config_class: type[BaseConfig], table: Mapping[str, Any]
 ) -> tuple[dict[str, Any], dict[str, Any]]:
@@ -231,7 +244,7 @@ def session_document(resolved: ResolvedConfig, session: Mapping[str, Any]) -> di
         }
     return {
         "session": _drop_none(meta),
-        "config": config_table(resolved.config),
+        "config": snapshot_table(resolved.config),
     }
 
 
@@ -311,11 +324,12 @@ def check_complete(
     selected: Mapping[str, tuple[str, ...]],
     origin: str,
 ) -> None:
-    """A replayed ``[config]`` must hold every field and the selected devices' parameters.
+    """A replayed ``[config]`` must hold exactly the session fields of this version.
 
-    ``selected`` maps a family's section field to ``(kind, *required names)``.
+    Start-up settings (``BOOTSTRAP``) are not session fields.  ``selected``
+    maps a family's section field to ``(kind, *required names)``.
     """
-    names = {item.name for item in config_params(config_class)}
+    names = {item.name for item in config_params(config_class)} - bootstrap_fields(config_class)
     sections = {section_field(family) for family in device_families_of(config_class)}
     missing = sorted(names - set(table))
     if missing:
@@ -362,6 +376,7 @@ __all__ = [
     "SESSION_CONFIG_NAME",
     "SESSION_KIND",
     "SessionDocument",
+    "bootstrap_fields",
     "check_complete",
     "classify_table",
     "config_table",
@@ -376,6 +391,7 @@ __all__ = [
     "read_toml_file",
     "session_document",
     "snapshot_layer",
+    "snapshot_table",
     "split_table",
     "write_session_config",
     "write_text_atomic",

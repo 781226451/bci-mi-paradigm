@@ -10,6 +10,7 @@ import pytest
 from bci_mi_paradigm.app.families import build_device_families
 from bci_mi_paradigm.core.config_io import (
     check_complete,
+    snapshot_table,
     classify_table,
     device_file_layer,
     dumps_toml,
@@ -303,6 +304,7 @@ def test_snapshot_holds_typed_values_only(tmp_path: Path) -> None:
     assert data["session"]["schema_version"] == 1
     assert data["session"]["paradigm"] == "web_grid"
     config = data["config"]
+    assert "dashboard_host" not in config
     assert type(config["rows"]) is int and type(config["reward_magnitude"]) is float
     assert config["fullscreen"] is False
     assert config["reward_devices"]["serial"]["port"] == "COM3"
@@ -327,14 +329,22 @@ def test_session_documents_are_checked(tmp_path: Path) -> None:
 
 
 def test_replayed_tables_must_be_complete() -> None:
-    table = make_config().to_dict()
+    table = snapshot_table(make_config())
     del table["rows"]
     with pytest.raises(ConfigError, match="rows"):
         check_complete(WebGridConfig, table, {}, "s")
-    full = make_config().to_dict()
+    full = snapshot_table(make_config())
     del full["reward_devices"]["serial"]["pin"]
     with pytest.raises(ConfigError, match="reward_devices.serial.pin"):
         check_complete(WebGridConfig, full, {"reward_devices": ("serial", "port", "baud", "pin")}, "s")
+
+
+def test_snapshots_leave_out_start_up_settings() -> None:
+    table = snapshot_table(make_config(dashboard_host="0.0.0.0"))
+    assert not {"dashboard", "dashboard_host", "dashboard_port", "dashboard_open"} & set(table)
+    # They are not session fields, so a snapshot holding them is rejected.
+    with pytest.raises(ConfigError, match="unknown field"):
+        check_complete(WebGridConfig, make_config().to_dict(), {}, "s")
 
 
 def test_split_and_classify_tables() -> None:

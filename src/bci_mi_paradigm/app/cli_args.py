@@ -30,6 +30,7 @@ from typing import Any
 from .. import __version__
 from ..core.config_io import (
     SessionDocument,
+    bootstrap_fields,
     check_complete,
     device_file_layer,
     experiment_file_layer,
@@ -319,7 +320,12 @@ def resolve_run(
 def resolve_snapshot(
     document: SessionDocument, paradigm: Paradigm, families: DeviceFamilies
 ) -> ResolvedConfig:
-    """The configuration recorded in a session file, every source ``replay``."""
+    """The configuration recorded in a session file, every recorded source ``replay``.
+
+    Start-up settings are not recorded: they come from this invocation
+    (flags or defaults), so a snapshot taken with ``--dashboard-host 0.0.0.0``
+    does not reopen the panel to the network on replay.
+    """
     config_class = paradigm.config_class
     selected: dict[str, tuple[str, ...]] = {}
     for family_name in device_families_of(config_class):
@@ -336,7 +342,7 @@ def resolve_snapshot(
         code=dict(document.session.get("code", {})),
     )
     recorded = resolve(paradigm, families, [snapshot_layer(document)], replay_of=ref)
-    return replace_sources(recorded, REPLAY)
+    return replace_sources(recorded, REPLAY, keep=bootstrap_fields(config_class))
 
 
 def resolve_replay(

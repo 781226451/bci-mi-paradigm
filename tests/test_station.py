@@ -437,7 +437,8 @@ def test_import_then_edit_then_start(station, tmp_path) -> None:
 
     result = station.import_config(name, text.encode("utf-8"))
     assert result["ok"] is True and result["kind"] == "session"
-    assert result["ignored"] == ["dashboard", "dashboard_host", "dashboard_open", "dashboard_port"]
+    # Session snapshots carry no start-up settings, so nothing is ignored.
+    assert result["ignored"] == []
     config = result["config"]
     assert config["values"]["rows"] == 7
     source = config["sources"]["rows"]

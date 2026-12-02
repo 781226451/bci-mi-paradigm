@@ -587,7 +587,7 @@ void loop() {
 data/
 └── sub-01/
     └── ses-20261107-140000/
-        ├── session-config.toml # 复现用的启动快照：会话元数据 + 全部参数值
+        ├── session-config.toml # 复现用的启动快照：会话元数据 + 除面板启动参数外的全部参数值
         ├── events.csv       # 事件日志：session/target/click/hit/reward/timeout...
         ├── trials.csv       # 每个目标一行（命中或超时）
         ├── rewards.csv      # 每次奖励尝试一行（device/payload/wire/status...）
@@ -613,7 +613,7 @@ data/
 
 ## 参数保存、导入导出与重跑
 
-每个会话启动时，先在会话目录中写出 `session-config.toml`，再打开窗口和设备，所以设备打不开时快照也已经保存。它只用于复现：`[session]` 是元数据，`[config]` 是全部参数值；参数来自哪个文件或哪一处修改只在运行时用于面板的来源标签，不写入快照。
+每个会话启动时，先在会话目录中写出 `session-config.toml`，再打开窗口和设备，所以设备打不开时快照也已经保存。它只用于复现：`[session]` 是元数据，`[config]` 是除面板启动参数（`dashboard`、`dashboard_host`、`dashboard_port`、`dashboard_open`）以外的全部参数值；参数来自哪个文件或哪一处修改只在运行时用于面板的来源标签，不写入快照。面板启动参数只决定操作员怎样控制面板，与实验无关，所以每次启动（包括重跑）都由当次命令决定：用 `0.0.0.0` 采集的会话，重跑时默认仍只监听本机，需要局域网访问时再显式加 `--dashboard-host 0.0.0.0`。
 
 ```toml
 [session]
@@ -626,7 +626,7 @@ paradigm = "web_grid"
 commit = "86e43014…"
 dirty = false
 
-[config]               # 全部生效值；结构等于“实验文件 + 设备文件”
+[config]               # 全部生效值（不含 dashboard*）；结构等于“实验文件 + 设备文件”
 rows = 12
 reward = "serial"
 
@@ -638,7 +638,7 @@ port = "COM9"
 # 按快照重跑：原实验与设备文件移走也能还原同样的参数
 uv run webgrid replay data/sub-01/ses-20261201-140000/session-config.toml
 
-# 换机器 / 换被试：只能覆盖主机与归档类参数（串口、屏幕、面板、LSL 流名、被试、会话标签、输出目录）
+# 换机器 / 换被试：只能覆盖主机与归档类参数（串口、屏幕、LSL 流名、被试、会话标签、输出目录）；面板参数照常由命令行决定
 uv run webgrid replay <快照> --reward-serial-port COM5 --subject sub-02
 
 # 要求当前代码与原会话的 commit 一致且工作区干净
