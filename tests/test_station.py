@@ -130,9 +130,11 @@ def _post(station, path: str, payload: dict | None = None) -> tuple[int, dict]:
 
 
 def _fake_run(station, resolved, recorder: FakeRecorder | None = None) -> int:
-    """Begin a run without hardware; returns the run id."""
+    """Begin a run without hardware and take it through the streams step."""
     run_id = begin_run(station, resolved, "test")
-    SessionView(station, run_id).session_started(recorder or FakeRecorder())
+    view = SessionView(station, run_id)
+    view.session_locked(recorder or FakeRecorder())
+    view.streams_opened()
     return run_id
 
 
@@ -897,8 +899,10 @@ def test_lsl_state_follows_the_run_config(station, fake_lsl) -> None:
         {"values": {"lsl_state": True, "lsl_state_stream": "MyState", "lsl_state_rate": 5.0}}
     )
     run_id = begin_run(station, resolved, "test")
-    assert station.lsl_status()["live"] is False  # opens with the recorder
-    SessionView(station, run_id).session_started(FakeRecorder())
+    view = SessionView(station, run_id)
+    view.session_locked(FakeRecorder())
+    assert station.lsl_status()["live"] is False  # opens in the streams step
+    view.streams_opened()
     status = station.lsl_status()
     assert status["live"] is True
     assert (status["stream"], status["rate"]) == ("MyState", 5.0)
@@ -1141,3 +1145,119 @@ def test_an_import_between_queueing_and_running_is_kept() -> None:
         assert (station.draft.config.rows, station.draft.config.cols) == (5, 4)
     finally:
         station.close()
+
+
+# ---------------------------------------------------------------------------
+# startup steps: locked -> (open LSL) -> ready -> (enter the paradigm)
+# ---------------------------------------------------------------------------
+class _Waiter:
+    """Runs ``SessionView.wait_step`` in a thread, as the session start does."""
+
+    def __init__(self, view: SessionView, step: str) -> None:
+        self.result: bool | None = None
+        self._thread = threading.Thread(target=self._run, args=(view, step), daemon=True)
+        self._thread.start()
+
+    def _run(self, view: SessionView, step: str) -> None:
+        self.result = view.wait_step(step)
+
+    def join(self) -> bool | None:
+        self._thread.join(timeout=5)
+        assert not self._thread.is_alive(), "wait_step did not return"
+        return self.result
+
+
+def _wait_for(predicate, timeout: float = 5.0) -> None:
+    deadline = time.monotonic() + timeout
+    while not predicate():
+        assert time.monotonic() < deadline, "condition not reached"
+        time.sleep(0.01)
+
+
+def _locked_run(station, **values) -> tuple[int, SessionView]:
+    resolved = station.resolve_edits({"values": values}) if values else station.draft
+    run_id = begin_run(station, resolved, "web")
+    view = SessionView(station, run_id)
+    view.session_locked(FakeRecorder(session_id="ses-gate"))
+    return run_id, view
+
+
+def test_both_steps_wait_for_the_experimenter(station, fake_lsl) -> None:
+    run_id, view = _locked_run(station, lsl_state=True)
+    assert station.snapshot()["state"]["phase"] == "locked"
+
+    waiter = _Waiter(view, "streams")
+    _wait_for(lambda: station.snapshot()["state"].get("await") == "streams")
+    # The other step cannot be skipped ahead, and LSL cannot be switched yet.
+    status, payload = _post(station, "/api/run/enter")
+    assert status == 409 and "进入范式" in payload["error"]
+    status, payload = _post(station, "/api/lsl", {"enabled": True})
+    assert status == 409 and "开启 LSL" in payload["error"]
+
+    status, payload = _post(station, "/api/run/streams")
+    assert status == 200 and payload == {"ok": True, "step": "streams"}
+    assert waiter.join() is True
+    assert station.snapshot()["state"].get("await") is None
+
+    # Step 2: the state stream opens with the locked session id in its metadata.
+    assert view.streams_opened() == {"state": "BcimiState"}
+    assert fake_lsl.instances[0].metadata["session"]["session_id"] == "ses-gate"
+    status = station.lsl_status()
+    assert status["streams_open"] is True and status["live"] is True
+
+    waiter = _Waiter(view, "paradigm")
+    _wait_for(lambda: station.snapshot()["state"].get("await") == "paradigm")
+    assert station.snapshot()["state"]["phase"] == "ready"
+    status, _ = _post(station, "/api/run/enter")
+    assert status == 200
+    assert waiter.join() is True
+    station._end_run(run_id, "finished")
+    assert station.snapshot()["state"].get("await") is None
+
+
+def test_the_streams_step_is_skipped_without_the_state_stream(station) -> None:
+    run_id, view = _locked_run(station)  # lsl_state is off by default
+    assert view.wait_step("streams") is True
+    status, _ = _post(station, "/api/run/streams")
+    assert status == 409  # nothing to allow
+    station._end_run(run_id, "finished")
+
+
+def test_a_command_line_run_passes_the_steps(station) -> None:
+    resolved = station.resolve_edits({"values": {"lsl_state": True}})
+    run_id = begin_run(station, resolved, "cli")
+    view = SessionView(station, run_id)
+    view.session_locked(FakeRecorder())
+    assert view.wait_step("streams") is True
+    assert view.wait_step("paradigm") is True
+    station._end_run(run_id, "finished")
+
+
+def test_abort_releases_a_waiting_step(station) -> None:
+    run_id, view = _locked_run(station)
+    waiter = _Waiter(view, "paradigm")
+    _wait_for(lambda: station.snapshot()["state"].get("await") == "paradigm")
+    status, payload = _post(station, "/api/stop")
+    assert status == 200 and payload["stopping"] is True
+    assert waiter.join() is False
+    station._end_run(run_id, "aborted")
+
+
+def test_closing_the_panel_releases_a_waiting_step() -> None:
+    board = make_station()
+    run_id = begin_run(board, board.draft, "web")
+    view = SessionView(board, run_id)
+    view.session_locked(FakeRecorder())
+    waiter = _Waiter(view, "paradigm")
+    _wait_for(lambda: board.snapshot()["state"].get("await") == "paradigm")
+    board.close()
+    assert waiter.join() is False
+
+
+def test_a_read_only_panel_cannot_allow_a_step() -> None:
+    board = make_station(control=False)
+    try:
+        status, payload = _post(board, "/api/run/enter")
+        assert status == 409 and "只读" in payload["error"]
+    finally:
+        board.close()

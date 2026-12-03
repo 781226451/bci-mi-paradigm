@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Any
 
 from loguru import logger
 
+from ..core.monitor import PARADIGM, STREAMS
 from ..core.params import ConfigError
 
 if TYPE_CHECKING:
@@ -137,6 +138,10 @@ def _make_handler(station: Station) -> type[BaseHTTPRequestHandler]:
                 elif path == "/api/stop":
                     stopped = station.request_stop()
                     self._json(HTTPStatus.OK, {"ok": True, "stopping": stopped})
+                elif path == "/api/run/streams":
+                    self._json(HTTPStatus.OK, station.advance(STREAMS))
+                elif path == "/api/run/enter":
+                    self._json(HTTPStatus.OK, station.advance(PARADIGM))
                 elif path == "/api/lsl":
                     payload = self._read_json()
                     enabled = payload.get("enabled", True)

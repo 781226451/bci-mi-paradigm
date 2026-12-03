@@ -205,11 +205,13 @@ sequenceDiagram
     S->>S: allocate_session()：ses-X / ses-X-2，ID 同步
     S->>IO: write_session_config()（原子写入 + 读回自检）
     S->>S: code_version.json · session.log
-    S->>Rec: 打开 events / trials / rewards CSV
-    S->>Mon: session_started(recorder)
+    S->>Rec: 打开 events / trials / rewards CSV，recorder.clock = PsychoPy 时钟
+    S->>Mon: session_locked(recorder)（① 配置已锁定）
+    S->>Mon: wait_step("streams")（面板：等“开启 LSL”）
+    S->>Mon: streams_opened()（②）
     Mon-->>Mon: 按 lsl_state 打开 LSL 状态流
-    S->>Run: paradigm.run(config, recorder, monitor)
-    Run->>Rec: recorder.clock = PsychoPy 时钟
+    S->>Mon: wait_step("paradigm")（面板：等“进入范式”）
+    S->>Run: paradigm.run(config, recorder, monitor)（③）
     Run->>Run: 打开窗口 / 输入 / 奖励
     Run->>Rec: window_opened，失败时 startup_failed(stage)
     Run->>Rec: 试次与事件

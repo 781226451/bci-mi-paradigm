@@ -25,7 +25,7 @@ import { station } from "@/stores/station";
 
 export type { FieldSchema, FieldValue } from "@/configTypes";
 
-const STARTING_MESSAGE = "正在启动实验，等待实验窗口…";
+const STARTING_MESSAGE = "正在启动实验，锁定配置…";
 
 export type ExportFormat = "experiment" | "device" | "session";
 
@@ -604,6 +604,31 @@ export async function startRun(): Promise<void> {
       form.starting = false;
     }
   }
+}
+
+// The session waits twice before the paradigm opens its window: once with the
+// configuration locked (step 2 opens the LSL streams) and once with the
+// streams open (step 3 enters the paradigm).  See docs/run-startup-gates.md.
+export function awaitingStep(): "streams" | "paradigm" | null {
+  return station.status === "running" ? (station.state.await ?? null) : null;
+}
+
+async function allowStep(url: string): Promise<void> {
+  // Success needs no message: the live state moves on and the button changes.
+  clearError();
+  try {
+    await postJson<{ ok: boolean }>(url, {});
+  } catch (err) {
+    fail("操作失败：", err);
+  }
+}
+
+export async function openStreams(): Promise<void> {
+  await allowStep("/api/run/streams");
+}
+
+export async function enterParadigm(): Promise<void> {
+  await allowStep("/api/run/enter");
 }
 
 export async function stopRun(): Promise<void> {

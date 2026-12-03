@@ -24,6 +24,15 @@ test("a started run locks the form and can be aborted", async ({ page }) => {
 
   await page.getByRole("button", { name: "启动实验" }).click();
 
+  // Startup step 1 locks the run; with no LSL stream enabled step 2 is
+  // skipped, and the paradigm waits for 进入范式 before opening its window.
+  const enter = page.getByRole("button", { name: "进入范式" });
+  await expect(enter).toBeVisible();
+  await expect(page.getByRole("button", { name: "开启 LSL" })).toHaveCount(0);
+  await expect(page.locator("[data-step=waited]")).toContainText("已等待");
+  await enter.click();
+  await expect(enter).toHaveCount(0);
+
   // Parameters lock while the session runs.
   await expect(page.getByRole("button", { name: "中止" })).toBeEnabled();
   await expect(page.getByRole("button", { name: "启动实验" })).toBeDisabled();
@@ -74,4 +83,32 @@ test("a rejected start keeps the form usable and shows the error", async ({ page
   await expect(page.getByRole("button", { name: "启动实验" })).toBeEnabled();
   await expect(page.locator("[data-field=trials] input")).toBeEnabled();
   await expect(page.locator("[data-field=trials] .n-form-item-blank--error")).toHaveCount(1);
+});
+
+test("the LSL streams open on 开启 LSL, before the paradigm, and an abort there ends the run", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await toggle(page, "lsl_state", true);
+  await page.getByRole("button", { name: "启动实验" }).click();
+
+  // Step 1: locked.  The state stream is not open yet and cannot be switched.
+  const open = page.getByRole("button", { name: "开启 LSL" });
+  await expect(open).toBeVisible();
+  await expect(page.getByRole("button", { name: "进入范式" })).toHaveCount(0);
+  await expect(page.locator("[data-lsl=status]")).toContainText("等待“开启 LSL”");
+  await expect(page.locator("[data-lsl=toggle]")).toBeDisabled();
+
+  // Step 2: the stream is published; the paradigm still waits.
+  await open.click();
+  await expect(page.getByRole("button", { name: "进入范式" })).toBeVisible();
+  await expect(page.locator("[data-lsl=status]")).toContainText("发布中 E2EState");
+  await expect(page.locator("[data-lsl=toggle]")).toBeEnabled();
+
+  // Aborting at the gate ends the run without opening the paradigm window.
+  await page.getByRole("button", { name: "中止" }).click();
+  await expect(page.getByRole("button", { name: "启动实验" })).toBeEnabled({ timeout: 20_000 });
+  const history = page.locator(".n-card", { hasText: "历史运行" });
+  await expect(history.locator("table tbody tr").first()).toContainText("中止");
+  await expect(page.locator("[data-lsl=status]")).toContainText("空闲");
 });

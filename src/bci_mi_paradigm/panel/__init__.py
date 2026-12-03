@@ -16,6 +16,8 @@ GET     ``/api/config``                             form schema, draft values an
 GET     ``/api/runs/<id>/session-config``           download a run's snapshot
 POST    ``/api/start``                              start a run (edits over the draft)
 POST    ``/api/stop``                               abort the running session
+POST    ``/api/run/streams``                        startup step 2: open the LSL state stream
+POST    ``/api/run/enter``                          startup step 3: enter the paradigm
 POST    ``/api/lsl``                                switch the state stream while running
 POST    ``/api/devices/validate``                   check a device dialog
 POST    ``/api/reward/test``                        send one test reward

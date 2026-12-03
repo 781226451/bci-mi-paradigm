@@ -62,6 +62,12 @@ export interface ExperimentConfigView {
 
 export interface StationState {
   phase?: string | null;
+  /** The startup step the session waits for (see the 开启 LSL / 进入范式 buttons). */
+  await?: "streams" | "paradigm" | null;
+  /** Server time when that wait began. */
+  await_since?: number | null;
+  /** Step 2 has happened: the LSL streams of this run are open. */
+  streams_open?: boolean | null;
   subject?: string | null;
   session_id?: string | null;
   data_dir?: string | null;
@@ -137,6 +143,8 @@ export interface LslStatus {
   rate: number;
   sent: number;
   consumers: number;
+  /** The run has passed its streams step (the stream may be switched). */
+  streams_open?: boolean;
   error: string | null;
 }
 

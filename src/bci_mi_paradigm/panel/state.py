@@ -54,6 +54,7 @@ from ..core.config_resolve import (
     resolve,
 )
 from ..core.devices import DeviceFamilies
+from ..core.monitor import PARADIGM, STEPS, STREAMS
 from ..core.params import BOOTSTRAP, DEVICE, EXPERIMENT, ConfigError, config_param_map, plain, section_field
 from ..core.config_io import sha256_bytes
 from ..reward.sink import DeliveryStatus, RewardCatalog, get_reward_catalog, serial_ports, use_reward_catalog
@@ -165,6 +166,8 @@ class Station:
         self._lsl_error: str | None = None
         self._lsl_counts = {"hits": 0, "timeouts": 0, "misclicks": 0}
         self._reward_error: str | None = None
+        # Startup steps of the current run (see core.monitor).
+        self._gate: str | None = None  # the step the experimenter allowed
 
         self._server = _Server((host, port), _make_handler(self))
         self.host = host
@@ -532,6 +535,8 @@ class Station:
             running = self._status != "idle" and current is not None
         if not running:
             raise RuntimeError("LSL 状态流只能在运行中开关；空闲时请在表单中设置 lsl_state")
+        if not self._session.get("streams_open"):
+            raise RuntimeError("LSL 尚未开启：请先点击“开启 LSL”")
         before = self._lsl_publisher is not None
         if enabled:
             self._open_lsl_state()
@@ -600,6 +605,9 @@ class Station:
                 "enabled": publisher is not None if self._current is not None else config.lsl_state,
                 "live": publisher is not None,
                 "running": self._current is not None,
+                # Step 2 of the run has happened: the stream may be switched.
+                "streams_open": bool(self._session.get("streams_open"))
+                and self._current is not None,
                 "stream": publisher.stream_name if publisher else config.lsl_state_stream,
                 "rate": publisher.rate if publisher else config.lsl_state_rate,
                 "sent": self._lsl_sent + (publisher.sent if publisher else 0),
@@ -638,18 +646,87 @@ class Station:
                 "final": bool(final),
             }
 
-    # --- producer (render loop, via SessionView) -------------------------
-    def _view_started(self, run_id: int, recorder: Any) -> None:
+    # --- startup steps (session start, via SessionView) -------------------
+    def _view_locked(self, run_id: int, recorder: Any) -> None:
+        """Step 1 done: the run's configuration is frozen and on disk."""
         with self._cond:
             if not self._owns(run_id):
                 return
             self._current["recorder"] = recorder
             self._session["data_dir"] = str(getattr(recorder, "dir", ""))
             self._session["session_id"] = getattr(recorder, "session_id", "")
+            self._session["phase"] = "locked"
+            self._bump()
+
+    def _view_wait(self, run_id: int, step: str) -> bool:
+        """Hold the session until the experimenter allows ``step``.
+
+        Passes at once when there is nothing to confirm: no LSL stream to open
+        (``streams``), or a run started from the command line (``--run-now``).
+        Returns False when the run is aborted (or the panel closes) meanwhile.
+        """
+        if step not in STEPS:
+            raise ValueError(f"unknown startup step {step!r}")
+        with self._cond:
+            if not self._owns(run_id):
+                return False
+            current = self._current
+            config = current["resolved"].config
+            self._session["phase"] = "locked" if step == STREAMS else "ready"
+            if step == STREAMS and not config.lsl_state:
+                self._bump()
+                return not self._stop.is_set()
+            if current["source"] == "cli":
+                self._bump()
+                return not self._stop.is_set()
+            self._gate = None
+            self._session["await"] = step
+            self._session["await_since"] = time.time()
+            self._bump()
+            logger.info("run #{} waiting for the experimenter: {}", run_id, step)
+            while not (
+                self._gate == step
+                or self._stop.is_set()
+                or self._closed
+                or not self._owns(run_id)
+            ):
+                self._cond.wait(0.5)
+            passed = self._gate == step and not self._stop.is_set() and not self._closed
+            self._gate = None
+            if self._owns(run_id):
+                self._session["await"] = None
+                self._session["await_since"] = None
+            self._bump()
+        return passed
+
+    def _view_streams_opened(self, run_id: int) -> dict[str, str | None]:
+        """Step 2: open the LSL state stream (when the run has ``lsl_state``)."""
+        with self._cond:
+            if not self._owns(run_id):
+                return {}
+            self._session["streams_open"] = True
             wanted = self._current["resolved"].config.lsl_state
             self._bump()
         if wanted:
             self._open_lsl_state()
+        with self._cond:
+            publisher = self._lsl_publisher
+        return {"state": publisher.stream_name if publisher is not None else None}
+
+    def advance(self, step: str) -> dict[str, Any]:
+        """Allow the startup step the running session is waiting for."""
+        self._require_control()
+        with self._cond:
+            waiting = self._session.get("await") if self._current is not None else None
+            if waiting != step:
+                expected = {STREAMS: "开启 LSL", PARADIGM: "进入范式"}.get(step, step)
+                raise RuntimeError(f"当前不在等待“{expected}”")
+            self._gate = step
+            self._bump()
+        logger.info("startup step {!r} allowed from the web panel", step)
+        return {"ok": True, "step": step}
+
+    # --- producer (render loop, via SessionView) -------------------------
 
     def _view_update(self, run_id: int, **fields: Any) -> None:
         with self._cond:
@@ -807,6 +884,10 @@ class Station:
             self._session["run_status"] = status
             self._session["error"] = error
             self._session["target"] = None
+            self._session["await"] = None
+            self._session["await_since"] = None
+            self._session["streams_open"] = False
+            self._gate = None
             self._current = None
             self._status = "idle"
             self._stop.clear()
@@ -901,8 +982,14 @@ class SessionView:
     def stop_requested(self) -> bool:
         return self._station._stop.is_set()
 
-    def session_started(self, recorder: Any) -> None:
-        self._station._view_started(self._run_id, recorder)
+    def session_locked(self, recorder: Any) -> None:
+        self._station._view_locked(self._run_id, recorder)
+
+    def wait_step(self, step: str) -> bool:
+        return self._station._view_wait(self._run_id, step)
+
+    def streams_opened(self) -> dict[str, str | None]:
+        return self._station._view_streams_opened(self._run_id)
 
     def update(self, **fields: Any) -> None:
         self._station._view_update(self._run_id, **fields)

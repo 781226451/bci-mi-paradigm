@@ -35,7 +35,7 @@ const payload = {
   blocks: [],
   runs: [],
   logs: [],
-  lsl: { enabled: false, live: false, running: true, stream: "BcimiState", rate: 10, sent: 0, consumers: 0, error: null },
+  lsl: { enabled: false, live: false, running: true, streams_open: true, stream: "BcimiState", rate: 10, sent: 0, consumers: 0, error: null },
   reward_device: {
     kind: "test",
     params: {},

@@ -1,4 +1,4 @@
-"""The shared session start: refuse, allocate, snapshot, then run."""
+"""The shared session start: lock (refuse, allocate, snapshot), streams, then run."""
 
 from __future__ import annotations
 
@@ -28,6 +28,8 @@ class RecordingParadigm(WebGridParadigm):
         self.fail = fail
 
     def run(self, config, recorder, monitor=None):
+        if monitor is not None and hasattr(monitor, "steps"):
+            monitor.steps.append("run")
         self.seen["snapshot_exists"] = (recorder.dir / "session-config.toml").exists()
         self.seen["session_id"] = recorder.session_id
         self.seen["dir"] = recorder.dir
@@ -39,14 +41,27 @@ class RecordingParadigm(WebGridParadigm):
 
 
 class Monitor:
+    """Records the startup steps; ``refuse`` names a wait that aborts."""
+
     stop_requested = False
 
-    def __init__(self) -> None:
+    def __init__(self, refuse: str | None = None) -> None:
         self.started_with = None
+        self.refuse = refuse
+        self.steps: list[str] = []
 
-    def session_started(self, recorder) -> None:
+    def session_locked(self, recorder) -> None:
         self.started_with = recorder
         self.clock_at_start = recorder.clock
+        self.steps.append("locked")
+
+    def wait_step(self, step: str) -> bool:
+        self.steps.append(f"wait:{step}")
+        return step != self.refuse
+
+    def streams_opened(self):
+        self.steps.append("streams")
+        return {"state": "StateX"}
 
     def update(self, **fields): ...
     def cursor(self, *args, **kwargs): ...
@@ -134,3 +149,47 @@ def test_a_failed_start_keeps_the_snapshot_and_the_stage(tmp_path: Path) -> None
 def test_allocation_is_deterministic(tmp_path: Path) -> None:
     config = resolved_for(RecordingParadigm(), tmp_path).config
     assert allocate_session(config) == ("S1", tmp_path / config.subject / "ses-S1")
+
+
+def _events(directory: Path) -> list[dict[str, str]]:
+    with (directory / "events.csv").open(encoding="utf-8-sig", newline="") as handle:
+        return list(csv.DictReader(handle))
+
+
+def test_the_three_steps_run_in_order_and_are_recorded(tmp_path: Path) -> None:
+    paradigm = RecordingParadigm()
+    monitor = Monitor()
+    start_session(resolved_for(paradigm, tmp_path), monitor)
+    assert monitor.steps == ["locked", "wait:streams", "streams", "wait:paradigm", "run"]
+    events = _events(paradigm.seen["dir"])
+    names = [row["event"] for row in events]
+    assert names[:3] == ["session_locked", "streams_opened", "paradigm_entered"]
+    detail = json.loads(events[1]["detail"])
+    assert detail == {"state": "StateX"}
+
+
+@pytest.mark.parametrize("step", ["streams", "paradigm"])
+def test_an_abort_at_a_wait_closes_the_session_without_running(
+    tmp_path: Path, step: str
+) -> None:
+    paradigm = RecordingParadigm()
+    monitor = Monitor(refuse=step)
+    summary = start_session(resolved_for(paradigm, tmp_path), monitor)
+    assert summary["aborted"] is True
+    assert summary["aborted_before"] == step
+    assert "run" not in monitor.steps
+    assert ("streams" in monitor.steps) is (step == "paradigm")
+    directory = tmp_path / "sub-01" / "ses-S1"
+    assert (directory / "session-config.toml").exists()
+    results = json.loads((directory / "summary.json").read_text(encoding="utf-8"))["results"]
+    assert results["aborted_before"] == step
+    names = [row["event"] for row in _events(directory)]
+    assert names[0] == "session_locked"
+    assert names[-1] == "aborted_before_paradigm"
+
+
+def test_without_a_monitor_the_steps_pass_at_once(tmp_path: Path) -> None:
+    paradigm = RecordingParadigm()
+    assert start_session(resolved_for(paradigm, tmp_path)) == {"hits": 1}
+    names = [row["event"] for row in _events(paradigm.seen["dir"])]
+    assert names[:3] == ["session_locked", "streams_opened", "paradigm_entered"]

@@ -6,15 +6,21 @@ import { fieldValue, form } from "@/stores/config";
 import { setLsl } from "@/stores/lsl";
 import { station } from "@/stores/station";
 
-// While a run is active the stream can be switched live; while idle it is
-// configured by the form fields of the “LSL 状态流” group and opens with the
-// next run.
+// While idle the stream is configured by the form fields of the “LSL 状态流” group.
+// A run opens its streams in its startup step 2 (“开启 LSL”); only after that
+// can the state stream be switched live.
 const message = ref("");
 const busy = ref(false);
 
 const status = computed(() => station.lsl ?? null);
 const running = computed(() => Boolean(status.value?.running));
 const live = computed(() => Boolean(status.value?.live));
+const streamsOpen = computed(() => Boolean(status.value?.streams_open));
+
+// liblsl only reports whether *some* inlet is connected, not how many.
+function connected(value: number | undefined): string {
+  return value ? "已有客户端连接" : "暂无客户端";
+}
 
 const statusText = computed(() => {
   const current = status.value;
@@ -29,11 +35,17 @@ const statusText = computed(() => {
       ? `空闲 · 下次运行时打开 ${stream} @ ${rate} Hz`
       : "空闲 · 下次运行不发布状态流";
   }
+  if (!streamsOpen.value) {
+    // The run's locked config decides; `enabled` only means "open" while running.
+    const wanted = Boolean((station.state.config as Record<string, unknown> | null)?.lsl_state);
+    return wanted
+      ? `等待“开启 LSL”：将打开 ${current.stream} @ ${current.rate} Hz`
+      : "等待“开启 LSL”：本次运行不发布状态流";
+  }
   if (!current.live) {
     return `本次运行未发布（${current.stream} @ ${current.rate} Hz）`;
   }
-  const base = `发布中 ${current.stream} @ ${current.rate} Hz · 已推送 ${current.sent} 条`;
-  return current.consumers > 0 ? `${base} · ${current.consumers} 个客户端` : base;
+  return `发布中 ${current.stream} @ ${current.rate} Hz · 已推送 ${current.sent} 条 · ${connected(current.consumers)}`;
 });
 
 async function toggle(): Promise<void> {
@@ -53,14 +65,14 @@ async function toggle(): Promise<void> {
         size="small"
         data-lsl="toggle"
         :loading="busy"
-        :disabled="!running || !form.control"
+        :disabled="!running || !streamsOpen || !form.control"
         @click="toggle"
       >
         {{ live ? "停止" : "启动" }}
       </n-button>
     </div>
     <div v-if="!running" class="note">
-      空闲时由“LSL 状态流”组的“发布 LSL 状态流 / 状态流名称 / 状态流频率”控制；运行中可在此实时开关。
+      空闲时由“LSL 状态流”组的“发布 LSL 状态流 / 状态流名称 / 状态流频率”控制；运行中点“开启 LSL”后可在此实时开关。
     </div>
     <div v-if="status?.error" class="error">{{ status.error }}</div>
     <div v-if="message" class="error">{{ message }}</div>

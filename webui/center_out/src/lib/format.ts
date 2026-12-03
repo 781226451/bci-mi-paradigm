@@ -8,6 +8,8 @@ export const TARGET_COLORS: Record<number, string> = {
 
 export const PHASE_LABELS: Record<string, string> = {
   starting: "启动中",
+  locked: "配置已锁定",
+  ready: "LSL 已就绪",
   intro: "指导语",
   countdown: "倒计时",
   run: "运行中",
