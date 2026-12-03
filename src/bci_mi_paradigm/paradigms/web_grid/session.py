@@ -17,6 +17,9 @@ from .config import WebGridConfig
 from .geometry import Cell, Layout, TargetBag
 from .scoring import SessionStats
 
+# Only the left button (1) is a selection symbol in this paradigm.
+REQUIRED_BUTTON = 1
+
 
 class Phase(str, Enum):
     READY = "ready"
@@ -129,12 +132,10 @@ class SessionEngine:
         cell = self._bag.next(avoid=self._last_cell)
         self._last_cell = cell
         centre = self.layout.centre_px(cell)
-        # Only the left button (1) is a selection symbol in this paradigm.
-        required_button = 1
         self.target = Target(
             index=self.stats.attempts + 1,
             cell=cell,
-            required_button=required_button,
+            required_button=REQUIRED_BUTTON,
             onset=now,
             start_px=(x_px, y_px),
             centre_px=centre,

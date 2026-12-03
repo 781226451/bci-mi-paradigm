@@ -262,15 +262,15 @@ uv run webgrid --lsl-state
 uv run webgrid --lsl-state --lsl-state-stream MyRig --lsl-state-rate 20
 ```
 
-流属性：`name` 默认 `BcimiState`、`type="BciMiState"`、单通道 `string`、`nominal_srate=0`（不规则推送）。每个样本是一段 JSON：
+流属性：`name` 默认 `BcimiState`、`type="BciMiState"`、单通道 `string`、`nominal_srate=0`（不规则推送）。每个样本是一段 JSON，只含运行中会变化的状态：
 
 ```json
 {
-  "schema": "bcimi.state/1", "utc": "2026-11-07T17:12:31.245+08:00",
+  "schema": "bcimi.state/2", "utc": "2026-11-07T17:12:31.245+08:00",
   "status": "running",              // idle | running | stopping
   "phase": "run",                   // starting|intro|countdown|run|iti|rest|done
-  "subject": "sub-01", "session_id": "20261107-171124",
-  "blocks": 2, "trials_per_block": 6, "block": 1, "trial": 3,
+  "session_id": "20261107-171124",  // 与 metadata 对齐用
+  "block": 1, "trial": 3,
   "target": {"index": 3, "row": 5, "col": 6, "label": "r6c7", "button": 1},
   "dwell_progress": 0.0, "elapsed_s": 2.5, "fps": 60.1,
   "hits": 3, "timeouts": 0, "misclicks": 0,
@@ -279,12 +279,38 @@ uv run webgrid --lsl-state --lsl-state-stream MyRig --lsl-state-rate 20
 }
 ```
 
+#### 流 metadata（`desc`）
+
+一次运行内不变的信息只在建流时写一次，放在流描述 `desc` 里；LabRecorder 会把它存进 XDF 的 stream header。内容由参数声明自动生成：所有 `CONDITION` 类参数（被试经历的实验条件）都会导出，所选设备的 `CONDITION` 参数也会导出；端口、流名等 `HOST` 参数和数据目录等 `ARCHIVE` 参数不导出。界面语言、字体、主题、全屏、窗口宽高、隐藏系统光标这些显示细节在声明里标了 `stream=False`，也不导出；新增参数如果和分析无关，同样在 `param(...)` 里加 `stream=False`。
+
+```xml
+<desc>
+  <manufacturer>bci-mi-paradigm</manufacturer>
+  <schema>bcimi.state/2</schema>
+  <session><paradigm>web_grid</paradigm><subject>sub-01</subject><session_id>20261107-171124</session_id></session>
+  <condition><blocks>2</blocks><block_rest>10.0</block_rest>…<seed>20261107</seed><input>joystick</input>…
+             <selection>dwell</selection><dwell_time>1.0</dwell_time><trial_timeout>15.0</trial_timeout><iti>0.0</iti></condition>
+  <devices><input><speed>560.0</speed><speed_factor>1.0</speed_factor>…</input></devices>
+  <state_rate>10.0</state_rate>
+  <paradigm><required_button>1</required_button><grid_index_base>0</grid_index_base></paradigm>
+</desc>
+```
+
+- `<devices>` 只列所选设备的 `CONDITION` 参数（设备种类本身已在 `condition/input`、`condition/reward`）；没有这类参数的设备（如鼠标）不出现，全都没有时整个节点省略。
+- 布尔值写作 `true`/`false`。
+- `<paradigm>` 是范式自己补充的派生信息（范式实现可选方法 `stream_extras(config)`）。web-grid 的 `target.row`/`col` 从 0 开始计数（`grid_index_base`）。
+
+从 `bcimi.state/1` 升级：样本中的 `paradigm`、`subject` 移到 `session/*`，`blocks`、`trials_per_block` 对应 `condition/blocks`、`condition/trials`。v1 样本中的 `subject` 实际一直为 `null`，现在 metadata 从运行配置中取到了真实值。
+
 客户端示例（Python / pylsl）：
 
 ```python
 import json, pylsl
 streams = pylsl.resolve_byprop("name", "BcimiState", timeout=10)  # 实验开始后
 inlet = pylsl.StreamInlet(streams[0]); inlet.open_stream()
+desc = inlet.info().desc()                                         # metadata（含 desc）
+session, condition = desc.child("session"), desc.child("condition")
+print(session.child_value("subject"), condition.child_value("selection"))
 while True:
     sample, ts = inlet.pull_sample(timeout=5)
     if sample is None:      # 实验结束，流已关闭
@@ -771,7 +797,7 @@ src/bci_mi_paradigm/
 │   └── ...              # base/registry/integrator/mouse/demo/joystick/hall_protocol/lsl
 ├── recording/           # 数据与事件输出（与范式解耦）
 │   ├── recorder.py      # CSV/JSON 写入与启动事件，试次列由范式提供
-│   └── lsl.py           # LSL 状态流出口、liblsl 配置
+│   └── lsl.py           # LSL 状态流出口与 metadata 写入、liblsl 配置
 ├── reward/              # 奖励子系统：三个角色，互不越界
 │   ├── policy.py        # 何时给：per_hit / ratio / none（返回 RewardDecision）
 │   ├── sink.py          # 怎么送：serial / test / off（单位、编码、传输）

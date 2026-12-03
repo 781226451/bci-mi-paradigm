@@ -1,0 +1,92 @@
+"""Stream metadata of the LSL state stream.
+
+The state stream's outlet lives for exactly one run, so everything fixed for
+that run is written once into the stream description (``StreamInfo.desc()``)
+instead of being repeated in every 10 Hz sample.  LabRecorder stores it in
+the XDF stream header.
+
+The content is derived from the parameter declarations, so a paradigm gets it
+without writing code: every ``CONDITION`` parameter (what the subject
+experiences) is exported, plus the ``CONDITION`` parameters of each selected
+device.  ``HOST`` (ports, stream names) and ``ARCHIVE`` (paths) values are left
+out, and so is any parameter declared with ``stream=False`` (presentation
+details such as the UI language, theme or window size).  A paradigm may add derived facts by defining the optional method
+``stream_extras(config) -> Mapping``; it is looked up with ``getattr`` so it is
+not part of the :class:`~bci_mi_paradigm.core.paradigm.Paradigm` protocol.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from typing import Any
+
+from ..core.config import BaseConfig
+from ..core.devices import DeviceFamilies
+from ..core.paradigm import Paradigm
+from ..core.params import CONDITION, Param, config_params, device_families_of, plain
+
+STATE_SCHEMA = "bcimi.state/2"
+
+__all__ = ["STATE_SCHEMA", "condition_values", "device_condition_values", "state_metadata"]
+
+
+def _exported(item: Param) -> bool:
+    return item.replay == CONDITION and item.stream
+
+
+def condition_values(config: BaseConfig) -> dict[str, Any]:
+    """The exported ``CONDITION`` parameters of ``config``, in declaration order."""
+    return {
+        item.name: plain(getattr(config, item.name))
+        for item in config_params(type(config))
+        if _exported(item)
+    }
+
+
+def device_condition_values(
+    config: BaseConfig, families: DeviceFamilies
+) -> dict[str, dict[str, Any]]:
+    """Per family: the exported ``CONDITION`` parameters of the selected device.
+
+    The selected device itself is already in the condition (``input``,
+    ``reward``); families whose device has no such parameters are omitted.
+    """
+    result: dict[str, dict[str, Any]] = {}
+    for family in device_families_of(type(config)):
+        spec = families[family].spec(getattr(config, family))
+        values = config.device(family)
+        entry = {
+            item.name: plain(values[item.name])
+            for item in spec.params
+            if _exported(item) and item.name in values
+        }
+        if entry:
+            result[family] = entry
+    return result
+
+
+def state_metadata(
+    paradigm: Paradigm,
+    config: BaseConfig,
+    families: DeviceFamilies,
+    *,
+    session_id: str,
+) -> dict[str, Any]:
+    """The ``desc`` content of one run's state stream."""
+    meta: dict[str, Any] = {
+        "schema": STATE_SCHEMA,
+        "session": {
+            "paradigm": paradigm.name,
+            "subject": config.subject,
+            "session_id": session_id,
+        },
+        "condition": condition_values(config),
+    }
+    devices = device_condition_values(config, families)
+    if devices:
+        meta["devices"] = devices
+    meta["state_rate"] = config.lsl_state_rate
+    extras = getattr(paradigm, "stream_extras", None)
+    if callable(extras):
+        meta["paradigm"] = plain(dict(extras(config)))
+    return meta

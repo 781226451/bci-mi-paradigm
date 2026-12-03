@@ -24,6 +24,7 @@ from bci_mi_paradigm.core.params import (
     config_params,
 )
 from bci_mi_paradigm.panel import form_groups, form_schema
+from bci_mi_paradigm.panel.stream_meta import state_metadata
 from bci_mi_paradigm.paradigms import get_paradigm, paradigm_names
 from bci_mi_paradigm.paradigms.center_out.config import CenterOutConfig
 from bci_mi_paradigm.paradigms.center_out.geometry import Field
@@ -386,7 +387,12 @@ def test_lsl_snapshot_passes_the_paradigm_target_through() -> None:
             "active": True,
         }
         doc = station.lsl_snapshot()
-        assert doc["paradigm"] == "center_out"
+        assert doc["schema"] == "bcimi.state/2"
+        meta = state_metadata(
+            station.paradigm, station.draft.config, build_device_families(), session_id=""
+        )
+        assert meta["session"]["paradigm"] == "center_out"
+        assert "target_count" in meta["condition"]
         target = doc["target"]
         assert target["target_index"] == 3
         assert target["angle_deg"] == 135.0

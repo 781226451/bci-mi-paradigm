@@ -14,6 +14,7 @@ from typing import Any
 
 from ...core.config import BaseConfig
 from .config import WebGridConfig
+from .session import REQUIRED_BUTTON
 from .settings import FORM_LAYOUT, TRIAL_FIELDS
 
 
@@ -43,6 +44,14 @@ class WebGridParadigm:
             "trials_per_block": cfg.trials,
             "rows": cfg.rows,
             "cols": cfg.cols,
+        }
+
+    def stream_extras(self, config: BaseConfig) -> Mapping[str, Any]:
+        """Derived facts for the LSL state-stream metadata (see panel.stream_meta)."""
+        return {
+            "required_button": REQUIRED_BUTTON,
+            # ``target.row`` / ``target.col`` in the samples count from 0.
+            "grid_index_base": 0,
         }
 
     def describe(self, config: BaseConfig) -> str:

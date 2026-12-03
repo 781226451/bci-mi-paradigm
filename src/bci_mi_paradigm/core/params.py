@@ -102,6 +102,9 @@ class Param:
     family: str | None = None  # this field selects a device of that family
     form: Form | None = None
     help: str = ""
+    # Exported in the LSL state-stream metadata when it is a CONDITION value;
+    # False for presentation details that do not matter to the analysis.
+    stream: bool = True
 
     def __post_init__(self) -> None:
         if not isinstance(self.name, str) or not re.fullmatch(r"[a-z][a-z0-9_]*", self.name):
@@ -230,9 +233,11 @@ def param(
     family: str | None = None,
     form: Form | None = None,
     help: str = "",
+    stream: bool = True,
 ) -> Any:
     """Declare a configuration-class field; its type comes from the annotation."""
     spec = {
+        "stream": stream,
         "default": default,
         "scope": scope,
         "replay": replay,

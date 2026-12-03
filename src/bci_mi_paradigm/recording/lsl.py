@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import os
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
@@ -21,7 +22,29 @@ if _LSL_CFG.exists():
 
 import pylsl  # must follow the LSLAPICFG default above
 
-__all__ = ["LslStateOutlet", "pylsl"]
+__all__ = ["LslStateOutlet", "pylsl", "write_desc"]
+
+
+def _desc_text(value: Any) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    return str(value)
+
+
+def write_desc(node: Any, value: Mapping[str, Any]) -> None:
+    """Write a nested mapping under an LSL XML ``node`` (e.g. ``info.desc()``).
+
+    Mappings become child elements and scalars become text values
+    (``true``/``false`` for booleans, empty for None).  Keys must be valid XML
+    element names.
+    """
+    for key, item in value.items():
+        if isinstance(item, Mapping):
+            write_desc(node.append_child(str(key)), item)
+        else:
+            node.append_child_value(str(key), _desc_text(item))
 
 
 def _info(stream_name: str, stream_type: str, fmt: str, source_id: str) -> Any:
@@ -38,16 +61,22 @@ def _info(stream_name: str, stream_type: str, fmt: str, source_id: str) -> Any:
     return info
 
 
+
 class LslStateOutlet:
     """JSON state stream: one string channel per snapshot.
 
     It reports the *current* state (phase, block/trial progress, target cell,
-    scores) so any LSL client can follow the paradigm.
+    scores) so any LSL client can follow the paradigm.  Facts that do not change
+    during the outlet's life (session, experimental condition) go once into the
+    stream metadata (``desc``) instead of every sample.
     """
 
-    def __init__(self, stream_name: str = "BcimiState") -> None:
+    def __init__(
+        self, stream_name: str = "BcimiState", metadata: Mapping[str, Any] | None = None
+    ) -> None:
         info = _info(stream_name, "BciMiState", "string", "bcimi-state")
-        info.desc().append_child_value("content", "JSON paradigm state, 1 channel")
+        if metadata:
+            write_desc(info.desc(), metadata)
         self._outlet = pylsl.StreamOutlet(info)
         self.stream_name = stream_name
         self.sent = 0

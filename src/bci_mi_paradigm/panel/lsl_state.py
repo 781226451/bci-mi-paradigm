@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import threading
 import time
+from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any
 
 from loguru import logger
@@ -22,11 +23,17 @@ if TYPE_CHECKING:
 class LslStatePublisher:
     """Background thread that pushes :meth:`Station.lsl_snapshot` over LSL."""
 
-    def __init__(self, station: Station, stream_name: str, rate: float) -> None:
+    def __init__(
+        self,
+        station: Station,
+        stream_name: str,
+        rate: float,
+        metadata: Mapping[str, Any] | None = None,
+    ) -> None:
         self.station = station
         self.stream_name = stream_name
         self.rate = float(rate)
-        self.outlet = LslStateOutlet(stream_name)
+        self.outlet = LslStateOutlet(stream_name, metadata)
         self.sent = 0
         self.error: str | None = None
         self._stop = threading.Event()

@@ -100,15 +100,15 @@ class BaseConfig:
         form=Form("数据目录", _SESSION_GROUP), help="data root directory",
     )
     language: str = param(
-        "zh", scope=EXPERIMENT, replay=CONDITION, choices=("zh", "en"),
+        "zh", scope=EXPERIMENT, replay=CONDITION, stream=False, choices=("zh", "en"),
         help="UI language",
     )
     font: str = param(
-        "", scope=EXPERIMENT, replay=CONDITION, pattern=f"(?:{NON_BLANK})?",
+        "", scope=EXPERIMENT, replay=CONDITION, stream=False, pattern=f"(?:{NON_BLANK})?",
         help="override the selected theme's font (empty: theme font)",
     )
     theme: str = param(
-        "dark", scope=EXPERIMENT, replay=CONDITION, choices=THEMES,
+        "dark", scope=EXPERIMENT, replay=CONDITION, stream=False, choices=THEMES,
         form=Form("视觉主题", _DISPLAY),
         help="visual theme (dark = glowing dark canvas, classic = white canvas)",
     )
@@ -151,22 +151,22 @@ class BaseConfig:
 
     # --- display ----------------------------------------------------------
     fullscreen: bool = param(
-        True, scope=EXPERIMENT, replay=CONDITION,
+        True, scope=EXPERIMENT, replay=CONDITION, stream=False,
         form=Form("全屏运行", _DISPLAY), help="run fullscreen",
     )
     window_width: int = param(
-        1280, scope=EXPERIMENT, replay=CONDITION, min=640, max=7680,
+        1280, scope=EXPERIMENT, replay=CONDITION, stream=False, min=640, max=7680,
         form=Form("窗口宽", _DISPLAY), help="window width in pixels",
     )
     window_height: int = param(
-        800, scope=EXPERIMENT, replay=CONDITION, min=480, max=4320,
+        800, scope=EXPERIMENT, replay=CONDITION, stream=False, min=480, max=4320,
         form=Form("窗口高", _DISPLAY), help="window height in pixels",
     )
     screen: int = param(
         0, scope=EXPERIMENT, replay=HOST, min=0, max=16, help="monitor index",
     )
     hide_cursor: bool = param(
-        True, scope=EXPERIMENT, replay=CONDITION,
+        True, scope=EXPERIMENT, replay=CONDITION, stream=False,
         help="hide the operating-system cursor",
     )
     auto_exit: bool = param(

@@ -63,10 +63,11 @@ class FakePublisher:
 
     instances: list[FakePublisher] = []
 
-    def __init__(self, station, stream_name: str, rate: float) -> None:
+    def __init__(self, station, stream_name: str, rate: float, metadata=None) -> None:
         self.station = station
         self.stream_name = stream_name
         self.rate = float(rate)
+        self.metadata = metadata
         self.outlet = FakeOutlet()
         self.sent = 0
         self.error: str | None = None
@@ -877,7 +878,7 @@ def test_lsl_live_switch_records_events(station, fake_lsl) -> None:
 
 def test_lsl_live_switch_records_a_failure(station, monkeypatch) -> None:
     class Broken:
-        def __init__(self, *args: Any) -> None:
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
             raise OSError("liblsl missing")
 
     monkeypatch.setattr("bci_mi_paradigm.panel.state.LslStatePublisher", Broken)
@@ -901,6 +902,16 @@ def test_lsl_state_follows_the_run_config(station, fake_lsl) -> None:
     status = station.lsl_status()
     assert status["live"] is True
     assert (status["stream"], status["rate"]) == ("MyState", 5.0)
+    # The run's fixed facts go into the outlet metadata, built from the run config.
+    meta = fake_lsl.instances[0].metadata
+    assert meta["schema"] == "bcimi.state/2"
+    assert meta["session"] == {
+        "paradigm": "web_grid",
+        "subject": resolved.config.subject,
+        "session_id": "ses-fake",
+    }
+    assert meta["condition"]["selection"] == resolved.config.selection
+    assert meta["state_rate"] == 5.0
     station._end_run(run_id, "finished")
     status = station.lsl_status()
     assert status["live"] is False and status["running"] is False
@@ -969,9 +980,15 @@ def test_lsl_state_stream_lives_only_during_a_run(station) -> None:
             sample, _ts = inlet.pull_sample(timeout=10)
             assert sample is not None
             doc = json.loads(sample[0])
-            assert doc["schema"] == "bcimi.state/1"
+            assert doc["schema"] == "bcimi.state/2"
             assert doc["status"] == "running"
-            assert "blocks" in doc and "hits" in doc and "phase" in doc
+            assert "hits" in doc and "phase" in doc and "session_id" in doc
+            assert "blocks" not in doc  # now in the stream metadata
+
+            desc = inlet.info(timeout=5).desc()
+            assert desc.child_value("schema") == "bcimi.state/2"
+            assert desc.child("session").child_value("paradigm") == "web_grid"
+            assert desc.child("condition").child_value("blocks") == str(resolved.config.blocks)
         finally:
             inlet.close_stream()
 
@@ -1001,18 +1018,16 @@ def test_lsl_snapshot_tracks_the_run(station) -> None:
     station._view_trial(station._current["id"], {"outcome": "hit", "misclicks": 2})
     station._view_trial(station._current["id"], {"outcome": "timeout", "misclicks": 0})
     doc = station.lsl_snapshot()
+    assert doc["schema"] == "bcimi.state/2"
     assert doc["status"] == "running"
     assert doc["phase"] == "run"
-    assert (doc["blocks"], doc["trials_per_block"], doc["block"], doc["trial"]) == (
-        2,
-        3,
-        2,
-        2,
-    )
+    assert (doc["block"], doc["trial"]) == (2, 2)
     assert doc["target"]["label"] == "r2c5"
     assert (doc["hits"], doc["timeouts"], doc["misclicks"]) == (1, 1, 2)
-    assert doc["subject"] == "s9"
-    assert "event_markers" not in doc
+    assert doc["session_id"] == "abc"
+    # The run's fixed facts live in the stream metadata, not in every sample.
+    for key in ("paradigm", "subject", "blocks", "trials_per_block", "event_markers"):
+        assert key not in doc
     station._end_run(station._current["id"], "aborted")
     assert station.lsl_snapshot()["status"] == "idle"
 

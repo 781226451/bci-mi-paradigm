@@ -60,6 +60,7 @@ from ..reward.sink import DeliveryStatus, RewardCatalog, get_reward_catalog, ser
 from ..reward.system import log_simulated_reward
 from .lsl_state import LslStatePublisher
 from .schema import form_field_names, form_schema
+from .stream_meta import STATE_SCHEMA, state_metadata
 from .server import _make_handler, _Server
 
 MAX_IMPORT_BYTES = 256 * 1024
@@ -558,8 +559,12 @@ class Station:
                 return
             config = self._current["resolved"].config
             name, hz = config.lsl_state_stream, config.lsl_state_rate
+            session_id = str(self._session.get("session_id") or "")
         try:
-            publisher = LslStatePublisher(self, name, hz)
+            metadata = state_metadata(
+                self.paradigm, config, self.families, session_id=session_id
+            )
+            publisher = LslStatePublisher(self, name, hz, metadata=metadata)
             publisher.start()
         except Exception as exc:  # noqa: BLE001 - the session must still run
             logger.error("could not open the LSL state stream: {}", exc)
@@ -603,22 +608,23 @@ class Station:
             }
 
     def lsl_snapshot(self, *, final: bool = False) -> dict[str, Any]:
-        """The JSON document published on the LSL state stream."""
+        """The JSON document published on the LSL state stream.
+
+        Only what changes during a run is here; the run's fixed facts
+        (paradigm, subject, experimental condition) are in
+        the stream metadata, see :mod:`.stream_meta`.  ``session_id`` stays so
+        a single sample can still be matched to its session.
+        """
         with self._cond:
             session = dict(self._session)
-            progress = session.get("progress") or {}
             target = session.get("target") or None
             return {
-                "schema": "bcimi.state/1",
+                "schema": STATE_SCHEMA,
                 "utc": datetime.now(UTC).isoformat(timespec="milliseconds"),
                 "status": self._status,  # idle | running | stopping
                 "phase": session.get("phase"),
-                "paradigm": session.get("paradigm") or self.paradigm.name,
-                "subject": session.get("subject"),
                 "session_id": session.get("session_id"),
                 "error": session.get("error"),
-                "blocks": progress.get("blocks"),
-                "trials_per_block": progress.get("trials_per_block"),
                 "block": session.get("block"),
                 "trial": session.get("trials_done"),
                 "target": dict(target) if target else None,
