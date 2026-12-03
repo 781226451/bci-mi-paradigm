@@ -158,6 +158,7 @@ def lock_session(resolved: ResolvedConfig) -> LockedSession:
     config_sha256 = write_session_config(data_dir / SESSION_CONFIG_NAME, resolved, meta)
     write_code_version(data_dir, code_version)
     sink_id = add_session_log(data_dir)
+    recorder: SessionRecorder | None = None
     try:
         recorder = SessionRecorder(
             config,
@@ -172,7 +173,13 @@ def lock_session(resolved: ResolvedConfig) -> LockedSession:
         # before the paradigm opens its window (the startup steps).
         recorder.clock = stimulus_clock()
     except BaseException:
-        logger.remove(sink_id)
+        # Close the CSV files the recorder opened (e.g. PsychoPy failed to
+        # import): on Windows an open file keeps the session folder locked.
+        try:
+            if recorder is not None:
+                recorder.close()
+        finally:
+            logger.remove(sink_id)
         raise
     return LockedSession(resolved, session_id, data_dir, recorder, code_version, sink_id)
 

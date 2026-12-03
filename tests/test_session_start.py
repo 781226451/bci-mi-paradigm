@@ -193,3 +193,31 @@ def test_without_a_monitor_the_steps_pass_at_once(tmp_path: Path) -> None:
     assert start_session(resolved_for(paradigm, tmp_path)) == {"hits": 1}
     names = [row["event"] for row in _events(paradigm.seen["dir"])]
     assert names[:3] == ["session_locked", "streams_opened", "paradigm_entered"]
+
+
+def test_a_failed_lock_closes_the_recorder(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """When the stimulus clock cannot load, the CSV files opened so far are closed."""
+    from bci_mi_paradigm.recording.recorder import SessionRecorder
+
+    opened: list[SessionRecorder] = []
+    original = SessionRecorder.__init__
+
+    def tracking_init(self, *args, **kwargs) -> None:
+        original(self, *args, **kwargs)
+        opened.append(self)
+
+    def broken_clock():
+        raise ImportError("no psychopy")
+
+    monkeypatch.setattr(SessionRecorder, "__init__", tracking_init)
+    monkeypatch.setattr(session_module, "stimulus_clock", broken_clock)
+    with pytest.raises(ImportError, match="no psychopy"):
+        start_session(resolved_for(RecordingParadigm(), tmp_path), Monitor())
+    assert len(opened) == 1
+    recorder = opened[0]
+    assert recorder._closed is True
+    assert recorder._events_file.closed and recorder._trials_file.closed
+    # Nothing holds the folder any more: it can be removed right away.
+    for path in recorder.dir.iterdir():
+        path.unlink()
+    recorder.dir.rmdir()
