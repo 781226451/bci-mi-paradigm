@@ -27,7 +27,9 @@ import { describeDevice, form } from "@/stores/config";
 import { connect, disconnect, station } from "@/stores/station";
 
 const cfg = computed(() => station.state.config ?? {});
-const phase = computed(() => phaseLabel(station.state.phase, station.status));
+const phase = computed(() =>
+  phaseLabel(station.state.phase, station.status, Boolean(station.lsl?.live)),
+);
 const message = useMessage();
 let lastError = "";
 

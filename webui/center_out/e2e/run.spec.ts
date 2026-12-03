@@ -29,6 +29,9 @@ test("a started run locks the form and can be aborted", async ({ page }) => {
   const enter = page.getByRole("button", { name: "进入范式" });
   await expect(enter).toBeVisible();
   await expect(page.getByRole("button", { name: "开启 LSL" })).toHaveCount(0);
+  // No stream was opened: nothing may claim that LSL is ready.
+  await expect(page.locator(".n-tag", { hasText: "等待进入范式" })).toBeVisible();
+  await expect(page.getByText("LSL 已就绪")).toHaveCount(0);
   await expect(page.locator("[data-step=waited]")).toContainText("已等待");
   await enter.click();
   await expect(enter).toHaveCount(0);
@@ -103,6 +106,7 @@ test("the LSL state stream opens on 开启 LSL, before the paradigm, and an abor
   await open.click();
   await expect(page.getByRole("button", { name: "进入范式" })).toBeVisible();
   await expect(page.locator("[data-lsl=status]")).toContainText("发布中 E2EState");
+  await expect(page.locator(".n-tag", { hasText: "LSL 已就绪" })).toBeVisible();
   const card = page.locator(".n-card", { hasText: "LSL 状态流（供其他 LSL 客户端读取）" });
   await expect(card.getByRole("button")).toHaveCount(0);
 

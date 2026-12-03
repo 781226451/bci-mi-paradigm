@@ -9,7 +9,8 @@ export const TARGET_COLORS: Record<number, string> = {
 export const PHASE_LABELS: Record<string, string> = {
   starting: "启动中",
   locked: "配置已锁定",
-  ready: "LSL 已就绪",
+  // Waiting for step 3; "LSL 已就绪" only when a state stream is really open.
+  ready: "等待进入范式",
   intro: "指导语",
   countdown: "倒计时",
   run: "运行中",
@@ -29,9 +30,16 @@ export function fmt(value: number | null | undefined, digits = 2): string {
   return value.toFixed(digits);
 }
 
-export function phaseLabel(phase: string | null | undefined, status: string): string {
+export function phaseLabel(
+  phase: string | null | undefined,
+  status: string,
+  lslLive = false,
+): string {
   if (status === "stopping") {
     return PHASE_LABELS.stopping;
+  }
+  if (phase === "ready" && lslLive) {
+    return "LSL 已就绪";
   }
   if (phase === "done" && status === "running") {
     return PHASE_LABELS.finishing;

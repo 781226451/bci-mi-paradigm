@@ -69,10 +69,11 @@ const statusText = computed(() => {
   if (form.starting) return "正在启动实验…";
   if (awaiting.value === "streams") return "配置已锁定：确认后点“开启 LSL”";
   if (awaiting.value === "paradigm") {
+    if (station.lsl?.live) return "LSL 已就绪：确认录制软件已连接后点“进入范式”";
+    // The stream was wanted but did not open: the run can still go on.
+    if (station.lsl?.error) return "LSL 状态流未能打开（见 LSL 卡片）：仍可点“进入范式”";
     // Without the state stream, step 2 was skipped: nothing to check first.
-    return station.lsl?.live
-      ? "LSL 已就绪：确认录制软件已连接后点“进入范式”"
-      : "配置已锁定：点“进入范式”开始实验";
+    return "配置已锁定：点“进入范式”开始实验";
   }
   if (busy.value) return "实验进行中，参数已锁定";
   if (form.locked) return "按快照重跑：只能启动或中止";
