@@ -536,8 +536,9 @@ class Station:
     # --- LSL state stream -------------------------------------------------
     # One outlet per run, opened in startup step 2 with the locked
     # configuration and closed at the end screen; it cannot be switched during
-    # the run.  After creation the outlet belongs to its publisher thread (see
-    # .lsl_state): this class only asks it to close and reads its status.
+    # the run.  The outlet belongs to its publisher thread from creation to
+    # close (see .lsl_state): this class only starts the publisher, asks it to
+    # close and reads its status.
     def _open_lsl_state(self) -> None:
         """Open the run's state stream (startup step 2, the session thread).
 

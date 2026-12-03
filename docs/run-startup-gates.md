@@ -4,7 +4,7 @@
 >
 > 后续变更（2026-12-03）：
 > - LSL 事件标记流（`lsl`、`lsl_stream`、`recording/markers.py`）已整体删除，阶段 ② 只打开 LSL 状态流。
-> - 运行中开关状态流（`/api/lsl`、`set_lsl_live`、事件 `lsl_state_changed`）已删除：状态流只在阶段 ② 按锁定的配置打开，结束页出现时关闭。outlet 创建后只由它的发布器线程使用（推送、查询连接数、最后一条样本、关闭），关流不阻塞调用者；快照按 run_id 绑定；每次运行的 `source_id` 为 `bcimi-state-<session_id>`。
+> - 运行中开关状态流（`/api/lsl`、`set_lsl_live`、事件 `lsl_state_changed`）已删除：状态流只在阶段 ② 按锁定的配置打开，结束页出现时关闭。outlet 从创建到关闭都只由它的发布器线程使用（创建、推送、查询连接数、最后一条样本、关闭；线程起不来时不会创建 outlet），关流不阻塞调用者；快照按 run_id 绑定；每次运行的 `source_id` 为 `bcimi-state-<session_id>`。
 > - 状态流改为快速失败（2026-12-04）：请求启动时先检查 metadata（`check_state_metadata` → `validate_desc`），不合规就拒绝启动，不创建会话目录；阶段 ② 创建状态流时出现任何错误，运行立即失败（`startup_failed`，`stage=lsl_state`），不再“记下错误、没有状态流也继续”。`streams_opened` 不再带 `error`。
 >
 > 下文已按这些变更更新，第 1 节保留当时的背景。

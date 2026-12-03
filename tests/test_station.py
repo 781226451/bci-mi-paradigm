@@ -1272,14 +1272,14 @@ def test_a_read_only_panel_cannot_allow_a_step() -> None:
 # the outlet belongs to its publisher thread
 # ---------------------------------------------------------------------------
 class RecordingOutlet:
-    """An outlet that records which thread used it; closing it is slow."""
+    """An outlet that records which thread created and used it; closing is slow."""
 
     instances: list[RecordingOutlet] = []
 
     def __init__(self, stream_name, metadata=None, *, source_id="") -> None:
         self.stream_name, self.source_id, self.sent = stream_name, source_id, 0
         self.pushed: list[dict] = []
-        self.threads: set[str] = set()
+        self.threads: set[str] = {threading.current_thread().name}  # who created it
         self.closed = False
         RecordingOutlet.instances.append(self)
 
@@ -1406,3 +1406,76 @@ def test_a_bad_stream_description_stops_a_run_now_start(station, monkeypatch) ->
     with pytest.raises(ConfigError, match=r"paradigm\.'a b'"):
         station.request_start(resolved, source="cli")
     assert station._pending == []
+
+
+# ---------------------------------------------------------------------------
+# the publisher thread creates its own outlet: no outlet without an owner
+# ---------------------------------------------------------------------------
+def _publisher(factory, **kwargs):
+    from bci_mi_paradigm.panel.lsl_state import LslStatePublisher
+
+    return LslStatePublisher(
+        lambda: {"phase": "ready"}, "T", 50.0, outlet_factory=factory, **kwargs
+    )
+
+
+def test_no_outlet_exists_when_the_publisher_thread_cannot_start(monkeypatch) -> None:
+    RecordingOutlet.instances = []
+    publisher = _publisher(RecordingOutlet)
+
+    def no_thread() -> None:
+        raise RuntimeError("can't start new thread")
+
+    monkeypatch.setattr(publisher._thread, "start", no_thread)
+    with pytest.raises(RuntimeError, match="can't start new thread"):
+        publisher.start()
+    assert RecordingOutlet.instances == []  # nothing was ever advertised
+    assert publisher.join(timeout=0) is True  # and nothing to wait for
+
+
+def test_start_raises_what_kept_the_outlet_from_being_created() -> None:
+    def broken(*args: Any, **kwargs: Any):
+        raise OSError("no network interface")
+
+    publisher = _publisher(broken)
+    with pytest.raises(OSError, match="no network interface"):
+        publisher.start()
+    assert publisher.join(timeout=1) is True
+
+
+def test_an_outlet_created_after_the_timeout_is_closed_at_once() -> None:
+    RecordingOutlet.instances = []
+
+    def slow(*args: Any, **kwargs: Any) -> RecordingOutlet:
+        time.sleep(0.3)  # liblsl took too long
+        return RecordingOutlet(*args, **kwargs)
+
+    publisher = _publisher(slow, open_timeout=0.05)
+    with pytest.raises(TimeoutError):
+        publisher.start()
+    assert publisher.join(timeout=3) is True
+    outlet = RecordingOutlet.instances[0]
+    assert outlet.closed and outlet.pushed == []  # abandoned: never published
+    assert outlet.threads == {"bcimi-lsl-state"}
+
+
+def test_a_real_publisher_whose_outlet_fails_fails_step_2(station, monkeypatch) -> None:
+    import functools
+
+    from bci_mi_paradigm.panel.lsl_state import LslStatePublisher
+
+    def broken(*args: Any, **kwargs: Any):
+        raise OSError("no network interface")
+
+    monkeypatch.setattr(
+        "bci_mi_paradigm.panel.state.LslStatePublisher",
+        functools.partial(LslStatePublisher, outlet_factory=broken),
+    )
+    resolved = station.resolve_edits({"values": {"lsl_state": True}})
+    run_id = begin_run(station, resolved, "test")
+    view = SessionView(station, run_id)
+    view.session_locked(FakeRecorder())
+    with pytest.raises(RuntimeError, match=r"LSL 状态流创建失败（OSError: no network interface）"):
+        view.streams_opened()
+    assert station.lsl_status()["live"] is False
+    station._end_run(run_id, "failed")

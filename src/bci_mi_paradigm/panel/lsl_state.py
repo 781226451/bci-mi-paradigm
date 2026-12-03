@@ -2,11 +2,15 @@
 
 The panel opens the outlet once per run, in the run's startup step 2 ("开启
 LSL"), with the configuration locked at step 1; it cannot be switched during the
-run.  From then on only the publisher's own thread touches the outlet: the
-periodic pushes, the consumer query, the final sample and closing.  Other
-threads read the status it caches and ask it to close with :meth:`close`,
-which never blocks - the end screen is drawn by the render loop, which must
-not wait for liblsl.
+run.  The publisher's own thread owns the outlet for its whole life: it creates
+it, pushes the periodic snapshots, queries the consumers, pushes the final
+sample and closes it.  No other thread ever holds the outlet, so there is no
+moment when it exists without an owner - if the thread cannot start, no outlet
+was created; if creating it fails, :meth:`start` raises that error.
+
+Other threads read the status the thread caches and ask it to close with
+:meth:`close`, which never blocks - the end screen is drawn by the render loop,
+which must not wait for liblsl.
 
 The snapshot callable is bound to the run the outlet belongs to and returns
 None once that run is over, so an outlet can never carry another run's
@@ -25,6 +29,9 @@ from ..recording.lsl import LslStateOutlet
 
 Snapshot = Callable[[], dict[str, Any] | None]
 
+# How long start() waits for the publisher thread to create the outlet.
+OPEN_TIMEOUT_S = 10.0
+
 
 class LslStatePublisher:
     """Pushes one run's state snapshots over its own LSL outlet."""
@@ -38,19 +45,22 @@ class LslStatePublisher:
         *,
         source_id: str = "bcimi-state",
         outlet_factory: Callable[..., Any] = LslStateOutlet,
+        open_timeout: float = OPEN_TIMEOUT_S,
     ) -> None:
         self.stream_name = stream_name
         self.rate = float(rate)
         self.source_id = source_id
         self._snapshot = snapshot
-        # Created by the caller (step 2, before the paradigm window opens);
-        # used only by this publisher's thread afterwards.
-        self._outlet = outlet_factory(stream_name, metadata, source_id=source_id)
+        self._metadata = metadata
+        self._outlet_factory = outlet_factory
+        self._open_timeout = float(open_timeout)
         # Status cached by the publisher thread for other threads to read.
         self.sent = 0
         self.consumers = 0
         self.error: str | None = None
         self._final: dict[str, Any] | None = None
+        self._open_error: BaseException | None = None
+        self._opened = threading.Event()  # the thread created the outlet, or failed to
         self._closing = threading.Event()
         self._closed = threading.Event()
         self._thread = threading.Thread(
@@ -59,7 +69,27 @@ class LslStatePublisher:
 
     # --- other threads ---------------------------------------------------
     def start(self) -> None:
-        self._thread.start()
+        """Start the thread and wait until it has created the outlet.
+
+        Raises whatever kept the outlet from being created (the thread could
+        not start, liblsl failed, the metadata was refused), or
+        ``TimeoutError`` when creating it takes longer than ``open_timeout``;
+        in every case no outlet is left behind.
+        """
+        try:
+            self._thread.start()
+        except BaseException:
+            self._closed.set()  # nothing was created: nothing to wait for
+            raise
+        if not self._opened.wait(self._open_timeout):
+            # Abandoned: should the outlet still appear, the thread closes it
+            # at once instead of publishing.
+            self._closing.set()
+            raise TimeoutError(
+                f"the LSL state outlet was not created within {self._open_timeout:g} s"
+            )
+        if self._open_error is not None:
+            raise self._open_error
 
     def close(self, final: Mapping[str, Any] | None = None) -> None:
         """Ask the publisher to push ``final`` (if given) and close; returns at once."""
@@ -73,31 +103,41 @@ class LslStatePublisher:
 
     # --- the publisher thread --------------------------------------------
     def _run(self) -> None:
+        try:
+            outlet = self._outlet_factory(
+                self.stream_name, self._metadata, source_id=self.source_id
+            )
+        except BaseException as exc:  # handed to start(), which raises it
+            self._open_error = exc
+            self._opened.set()
+            self._closed.set()
+            return
+        self._opened.set()
         period = 1.0 / self.rate
         try:
             while not self._closing.wait(period):
-                self._tick()
+                self._tick(outlet)
             if self._final is not None:
                 try:
-                    self._outlet.push(self._final)
-                    self.sent = self._outlet.sent
+                    outlet.push(self._final)
+                    self.sent = outlet.sent
                 except Exception as exc:  # noqa: BLE001 - closing anyway
                     logger.debug("final LSL state push failed: {}", exc)
         finally:
             try:
-                self._outlet.close()
+                outlet.close()
             except Exception as exc:  # noqa: BLE001 - teardown must not fail
                 logger.debug("could not close the LSL state outlet: {}", exc)
             self.consumers = 0
             self._closed.set()
 
-    def _tick(self) -> None:
+    def _tick(self, outlet: Any) -> None:
         try:
             document = self._snapshot()
             if document is not None:  # None: the run this outlet belongs to is over
-                self._outlet.push(document)
-                self.sent = self._outlet.sent
-            self.consumers = self._outlet.consumers()
+                outlet.push(document)
+                self.sent = outlet.sent
+            self.consumers = outlet.consumers()
             self.error = None
         except Exception as exc:  # noqa: BLE001 - keep publishing
             self.error = f"{type(exc).__name__}: {exc}"
