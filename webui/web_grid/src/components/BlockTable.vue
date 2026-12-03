@@ -2,6 +2,7 @@
 import { NEmpty, NTable } from "naive-ui";
 import { computed } from "vue";
 
+import { bpsLabel } from "@/lib/blockMetrics";
 import { fmt } from "@/lib/format";
 import { station } from "@/stores/station";
 
@@ -34,7 +35,12 @@ const rows = computed(() =>
         <td :class="row.aborted ? 'bad' : 'ok'">{{ row.state }}</td>
         <td>{{ row.misclicks }}</td>
         <td>{{ fmt(row.mean_rt_s) }}</td>
-        <td>{{ fmt(row.bps) }}</td>
+        <td>
+          {{ fmt(row.bps) }}
+          <small v-if="row.bps_mode">
+            {{ bpsLabel(row, true) }}
+          </small>
+        </td>
       </tr>
     </tbody>
   </n-table>

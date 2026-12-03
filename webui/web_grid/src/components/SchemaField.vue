@@ -13,6 +13,7 @@ const props = defineProps<{
   disabled?: boolean;
   /** Display labels for choice values (device names for family fields). */
   optionLabels?: Record<string, string>;
+  hideOptionValues?: boolean;
   serialPorts?: SerialPortInfo[];
 }>();
 
@@ -23,7 +24,8 @@ const emit = defineEmits<{
 const choices = computed(() =>
   (props.field.options ?? []).map((option) => {
     const label = props.optionLabels?.[option];
-    return { label: label && label !== option ? `${label}（${option}）` : option, value: option };
+    const text = label && !props.hideOptionValues && label !== option ? `${label}（${option}）` : label;
+    return { label: text ?? option, value: option };
   }),
 );
 

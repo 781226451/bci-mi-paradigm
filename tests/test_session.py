@@ -162,7 +162,7 @@ def test_session_ends_after_target_count() -> None:
 
 
 def test_bps_duration_is_active_target_time() -> None:
-    engine = make_engine(trials=1)
+    engine = make_engine(trials=1, bps_mode="cumulative")
     engine.begin(0.0)
     x, y = centre(engine)
     assert engine.update(0.2, x, y, [1]).trial is not None
@@ -174,7 +174,7 @@ def test_bps_duration_is_active_target_time() -> None:
 
 
 def test_iti_is_not_part_of_bps_duration() -> None:
-    engine = make_engine(trials=2, iti=1.0)
+    engine = make_engine(trials=2, iti=1.0, bps_mode="cumulative")
     engine.begin(0.0)
     _hit(engine, 0.5)  # 0.5 s active, then 1 s ITI
     next_target = engine.advance(1.5)
@@ -276,3 +276,71 @@ def test_no_iti_after_last_trial_and_zero_iti_skips() -> None:
     engine.begin(0.0)
     _hit(engine, 0.3)
     assert engine.advance(10.0) is not None  # straight to the next target
+
+
+@pytest.mark.parametrize("mode", ["cumulative", "rolling", "neuralink"])
+def test_aborting_before_the_first_trial_ends_records_no_bps(mode: str) -> None:
+    engine = make_engine(bps_mode=mode)
+    first = engine.begin(0.0)
+    wrong = next(cell for cell in engine.layout.iter_cells() if cell != first.cell)
+    engine.update(0.5, *centre(engine, wrong), [1])  # a misclick does not end the trial
+    engine.abort(1.0)
+    summary = engine.summary(1.0)
+    assert summary["misclicks"] == 1
+    assert summary["bps"] is None and summary["bps_mode"] == mode
+
+
+def test_rolling_bps_samples_trial_ends_on_active_time() -> None:
+    engine = make_engine(bps_mode="rolling", iti=5.0, trial_timeout=60.0)
+    first = engine.begin(0.0)
+    assert engine.live_bps(0).value is None
+
+    wrong = next(cell for cell in engine.layout.iter_cells() if cell != first.cell)
+    engine.update(0.5, *centre(engine, wrong), [1])
+    trial = engine.update(1.0, *centre(engine), [1]).trial
+    assert trial is not None and trial.bps_result is engine.live_bps(1)
+    assert engine.live_bps(1).value == 0
+    assert engine.summary(1.0)["bps"] == 0.0
+
+    assert engine.advance(6.0) is not None
+    engine.update(8.0, *centre(engine), [1])
+    assert engine.live_bps(8).value == pytest.approx(4 / 60)
+
+    assert engine.advance(13.0) is not None
+    assert engine.update(72.0, *centre(engine)).trial is None
+    assert engine.live_bps(72).value == pytest.approx(4 / 60)
+
+    result = engine.update(73.0, *centre(engine))
+    assert result.trial is not None and result.trial.outcome == "timeout"
+    # Active time is 63 s. The hit at exactly 3 s falls outside the window.
+    assert engine.live_bps(73).value == 0.0
+    assert engine.summary(73.0)["duration_s"] == pytest.approx(63.0)
+    assert engine.summary(73.0)["bps"] == 0.0
+    assert engine.summary(73.0)["bps_window_seconds"] == 60
+
+    next_block = SessionEngine(engine.config, engine.layout, bps_policy=engine.bps_policy)
+    next_block.begin(100.0)
+    assert next_block.live_bps(100).value is None
+
+
+def test_rolling_dwell_clock_only_deducts_the_configured_duration_after_a_hit() -> None:
+    engine = make_engine(
+        selection="dwell", dwell_time=0.25, trial_timeout=0.75,
+        bps_mode="rolling", bps_rolling_clock="active_without_dwell", bps_window_seconds=0.75,
+    )
+    engine.begin(0)
+    engine.update(0.125, *centre(engine))
+    hit = engine.update(0.25, *centre(engine)).trial
+    assert hit is not None and hit.correct
+    assert hit.bps_result is not None
+    assert hit.bps_result.value == pytest.approx(4 / 0.75)
+
+    assert engine.advance(0.5) is not None
+    assert engine.update(0.625, *centre(engine)).trial is None
+    wrong = next(cell for cell in engine.layout.iter_cells() if cell != engine.target.cell)
+    failure = engine.update(1.25, *centre(engine, wrong)).trial
+    assert failure is not None and not failure.correct
+    assert failure.bps_result is not None
+    # The failed trial used the entire window, so the previous hit expires.
+    assert failure.bps_result.value == 0
+    assert failure.bps_result.rolling_clock == "active_without_dwell"

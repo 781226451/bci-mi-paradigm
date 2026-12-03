@@ -5,6 +5,7 @@ import { computed } from "vue";
 import DeviceDialog from "@/components/DeviceDialog.vue";
 import SchemaField from "@/components/SchemaField.vue";
 import SourceBadge from "@/components/SourceBadge.vue";
+import { bpsCumulativeScopeLabels, bpsRollingClockLabels } from "@/lib/blockMetrics";
 import {
   effectiveField,
   fieldDisabled,
@@ -17,11 +18,28 @@ import {
 // server's order; a device-selection field is followed by its device dialog.
 const groups = computed(() =>
   form.groups
-    .map((group) => ({ title: group.title, fields: group.fields.map(effectiveField) }))
+    .map((group) => ({
+      title: group.title,
+      fields: group.fields
+        .filter((field) => {
+          const mode = fieldValue("bps_mode");
+          if (field.name === "bps_cumulative_scope") return mode === "cumulative";
+          if (field.name === "bps_rolling_clock" || field.name === "bps_window_seconds") {
+            return mode === "rolling";
+          }
+          return true;
+        })
+        .map(effectiveField),
+    }))
     .filter((group) => group.fields.length > 0),
 );
 
-function optionLabels(family: string | undefined): Record<string, string> | undefined {
+function optionLabels(name: string, family: string | undefined): Record<string, string> | undefined {
+  if (name === "bps_mode") {
+    return { cumulative: "Cumulative", rolling: "Rolling", neuralink: "Neuralink" };
+  }
+  if (name === "bps_cumulative_scope") return bpsCumulativeScopeLabels;
+  if (name === "bps_rolling_clock") return bpsRollingClockLabels;
   if (!family) return undefined;
   const devices = form.families[family]?.devices ?? {};
   return Object.fromEntries(Object.entries(devices).map(([kind, spec]) => [kind, spec.label]));
@@ -55,7 +73,8 @@ function optionLabels(family: string | undefined): Record<string, string> | unde
             :field="field"
             :model-value="fieldValue(field.name)"
             :disabled="fieldDisabled(field.name)"
-            :option-labels="optionLabels(field.family)"
+            :option-labels="optionLabels(field.name, field.family)"
+            :hide-option-values="group.title === 'BPS'"
             :serial-ports="form.serialPorts"
             @update:model-value="setValue(field.name, $event)"
           />

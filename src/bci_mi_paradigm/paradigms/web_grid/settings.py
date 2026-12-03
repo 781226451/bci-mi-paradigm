@@ -21,6 +21,7 @@ FORM_LAYOUT: tuple[tuple[str, tuple[str, ...]], ...] = (
             "require_clean_git",
         ),
     ),
+    ("BPS", ("bps_mode", "bps_cumulative_scope", "bps_rolling_clock", "bps_window_seconds")),
 )
 
 TRIAL_FIELDS: tuple[str, ...] = (
@@ -41,6 +42,11 @@ TRIAL_FIELDS: tuple[str, ...] = (
     "straight_px",
     "path_efficiency",
     "dwell",
+    "bps",
+    "bps_mode",
+    "bps_window_seconds",
+    "bps_cumulative_scope",
+    "bps_rolling_clock",
 )
 
 __all__ = ["FORM_LAYOUT", "TRIAL_FIELDS"]

@@ -6,9 +6,10 @@ from pathlib import Path
 
 import pytest
 
-from bci_mi_paradigm.paradigms.web_grid.geometry import Cell
+from bci_mi_paradigm.paradigms.web_grid.config import WebGridConfig
+from bci_mi_paradigm.paradigms.web_grid.geometry import Cell, Layout
 from bci_mi_paradigm.paradigms.web_grid.reporting import trial_row
-from bci_mi_paradigm.paradigms.web_grid.session import TrialResult
+from bci_mi_paradigm.paradigms.web_grid.session import SessionEngine, TrialResult
 from bci_mi_paradigm.paradigms.web_grid.settings import TRIAL_FIELDS
 from bci_mi_paradigm.recording.recorder import SessionRecorder, startup_stage
 from conftest import make_config
@@ -145,3 +146,29 @@ def test_window_state_matches_screens_by_geometry() -> None:
         [_Screen(0), _Screen(1920)],
     )
     assert (got["screen"], got["fullscreen"]) == (1, True)
+
+
+@pytest.mark.parametrize(
+    ("mode", "window_seconds"), [("cumulative", 2.0), ("rolling", 10.0), ("neuralink", 60.0)]
+)
+def test_recorder_saves_policy_score_and_actual_denominator(
+    tmp_path: Path, mode: str, window_seconds: float
+) -> None:
+    cfg = WebGridConfig(rows=4, cols=4, trials=1, bps_mode=mode, bps_window_seconds=10.0)
+    engine = SessionEngine(cfg, Layout.create(800, 600, 4, 4))
+    target = engine.begin(0.0)
+    trial = engine.update(2.0, *target.centre_px, [1]).trial
+    assert trial is not None and trial.bps_result is engine.live_bps(2.0)
+
+    with make_recorder(tmp_path) as recorder:
+        recorder.trial(trial_row(trial))
+        recorder.write_summary(engine.summary(2.0))
+
+    with (recorder.dir / "trials.csv").open(encoding="utf-8-sig", newline="") as handle:
+        row = next(csv.DictReader(handle))
+    results = json.loads(recorder.summary_path.read_text(encoding="utf-8"))["results"]
+    assert row["bps_mode"] == results["bps_mode"] == mode
+    assert float(row["bps_window_seconds"]) == results["bps_window_seconds"] == window_seconds
+    assert float(row["bps"]) == results["bps"] == trial.bps_result.value
+    for field in ("bps_cumulative_scope", "bps_rolling_clock"):
+        assert row[field] == (results[field] or "")

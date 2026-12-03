@@ -32,6 +32,7 @@ from .i18n import STRINGS as WEB_GRID_STRINGS
 from .paradigm import PARADIGM
 from .renderer import Renderer
 from .reporting import Reporter
+from .bps import BpsResult
 from .scoring import SessionStats, merge_stats
 from .session import FrameOutcome, Phase, SessionEngine, Target
 from .stimuli import Stimuli
@@ -126,6 +127,7 @@ class WebGridApp:
         self.block = 1
         self.engine = SessionEngine(config, self.layout, self._rng)
         self._block_results: list[dict[str, Any]] = []
+        self._block_bps: list[BpsResult] = []
         self._block_stats: list[tuple[SessionStats, float]] = []
         self._block_closed = False
         self._rest_until = 0.0
@@ -356,13 +358,15 @@ class WebGridApp:
         self._block_closed = True
         if aborted:
             self.engine.abort(now)
-        result = self.engine.summary(now)
+        bps = self.engine.block_bps(now)
+        result = self.engine.summary(now, bps)
+        self._block_bps.append(bps)
         result["block"] = self.block
         self._block_results.append(result)
         self._block_stats.append((self.engine.stats, result["duration_s"]))
         self.monitor.set_blocks(self._block_results)
         logger.info(
-            "block {}/{} {}: attempts={} hits={} misclicks={} bps={:.3f}",
+            "block {}/{} {}: attempts={} hits={} misclicks={} bps={}",
             self.block,
             self.cfg.blocks,
             "aborted" if aborted else "finished",
@@ -387,7 +391,8 @@ class WebGridApp:
         self.block += 1
         previous = self.engine.target.cell if self.engine.target else None
         self.engine = SessionEngine(
-            self.cfg, self.layout, self._rng, avoid_first=previous
+            self.cfg, self.layout, self._rng, avoid_first=previous,
+            bps_policy=self.engine.bps_policy,
         )
         self.input.restart_autopilot()
         self._set_recorder_block()
@@ -512,6 +517,7 @@ class WebGridApp:
         block_elapsed = (
             engine.elapsed(now) if engine.session_start is not None else None
         )
+        live_bps = engine.live_bps(now)
         flash_until = self.renderer.cursor_flash_until
         self.monitor.update(
             phase=phase,
@@ -522,11 +528,11 @@ class WebGridApp:
             block_elapsed=(
                 round(block_elapsed, 2) if block_elapsed is not None else None
             ),
-            block_bps=(
-                round(engine.summary(now)["bps"], 3)
-                if engine.stats.attempts
-                else None
-            ),
+            block_bps=live_bps.value,
+            bps_mode=live_bps.mode,
+            bps_window_seconds=live_bps.window_seconds,
+            bps_cumulative_scope=live_bps.cumulative_scope,
+            bps_rolling_clock=live_bps.rolling_clock,
             flash_until=(
                 time.time() + (flash_until - now) if flash_until > now else None
             ),
@@ -545,6 +551,10 @@ class WebGridApp:
         # countdown before a block starts records nothing for it.
         self._close_block(now, aborted=aborted)
         summary = merge_stats(self._block_stats, self.cfg.n_cells)
+        summary["bits_per_target"] = self.engine.bps_policy.bits
+        summary.update(self.engine.bps_policy.session_result(
+            self._block_bps, summary["duration_s"], summary["net_targets"],
+        ).as_dict())
         summary.update(
             {
                 "blocks_planned": self.cfg.blocks,
@@ -570,7 +580,7 @@ class WebGridApp:
         self.state = "done"
         self.reporter.session_end(now, summary, aborted=aborted)
         logger.info(
-            "session {}: blocks={}/{} attempts={} hits={} misclicks={} bps={:.3f}",
+            "session {}: blocks={}/{} attempts={} hits={} misclicks={} bps={}",
             "aborted" if aborted else "finished",
             summary["blocks_completed"],
             self.cfg.blocks,

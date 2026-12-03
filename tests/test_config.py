@@ -125,6 +125,15 @@ def test_cross_field_rules_still_apply() -> None:
         make_config(lsl_stream="Same", lsl_state_stream="Same")
 
 
+@pytest.mark.parametrize("bps_mode", ["rolling", "cumulative"])
+def test_the_no_dwell_clock_needs_dwell_selection(bps_mode: str) -> None:
+    # Click selection has no dwell period, so the option is meaningless there.
+    with pytest.raises(ConfigError, match="active_without_dwell"):
+        make_config(selection="click", bps_mode=bps_mode, bps_rolling_clock="active_without_dwell")
+    config = make_config(selection="dwell", bps_mode=bps_mode, bps_rolling_clock="active_without_dwell")
+    assert config.to_dict()["bps_rolling_clock"] == "active_without_dwell"
+
+
 # --- resolver --------------------------------------------------------------
 def test_defaults_resolve_and_expand_the_selected_devices() -> None:
     resolved = make_resolved()

@@ -47,7 +47,19 @@ export interface ExperimentConfigView {
   [key: string]: unknown;
 }
 
-export interface StationState {
+export type BpsMode = "cumulative" | "rolling" | "neuralink";
+export type BpsCumulativeScope = "block" | "session";
+export type BpsRollingClock = "active" | "active_without_dwell" | "wall";
+
+export interface BpsFields {
+  bps?: number | null;
+  bps_mode?: BpsMode;
+  bps_window_seconds?: number | null;
+  bps_cumulative_scope?: BpsCumulativeScope | null;
+  bps_rolling_clock?: BpsRollingClock | null;
+}
+
+export interface StationState extends BpsFields {
   phase?: string | null;
   subject?: string | null;
   session_id?: string | null;
@@ -77,7 +89,7 @@ export interface StationState {
   [key: string]: unknown;
 }
 
-export interface Trial {
+export interface Trial extends BpsFields {
   block: number;
   trial: number;
   cell: string;
@@ -88,19 +100,19 @@ export interface Trial {
   path_efficiency: number | null;
 }
 
-export interface BlockResult {
+export interface BlockResult extends BpsFields {
   block: number;
   attempts: number;
   hits: number;
   misclicks: number;
   timeouts: number;
-  bps: number;
+  bps: number | null;
   mean_rt_s: number | null;
   duration_s: number;
   aborted: boolean;
 }
 
-export interface RunResult {
+export interface RunResult extends BpsFields {
   id: number;
   status: string;
   subject: string;

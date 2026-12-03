@@ -1,10 +1,18 @@
 from __future__ import annotations
 
+import math
+
 import pytest
+
+from bci_mi_paradigm.paradigms.web_grid.bps import (
+    CumulativeBpsPolicy,
+    NeuralinkBpsPolicy,
+    RollingBpsPolicy,
+    bits_per_target,
+)
 
 from bci_mi_paradigm.paradigms.web_grid.scoring import (
     SessionStats,
-    bits_per_target,
     merge_stats,
 )
 
@@ -46,11 +54,9 @@ def test_session_metrics() -> None:
     assert stats.median_rt == pytest.approx(2.0)
     assert stats.mean_path_efficiency == pytest.approx(0.8)
     assert stats.ntpm(120.0) == pytest.approx(0.5)
-    assert stats.bps(120.0, 64) == pytest.approx(0.05)
 
     summary = stats.summary(120.0, 64)
     assert summary["bits_per_target"] == pytest.approx(6.0)
-    assert summary["bps"] == pytest.approx(0.05)
     assert summary["attempts"] == 4
 
 
@@ -59,18 +65,108 @@ def test_negative_and_zero_duration() -> None:
     assert stats.net_targets == -2
     assert stats.ntpm(60.0) < 0
     # Paper Eqn. 2 clamps the net count at zero: no negative bitrate.
-    assert stats.bps(60.0, 16) == 0.0
     assert stats.ntpm(0.0) == 0.0
-    assert stats.bps(0.0, 16) == 0.0
 
 
-def test_bps_follows_the_achieved_bitrate_formula() -> None:
-    """B = log2(N) * max(correct - incorrect, 0) / t  (Technical Report 01, Eqn. 2)."""
-    stats = SessionStats(hits=8, misclicks=2)
-    # N = 16 -> log2(16) = 4 bits/selection, net = 6, t = 60 s.
-    assert stats.bps(60.0, 16) == pytest.approx(4 * 6 / 60)
+def test_cumulative_bps_uses_net_hits_and_actual_active_time() -> None:
+    policy = CumulativeBpsPolicy(16)
+    assert policy.observe(0, 0).value is None
+    policy.observe(1, 20, change=-1)
+    sample = policy.observe(4, 100, change=1, trial=True)
+    assert sample.value == 0
+    sample = policy.observe(5, 101, change=1, trial=True)
+    assert sample.value == pytest.approx(4 / 5)
+    assert sample.window_seconds == 5
+    assert policy.block_result(5, 101) is sample
+    assert policy.session_result([sample, sample], 10, 2).value == pytest.approx(8 / 10)
 
-    # One misclick per hit: net is 0, so the rate clamps to zero.
-    stats = SessionStats(hits=4, misclicks=4)
-    assert stats.bps(30.0, 16) == 0.0
 
+def test_rolling_counts_errors_by_event_time_and_samples_at_trial_end() -> None:
+    policy = RollingBpsPolicy(16, 10)
+    assert policy.observe(0, 10).window_seconds == 10
+    policy.observe(1, 100, change=-1)
+    first = policy.observe(2, 200, change=1, trial=True)
+    assert first.value == 0
+    second = policy.observe(3, 300, change=1, trial=True)
+    assert second.value == pytest.approx(4 / 10)
+    assert policy.observe(11, 400) is second
+    third = policy.observe(11, 401, trial=True)
+    assert third.value == pytest.approx(8 / 10)
+    assert policy.observe(13, 500, trial=True).value == 0
+    assert policy.session_result([second, third], 20, 10) is third
+
+
+def test_neuralink_uses_wall_clock_and_saves_peak() -> None:
+    policy = NeuralinkBpsPolicy(16)
+    policy.observe(1, 1, change=-1)
+    first = policy.observe(2, 2, change=1, trial=True)
+    assert first.value == 0
+    peak = policy.observe(2, 61)
+    assert peak.value == pytest.approx(math.log2(15) / 60)
+    assert peak.window_seconds == 60
+    assert policy.observe(2, 62).value == 0
+    assert policy.block_result(2, 63) is peak
+    assert policy.session_result([first, peak], 4, 10) is peak
+
+
+def test_cumulative_session_scope_carries_time_and_misclicks_across_blocks() -> None:
+    policy = CumulativeBpsPolicy(16, scope="session")
+    policy.observe(1, 1, change=-1)
+    policy.observe(2, 2, trial=True)
+    first = policy.block_result(3, 3)
+    policy.reset_block()
+    # The carried score waits for a trial of the new block.
+    assert policy.observe(0, 100).value is None
+
+    last = policy.observe(2, 102, change=1, trial=True)
+    assert last.window_seconds == 5
+    assert last.value == 0
+    assert last.cumulative_scope == "session"
+    assert policy.session_result([first, last], 5, 0) == last
+
+
+@pytest.mark.parametrize(("clock", "expected"), [("active", 0), ("wall", 0.4)])
+def test_rolling_block_boundary_respects_selected_clock(clock: str, expected: float) -> None:
+    policy = RollingBpsPolicy(16, 10, clock=clock)
+    policy.observe(1, 1, change=1, trial=True)
+    policy.reset_block()
+    # The wall clock keeps the earlier hit in its window, but not the earlier sample.
+    assert policy.observe(0, 6).value is None
+    assert policy.block_result(0, 6).value is None
+    assert policy.observe(1, 8, trial=True).value == pytest.approx(expected)
+    assert policy.observe(2, 11, trial=True).value == 0
+
+
+@pytest.mark.parametrize(
+    "make_policy",
+    [
+        lambda: CumulativeBpsPolicy(16),
+        lambda: CumulativeBpsPolicy(16, scope="session"),
+        lambda: RollingBpsPolicy(16, 10),
+        lambda: RollingBpsPolicy(16, 10, clock="wall"),
+        lambda: NeuralinkBpsPolicy(16),
+    ],
+    ids=["cumulative-block", "cumulative-session", "rolling-active", "rolling-wall", "neuralink"],
+)
+def test_a_block_has_no_bps_until_one_of_its_trials_ends(make_policy) -> None:
+    policy = make_policy()
+    policy.observe(1, 1, change=1, trial=True)
+    first = policy.block_result(2, 2)
+    assert first.value is not None
+
+    policy.reset_block()
+    policy.observe(1, 3, change=-1)  # a misclick does not end a trial
+    assert policy.observe(1.5, 3.5).value is None
+    second = policy.block_result(2, 4)
+    assert second.value is None and second.mode == first.mode
+    # The session still has the first block's score.
+    assert policy.session_result([first, second], 4, 0).value is not None
+
+
+def test_successful_dwell_deduction_keeps_prior_hit_inside_adjusted_window() -> None:
+    policy = RollingBpsPolicy(16, 0.5, clock="active_without_dwell")
+    policy.observe(0.25, 0.25, change=1, trial=True, dwell_s=0.25)
+    assert policy.observe(0.8, 0.8).value == 8
+    # The second trial used 0.625 s, but only 0.375 s after the configured deduction.
+    second = policy.observe(0.875, 0.875, change=1, trial=True, dwell_s=0.25)
+    assert second.value == 16

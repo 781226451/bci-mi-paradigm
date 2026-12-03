@@ -58,6 +58,9 @@ def trial_row(trial: TrialResult) -> dict[str, Any]:
             else ""
         ),
         "dwell": int(trial.dwell),
+        **(trial.bps_result.as_dict() if trial.bps_result else dict.fromkeys(
+            ("bps", "bps_mode", "bps_window_seconds", "bps_cumulative_scope", "bps_rolling_clock")
+        )),
     }
 
 
@@ -187,7 +190,7 @@ class Reporter:
                 "attempts": result["attempts"],
                 "hits": result["hits"],
                 "misclicks": result["misclicks"],
-                "bps": round(result["bps"], 4),
+                **{key: result[key] for key in ("bps", "bps_mode", "bps_window_seconds", "bps_cumulative_scope", "bps_rolling_clock")},
             },
         )
 
@@ -291,6 +294,7 @@ class Reporter:
                 "outcome": trial.outcome,
                 "reason": trial.reason,
                 "rt": round(trial.rt, 4),
+                **(trial.bps_result.as_dict() if trial.bps_result else {}),
                 "misclicks": trial.misclicks,
                 "path_efficiency": (
                     round(trial.path_efficiency, 4)
@@ -419,7 +423,7 @@ class Reporter:
                 "attempts": summary["attempts"],
                 "hits": summary["hits"],
                 "misclicks": summary["misclicks"],
-                "bps": round(summary["bps"], 4),
+                **{key: summary[key] for key in ("bps", "bps_mode", "bps_window_seconds", "bps_cumulative_scope", "bps_rolling_clock")},
             },
         )
         self.markers.send(
@@ -441,6 +445,10 @@ class Reporter:
                     "misclicks",
                     "timeouts",
                     "bps",
+                    "bps_mode",
+                    "bps_window_seconds",
+                    "bps_cumulative_scope",
+                    "bps_rolling_clock",
                     "duration_s",
                 )
             },
