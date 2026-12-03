@@ -61,7 +61,7 @@ from ..reward.sink import DeliveryStatus, RewardCatalog, get_reward_catalog, ser
 from ..reward.system import log_simulated_reward
 from .lsl_state import LslStatePublisher
 from .schema import form_field_names, form_schema
-from .stream_meta import STATE_SCHEMA, state_metadata
+from .stream_meta import STATE_SCHEMA, state_metadata, state_source_id
 from .server import _make_handler, _Server
 
 MAX_IMPORT_BYTES = 256 * 1024
@@ -162,7 +162,7 @@ class Station:
         self._run_counter = 0
         self._sink_id: int | None = None
         self._lsl_publisher: LslStatePublisher | None = None
-        self._lsl_sent = 0
+        self._lsl_last: LslStatePublisher | None = None  # this run's, for its counts
         self._lsl_error: str | None = None
         self._lsl_counts = {"hits": 0, "timeouts": 0, "misclicks": 0}
         self._reward_error: str | None = None
@@ -527,41 +527,16 @@ class Station:
         }
 
     # --- LSL state stream -------------------------------------------------
-    def set_lsl_live(self, enabled: bool) -> dict[str, Any]:
-        """Switch the state stream of the running session on or off."""
-        self._require_control()
-        with self._cond:
-            current = self._current
-            running = self._status != "idle" and current is not None
-        if not running:
-            raise RuntimeError("LSL 状态流只能在运行中开关；空闲时请在表单中设置 lsl_state")
-        if not self._session.get("streams_open"):
-            raise RuntimeError("LSL 尚未开启：请先点击“开启 LSL”")
-        before = self._lsl_publisher is not None
-        if enabled:
-            self._open_lsl_state()
-        else:
-            self._close_lsl_state()
-        after = self._lsl_publisher is not None
-        recorder = current.get("recorder")
-        if recorder is not None:
-            recorder.event(
-                "lsl_state_changed",
-                recorder.now(),
-                detail={
-                    "requested": bool(enabled),
-                    "before": before,
-                    "after": after,
-                    "applied": after == bool(enabled),
-                    "error": self._lsl_error,
-                },
-            )
-        return self.lsl_status()
-
+    # One outlet per run, opened in startup step 2 with the locked
+    # configuration and closed at the end screen; it cannot be switched during
+    # the run.  After creation the outlet belongs to its publisher thread (see
+    # .lsl_state): this class only asks it to close and reads its status.
     def _open_lsl_state(self) -> None:
+        """Open the run's state stream (startup step 2, the session thread)."""
         with self._cond:
             if self._lsl_publisher is not None or self._current is None:
                 return
+            run_id = self._current["id"]
             config = self._current["resolved"].config
             name, hz = config.lsl_state_stream, config.lsl_state_rate
             session_id = str(self._session.get("session_id") or "")
@@ -569,7 +544,13 @@ class Station:
             metadata = state_metadata(
                 self.paradigm, config, self.families, session_id=session_id
             )
-            publisher = LslStatePublisher(self, name, hz, metadata=metadata)
+            publisher = LslStatePublisher(
+                lambda: self.lsl_snapshot(run_id=run_id),
+                name,
+                hz,
+                metadata=metadata,
+                source_id=state_source_id(session_id),
+            )
             publisher.start()
         except Exception as exc:  # noqa: BLE001 - the session must still run
             logger.error("could not open the LSL state stream: {}", exc)
@@ -579,25 +560,32 @@ class Station:
             return
         with self._cond:
             self._lsl_publisher = publisher
+            self._lsl_last = publisher
             self._lsl_error = None
             self._bump()
         logger.info("LSL state stream {!r} opened for this run ({} Hz)", name, hz)
 
-    def _close_lsl_state(self, *, final_sample: bool = False) -> None:
+    def _close_lsl_state(self, *, final_sample: bool = False) -> LslStatePublisher | None:
+        """Ask the run's publisher to close; never waits for liblsl.
+
+        The final sample is taken here, under the lock, so it describes the
+        moment of the request; the publisher thread pushes it and closes.
+        """
         with self._cond:
             publisher = self._lsl_publisher
+            if publisher is None:
+                return None
             self._lsl_publisher = None
-        if publisher is None:
-            return
-        publisher.stop(final_sample=final_sample)
-        with self._cond:
-            self._lsl_sent += publisher.sent
+            final = self.lsl_snapshot(final=True) if final_sample else None
             self._bump()
+        publisher.close(final)
         logger.info("LSL state stream {!r} closed", publisher.stream_name)
+        return publisher
 
     def lsl_status(self) -> dict[str, Any]:
         with self._cond:
             publisher = self._lsl_publisher
+            last = self._lsl_last
             config = (
                 self._current["resolved"].config if self._current is not None else self._draft.config
             )
@@ -605,25 +593,33 @@ class Station:
                 "enabled": publisher is not None if self._current is not None else config.lsl_state,
                 "live": publisher is not None,
                 "running": self._current is not None,
-                # Step 2 of the run has happened: the stream may be switched.
+                # Step 2 of the run has happened (the stream is open, or not wanted).
                 "streams_open": bool(self._session.get("streams_open"))
                 and self._current is not None,
                 "stream": publisher.stream_name if publisher else config.lsl_state_stream,
                 "rate": publisher.rate if publisher else config.lsl_state_rate,
-                "sent": self._lsl_sent + (publisher.sent if publisher else 0),
-                "consumers": publisher.outlet.consumers() if publisher else 0,
+                # Counts cached by the publisher thread: no liblsl call here.
+                "sent": last.sent if last is not None else 0,
+                "consumers": publisher.consumers if publisher else 0,
                 "error": self._lsl_error or (publisher.error if publisher else None),
             }
 
-    def lsl_snapshot(self, *, final: bool = False) -> dict[str, Any]:
+    def lsl_snapshot(
+        self, *, final: bool = False, run_id: int | None = None
+    ) -> dict[str, Any] | None:
         """The JSON document published on the LSL state stream.
 
         Only what changes during a run is here; the run's fixed facts
         (paradigm, subject, experimental condition) are in
         the stream metadata, see :mod:`.stream_meta`.  ``session_id`` stays so
         a single sample can still be matched to its session.
+
+        With ``run_id`` the snapshot is bound to that run: None once the run
+        is over, so a publisher never pushes another run's state.
         """
         with self._cond:
+            if run_id is not None and not self._owns(run_id):
+                return None
             session = dict(self._session)
             target = session.get("target") or None
             return {
@@ -704,14 +700,22 @@ class Station:
         with self._cond:
             if not self._owns(run_id):
                 return {}
-            self._session["streams_open"] = True
             wanted = self._current["resolved"].config.lsl_state
-            self._bump()
         if wanted:
             self._open_lsl_state()
         with self._cond:
+            if not self._owns(run_id):
+                return {}
+            self._session["streams_open"] = True
             publisher = self._lsl_publisher
-        return {"state": publisher.stream_name if publisher is not None else None}
+            error = self._lsl_error if wanted else None
+            self._bump()
+        opened: dict[str, str | None] = {
+            "state": publisher.stream_name if publisher is not None else None
+        }
+        if error:
+            opened["error"] = error
+        return opened
 
     def advance(self, step: str) -> dict[str, Any]:
         """Allow the startup step the running session is waiting for."""
@@ -823,7 +827,7 @@ class Station:
             self._trials = []
             self._blocks = []
             self._lsl_counts = {"hits": 0, "timeouts": 0, "misclicks": 0}
-            self._lsl_sent = 0
+            self._lsl_last = None
             self._lsl_error = None
             self._session = {
                 "phase": "starting",
@@ -961,6 +965,13 @@ class Station:
             self._closed = True
             self._cond.notify_all()
         self._close_lsl_state()
+        with self._cond:
+            # The current run's publisher, or the one a run that just ended
+            # (e.g. on Ctrl+C) asked to close: the process may exit right
+            # after, so let it push its final sample and close first.
+            last = self._lsl_last
+        if last is not None:
+            last.join(timeout=2.0)
         if self._sink_id is not None:
             try:
                 logger.remove(self._sink_id)

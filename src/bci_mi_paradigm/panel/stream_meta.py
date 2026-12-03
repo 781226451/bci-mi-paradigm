@@ -27,7 +27,18 @@ from ..core.params import CONDITION, Param, config_params, device_families_of, p
 
 STATE_SCHEMA = "bcimi.state/2"
 
-__all__ = ["STATE_SCHEMA", "condition_values", "device_condition_values", "state_metadata"]
+__all__ = [
+    "STATE_SCHEMA",
+    "condition_values",
+    "device_condition_values",
+    "state_metadata",
+    "state_source_id",
+]
+
+
+def state_source_id(session_id: str) -> str:
+    """The LSL ``source_id`` of one run's state stream (unique per session)."""
+    return f"bcimi-state-{session_id}" if session_id else "bcimi-state"
 
 
 def _exported(item: Param) -> bool:

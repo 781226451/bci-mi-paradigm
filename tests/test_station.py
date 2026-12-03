@@ -53,36 +53,39 @@ class FakeRecorder:
         self.events.append((name, t, detail))
 
 
-class FakeOutlet:
-    def consumers(self) -> int:
-        return 0
-
-
 class FakePublisher:
-    """LslStatePublisher without a real LSL outlet."""
+    """LslStatePublisher without a real LSL outlet or thread."""
 
     instances: list[FakePublisher] = []
 
-    def __init__(self, station, stream_name: str, rate: float, metadata=None) -> None:
-        self.station = station
+    def __init__(
+        self, snapshot, stream_name: str, rate: float, metadata=None, *, source_id="", **_: Any
+    ) -> None:
+        self.snapshot = snapshot
         self.stream_name = stream_name
         self.rate = float(rate)
         self.metadata = metadata
-        self.outlet = FakeOutlet()
+        self.source_id = source_id
         self.sent = 0
+        self.consumers = 0
         self.error: str | None = None
         self.started = False
-        self.stopped = False
+        self.closed = False
+        self.final: dict | None = None
         FakePublisher.instances.append(self)
 
     def start(self) -> None:
         self.started = True
         self.sent += 1
 
-    def stop(self, *, final_sample: bool = False) -> None:
-        self.stopped = True
-        if final_sample:
+    def close(self, final=None) -> None:
+        self.closed = True
+        self.final = final
+        if final is not None:
             self.sent += 1
+
+    def join(self, timeout=None) -> bool:
+        return True
 
 
 @pytest.fixture
@@ -845,52 +848,28 @@ def test_cli_defaults_to_the_web_panel() -> None:
 
 
 # ---------------------------------------------------------------- LSL state
-def test_lsl_live_switch_requires_a_run(station) -> None:
-    with pytest.raises(RuntimeError, match="运行中"):
-        station.set_lsl_live(True)
-    status, payload = _post(station, "/api/lsl", {"enabled": True})
-    assert status == 409
-    status, payload = _post(station, "/api/lsl", {"enabled": "yes"})
-    assert status == 400
+def test_the_state_stream_cannot_be_switched_during_a_run(station) -> None:
+    """The stream follows the locked configuration: there is no live switch."""
+    status, _ = _post(station, "/api/lsl", {"enabled": True})
+    assert status == 404
+    assert not hasattr(station, "set_lsl_live")
 
 
-def test_lsl_live_switch_records_events(station, fake_lsl) -> None:
-    recorder = FakeRecorder()
-    run_id = _fake_run(station, station.draft, recorder)
-    assert station.lsl_status()["live"] is False  # lsl_state is off by default
-    assert fake_lsl.instances == []
-
-    status = station.set_lsl_live(True)
-    assert status["live"] is True and status["running"] is True
-    assert status["stream"] == "BcimiState"
-    status, payload = _post(station, "/api/lsl", {"enabled": False})
-    assert status == 200 and payload["live"] is False
-    assert fake_lsl.instances[0].stopped is True
-
-    names = [name for name, _, _ in recorder.events]
-    assert names == ["lsl_state_changed", "lsl_state_changed"]
-    first, second = (detail for _, _, detail in recorder.events)
-    assert first == {
-        "requested": True, "before": False, "after": True, "applied": True, "error": None,
-    }
-    assert (second["requested"], second["before"], second["after"]) == (False, True, False)
-    assert second["applied"] is True
-    station._end_run(run_id, "finished")
-
-
-def test_lsl_live_switch_records_a_failure(station, monkeypatch) -> None:
+def test_a_stream_that_cannot_open_is_reported_in_step_2(station, monkeypatch) -> None:
     class Broken:
         def __init__(self, *args: Any, **kwargs: Any) -> None:
             raise OSError("liblsl missing")
 
     monkeypatch.setattr("bci_mi_paradigm.panel.state.LslStatePublisher", Broken)
-    recorder = FakeRecorder()
-    run_id = _fake_run(station, station.draft, recorder)
-    status = station.set_lsl_live(True)
-    assert status["live"] is False
+    resolved = station.resolve_edits({"values": {"lsl_state": True}})
+    run_id = begin_run(station, resolved, "test")
+    view = SessionView(station, run_id)
+    view.session_locked(FakeRecorder())
+    opened = view.streams_opened()
+    assert opened["state"] is None and "liblsl missing" in opened["error"]
+    status = station.lsl_status()
+    assert status["live"] is False and status["streams_open"] is True
     assert "liblsl missing" in status["error"]
-    (_, _, detail), = recorder.events
-    assert detail["applied"] is False and "liblsl missing" in detail["error"]
     station._end_run(run_id, "finished")
 
 
@@ -920,7 +899,7 @@ def test_lsl_state_follows_the_run_config(station, fake_lsl) -> None:
     status = station.lsl_status()
     assert status["live"] is False and status["running"] is False
     assert status["enabled"] is True  # the next run (the draft) has it on
-    assert fake_lsl.instances[0].stopped is True
+    assert fake_lsl.instances[0].closed is True
 
 
 def test_lsl_state_rejects_bad_rate(station) -> None:
@@ -956,7 +935,7 @@ def test_lsl_state_closes_when_the_end_screen_appears(station, fake_lsl) -> None
     status = station.lsl_status()
     assert status["live"] is False, "stream should close when the end screen shows"
     assert status["sent"] >= 1
-    assert fake_lsl.instances[0].stopped is True
+    assert fake_lsl.instances[0].closed is True
 
     # The later teardown is harmless (the outlet is already gone).
     station._end_run(run_id, "finished")
@@ -978,6 +957,7 @@ def test_lsl_state_stream_lives_only_during_a_run(station) -> None:
     try:
         streams = pylsl.resolve_byprop("name", name, timeout=15)
         assert streams, "state stream was not opened with the run"
+        assert [info.source_id() for info in streams] == ["bcimi-state-ses-fake"]
         inlet = pylsl.StreamInlet(streams[0])
         inlet.open_stream(timeout=5)
         try:
@@ -1191,8 +1171,6 @@ def test_both_steps_wait_for_the_experimenter(station, fake_lsl) -> None:
     # The other step cannot be skipped ahead, and LSL cannot be switched yet.
     status, payload = _post(station, "/api/run/enter")
     assert status == 409 and "进入范式" in payload["error"]
-    status, payload = _post(station, "/api/lsl", {"enabled": True})
-    assert status == 409 and "开启 LSL" in payload["error"]
 
     status, payload = _post(station, "/api/run/streams")
     assert status == 200 and payload == {"ok": True, "step": "streams"}
@@ -1202,6 +1180,7 @@ def test_both_steps_wait_for_the_experimenter(station, fake_lsl) -> None:
     # Step 2: the state stream opens with the locked session id in its metadata.
     assert view.streams_opened() == {"state": "BcimiState"}
     assert fake_lsl.instances[0].metadata["session"]["session_id"] == "ses-gate"
+    assert fake_lsl.instances[0].source_id == "bcimi-state-ses-gate"
     status = station.lsl_status()
     assert status["streams_open"] is True and status["live"] is True
 
@@ -1261,3 +1240,96 @@ def test_a_read_only_panel_cannot_allow_a_step() -> None:
         assert status == 409 and "只读" in payload["error"]
     finally:
         board.close()
+
+
+# ---------------------------------------------------------------------------
+# the outlet belongs to its publisher thread
+# ---------------------------------------------------------------------------
+class RecordingOutlet:
+    """An outlet that records which thread used it; closing it is slow."""
+
+    instances: list[RecordingOutlet] = []
+
+    def __init__(self, stream_name, metadata=None, *, source_id="") -> None:
+        self.stream_name, self.source_id, self.sent = stream_name, source_id, 0
+        self.pushed: list[dict] = []
+        self.threads: set[str] = set()
+        self.closed = False
+        RecordingOutlet.instances.append(self)
+
+    def _used(self) -> None:
+        self.threads.add(threading.current_thread().name)
+
+    def push(self, payload) -> None:
+        self._used()
+        self.pushed.append(payload)
+        self.sent += 1
+
+    def consumers(self) -> int:
+        self._used()
+        return 1
+
+    def close(self) -> None:
+        self._used()
+        time.sleep(0.5)  # liblsl can take a while to tear an outlet down
+        self.closed = True
+
+
+@pytest.fixture
+def recording_outlets(monkeypatch):
+    import functools
+
+    from bci_mi_paradigm.panel.lsl_state import LslStatePublisher
+
+    RecordingOutlet.instances = []
+    monkeypatch.setattr(
+        "bci_mi_paradigm.panel.state.LslStatePublisher",
+        functools.partial(LslStatePublisher, outlet_factory=RecordingOutlet),
+    )
+    return RecordingOutlet
+
+
+def test_only_the_publisher_thread_uses_the_outlet(station, recording_outlets) -> None:
+    resolved = station.resolve_edits({"values": {"lsl_state": True, "lsl_state_rate": 50.0}})
+    run_id = _fake_run(station, resolved)
+    _wait_for(lambda: recording_outlets.instances and recording_outlets.instances[0].pushed)
+    _wait_for(lambda: station.lsl_status()["consumers"] == 1)  # cached, not queried here
+
+    started = time.monotonic()
+    station._view_update(run_id, phase="done")  # the render loop shows the end screen
+    assert time.monotonic() - started < 0.3, "the end screen must not wait for liblsl"
+    station._end_run(run_id, "finished")
+
+    outlet = recording_outlets.instances[0]
+    _wait_for(lambda: outlet.closed)
+    assert outlet.threads == {"bcimi-lsl-state"}
+    assert outlet.pushed[-1]["final"] is True and outlet.pushed[-1]["phase"] == "done"
+    assert station.lsl_status()["sent"] == outlet.sent
+
+
+def test_a_publisher_never_pushes_another_runs_state(station, recording_outlets) -> None:
+    resolved = station.resolve_edits({"values": {"lsl_state": True, "lsl_state_rate": 50.0}})
+    first = _fake_run(station, resolved)
+    publisher = station._lsl_publisher
+    station._lsl_publisher = None  # as if it had been lost, still running
+    station._end_run(first, "finished")
+    second = _fake_run(station, resolved, FakeRecorder(session_id="ses-second"))
+    _wait_for(lambda: len(recording_outlets.instances) == 2 and recording_outlets.instances[1].pushed)
+    time.sleep(0.1)
+    lost = recording_outlets.instances[0]
+    assert all(doc["session_id"] != "ses-second" for doc in lost.pushed)
+    assert recording_outlets.instances[1].source_id == "bcimi-state-ses-second"
+    publisher.close()
+    station._end_run(second, "finished")
+
+
+def test_closing_the_station_waits_for_a_just_closed_stream(station, recording_outlets) -> None:
+    """Ctrl+C: the run ends, then the station closes and the process exits."""
+    resolved = station.resolve_edits({"values": {"lsl_state": True, "lsl_state_rate": 50.0}})
+    run_id = _fake_run(station, resolved)
+    _wait_for(lambda: recording_outlets.instances and recording_outlets.instances[0].pushed)
+    station._end_run(run_id, "stopped")  # asks the publisher to close, returns at once
+    station.close()
+    outlet = recording_outlets.instances[0]
+    assert outlet.closed, "close() must wait for the final sample and the outlet"
+    assert outlet.pushed[-1]["final"] is True

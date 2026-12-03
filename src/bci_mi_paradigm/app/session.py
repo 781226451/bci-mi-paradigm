@@ -217,7 +217,9 @@ def start_session(
         if not monitor.wait_step(STREAMS):
             return _abort_before(locked, STREAMS)
         opened = dict(monitor.streams_opened())
-        recorder.event("streams_opened", recorder.now(), detail={"state": opened.get("state")})
+        # ``state`` is the stream name, or None when it is off or could not open
+        # (then ``error`` says why).
+        recorder.event("streams_opened", recorder.now(), detail=opened or {"state": None})
 
         # --- step 3: the paradigm -----------------------------------------
         if not monitor.wait_step(PARADIGM):

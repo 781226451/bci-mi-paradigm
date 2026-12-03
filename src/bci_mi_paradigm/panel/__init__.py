@@ -18,7 +18,6 @@ POST    ``/api/start``                              start a run (edits over the 
 POST    ``/api/stop``                               abort the running session
 POST    ``/api/run/streams``                        startup step 2: open the LSL state stream
 POST    ``/api/run/enter``                          startup step 3: enter the paradigm
-POST    ``/api/lsl``                                switch the state stream while running
 POST    ``/api/devices/validate``                   check a device dialog
 POST    ``/api/reward/test``                        send one test reward
 POST    ``/api/config/import``                      layer a TOML file over the draft

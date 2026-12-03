@@ -468,7 +468,6 @@ test.describe("control panel shell", () => {
     await expect(page.locator("[data-field=lsl_state_rate] input")).toHaveValue("25.00");
     const status = page.locator("[data-lsl=status]");
     await expect(status).toContainText("下次运行不发布状态流");
-    await expect(page.locator("[data-lsl=toggle]")).toBeDisabled();
     await expect(page.getByText("空闲时由“LSL 状态流”组", { exact: false })).toBeVisible();
 
     await toggle(page, "lsl_state", true);

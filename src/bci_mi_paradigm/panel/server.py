@@ -142,12 +142,6 @@ def _make_handler(station: Station) -> type[BaseHTTPRequestHandler]:
                     self._json(HTTPStatus.OK, station.advance(STREAMS))
                 elif path == "/api/run/enter":
                     self._json(HTTPStatus.OK, station.advance(PARADIGM))
-                elif path == "/api/lsl":
-                    payload = self._read_json()
-                    enabled = payload.get("enabled", True)
-                    if not isinstance(enabled, bool):
-                        raise ValueError("enabled must be true or false")
-                    self._json(HTTPStatus.OK, station.set_lsl_live(enabled))
                 elif path == "/api/devices/validate":
                     self._json(HTTPStatus.OK, station.validate_devices(self._read_json()))
                 elif path == "/api/reward/test":

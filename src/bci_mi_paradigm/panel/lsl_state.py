@@ -1,85 +1,105 @@
-"""LSL state stream publisher.
+"""LSL state stream publisher: one outlet per run, owned by one thread.
 
-Runs in its own thread and pushes :meth:`Station.lsl_snapshot` at a fixed rate
-while a session is running.  The outlet is created when the run starts and
-closed when the end screen appears, so the stream never outlives a session.
+The panel opens the outlet once per run, in the run's startup step 2 ("开启
+LSL"), with the configuration locked at step 1; it cannot be switched during the
+run.  From then on only the publisher's own thread touches the outlet: the
+periodic pushes, the consumer query, the final sample and closing.  Other
+threads read the status it caches and ask it to close with :meth:`close`,
+which never blocks - the end screen is drawn by the render loop, which must
+not wait for liblsl.
+
+The snapshot callable is bound to the run the outlet belongs to and returns
+None once that run is over, so an outlet can never carry another run's
+samples under its metadata.
 """
 
 from __future__ import annotations
 
 import threading
-import time
-from collections.abc import Mapping
-from typing import TYPE_CHECKING, Any
+from collections.abc import Callable, Mapping
+from typing import Any
 
 from loguru import logger
 
 from ..recording.lsl import LslStateOutlet
 
-if TYPE_CHECKING:
-    from .state import Station
+Snapshot = Callable[[], dict[str, Any] | None]
 
 
 class LslStatePublisher:
-    """Background thread that pushes :meth:`Station.lsl_snapshot` over LSL."""
+    """Pushes one run's state snapshots over its own LSL outlet."""
 
     def __init__(
         self,
-        station: Station,
+        snapshot: Snapshot,
         stream_name: str,
         rate: float,
         metadata: Mapping[str, Any] | None = None,
+        *,
+        source_id: str = "bcimi-state",
+        outlet_factory: Callable[..., Any] = LslStateOutlet,
     ) -> None:
-        self.station = station
         self.stream_name = stream_name
         self.rate = float(rate)
-        self.outlet = LslStateOutlet(stream_name, metadata)
+        self.source_id = source_id
+        self._snapshot = snapshot
+        # Created by the caller (step 2, before the paradigm window opens);
+        # used only by this publisher's thread afterwards.
+        self._outlet = outlet_factory(stream_name, metadata, source_id=source_id)
+        # Status cached by the publisher thread for other threads to read.
         self.sent = 0
+        self.consumers = 0
         self.error: str | None = None
-        self._stop = threading.Event()
+        self._final: dict[str, Any] | None = None
+        self._closing = threading.Event()
+        self._closed = threading.Event()
         self._thread = threading.Thread(
-            target=self._loop, name="bcimi-lsl-state", daemon=True
+            target=self._run, name="bcimi-lsl-state", daemon=True
         )
 
+    # --- other threads ---------------------------------------------------
     def start(self) -> None:
         self._thread.start()
 
-    def push_once(self, *, final: bool = False) -> None:
-        self.outlet.push(self.station.lsl_snapshot(final=final))
-        self.sent = self.outlet.sent
+    def close(self, final: Mapping[str, Any] | None = None) -> None:
+        """Ask the publisher to push ``final`` (if given) and close; returns at once."""
+        if final is not None:
+            self._final = dict(final)
+        self._closing.set()
 
-    def _loop(self) -> None:
+    def join(self, timeout: float | None = None) -> bool:
+        """Wait until the outlet is closed; True when it is."""
+        return self._closed.wait(timeout)
+
+    # --- the publisher thread --------------------------------------------
+    def _run(self) -> None:
         period = 1.0 / self.rate
-        while not self._stop.wait(period):
-            try:
-                self.push_once()
-                self.error = None
-            except Exception as exc:  # noqa: BLE001 - keep publishing
-                self.error = f"{type(exc).__name__}: {exc}"
-                logger.warning("LSL state push failed: {}", exc)
-                time.sleep(1.0)
-
-    def status(self) -> dict[str, Any]:
-        return {
-            "enabled": True,
-            "live": True,
-            "stream": self.stream_name,
-            "rate": self.rate,
-            "sent": self.sent,
-            "consumers": self.outlet.consumers(),
-            "error": self.error,
-        }
-
-    def stop(self, *, final_sample: bool = False) -> None:
-        self._stop.set()
-        if self._thread.is_alive():
-            self._thread.join(timeout=2.0)
-        if final_sample:
-            try:
-                self.push_once(final=True)
-            except Exception as exc:  # noqa: BLE001 - closing anyway
-                logger.debug("final LSL state push failed: {}", exc)
         try:
-            self.outlet.close()
-        except Exception as exc:  # noqa: BLE001 - teardown must not fail
-            logger.debug("could not close the LSL state outlet: {}", exc)
+            while not self._closing.wait(period):
+                self._tick()
+            if self._final is not None:
+                try:
+                    self._outlet.push(self._final)
+                    self.sent = self._outlet.sent
+                except Exception as exc:  # noqa: BLE001 - closing anyway
+                    logger.debug("final LSL state push failed: {}", exc)
+        finally:
+            try:
+                self._outlet.close()
+            except Exception as exc:  # noqa: BLE001 - teardown must not fail
+                logger.debug("could not close the LSL state outlet: {}", exc)
+            self.consumers = 0
+            self._closed.set()
+
+    def _tick(self) -> None:
+        try:
+            document = self._snapshot()
+            if document is not None:  # None: the run this outlet belongs to is over
+                self._outlet.push(document)
+                self.sent = self._outlet.sent
+            self.consumers = self._outlet.consumers()
+            self.error = None
+        except Exception as exc:  # noqa: BLE001 - keep publishing
+            self.error = f"{type(exc).__name__}: {exc}"
+            logger.warning("LSL state push failed: {}", exc)
+            self._closing.wait(1.0)

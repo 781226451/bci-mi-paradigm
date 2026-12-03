@@ -72,15 +72,22 @@ class LslStateOutlet:
     """
 
     def __init__(
-        self, stream_name: str = "BcimiState", metadata: Mapping[str, Any] | None = None
+        self,
+        stream_name: str = "BcimiState",
+        metadata: Mapping[str, Any] | None = None,
+        source_id: str = "bcimi-state",
     ) -> None:
-        info = _info(stream_name, "BciMiState", "string", "bcimi-state")
+        # One outlet per run with its own source_id: a recorder such as
+        # LabRecorder then sees each run as a new stream (with its own
+        # metadata) instead of a reconnection of the previous one.
+        info = _info(stream_name, "BciMiState", "string", source_id)
         if metadata:
             write_desc(info.desc(), metadata)
         self._outlet = pylsl.StreamOutlet(info)
         self.stream_name = stream_name
+        self.source_id = source_id
         self.sent = 0
-        logger.info("LSL state stream {!r} started", stream_name)
+        logger.info("LSL state stream {!r} started (source_id {})", stream_name, source_id)
 
     def push(self, payload: dict[str, Any]) -> None:
         self._outlet.push_sample([json.dumps(payload, ensure_ascii=False, default=str)])
