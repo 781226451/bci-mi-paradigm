@@ -169,8 +169,7 @@ def lock_session(resolved: ResolvedConfig) -> LockedSession:
             config_sha256=config_sha256,
         )
         # Every event shares the stimulus clock, including those written
-        # before the paradigm opens its window (the startup steps, an LSL
-        # state switch from the panel).
+        # before the paradigm opens its window (the startup steps).
         recorder.clock = stimulus_clock()
     except BaseException:
         logger.remove(sink_id)
