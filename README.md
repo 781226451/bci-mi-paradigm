@@ -275,7 +275,6 @@ uv run webgrid --lsl-state --lsl-state-stream MyRig --lsl-state-rate 20
   "dwell_progress": 0.0, "elapsed_s": 2.5, "fps": 60.1,
   "hits": 3, "timeouts": 0, "misclicks": 0,
   "last_trial": {"block": 1, "trial": 3, "cell": "r6c7", "outcome": "hit", "rt": 0.135, "misclicks": 0, "path_efficiency": 1.0},
-
   "final": false                    // true = 最后一条，随后流关闭
 }
 ```
@@ -688,7 +687,6 @@ uv run webgrid export --from <快照> --to exported/
 | `--language` | `zh` | `zh` / `en` |
 | `--font` | 主题字体 | 覆盖当前主题的字体 |
 | `--theme` | `dark` | 视觉主题：`dark` / `classic` |
-
 | `--lsl-state` / `--no-lsl-state` | 关 | 面板运行实验时是否发布 LSL 状态流 |
 | `--lsl-state-stream` | `BcimiState` | 状态流名称 |
 | `--lsl-state-rate` | 10 | 状态流推送频率（Hz，0.5–100） |
