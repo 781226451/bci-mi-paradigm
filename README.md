@@ -265,7 +265,7 @@ while True:
 | 已启用、实验未开始 | 不存在（不会产生任何数据） |
 | 点“启动实验”（步骤 ① 锁定配置） | 还不存在 |
 | 点“开启 LSL”（步骤 ②） | 创建，按频率推送；样本 `status=running`、`phase=ready`，等待“进入范式”。创建失败时运行立即失败 |
-| 点“进入范式”（步骤 ③） | 继续推送，`phase` 跟随范式（`intro`、`countdown`、`run`……） |
+| 点“进入范式”（步骤 ③） | 继续推送；范式打开窗口和设备期间 `phase=entering`，之后跟随范式（`intro`、`countdown`、`run`……） |
 | **结束页出现时** | 补推最后一条样本（`phase=done`、`final=true`），随即关闭流；不等窗口关闭/数据收尾，关流也不占用渲染循环 |
 | 中止（Esc / 页面“中止”） | 同上，最后一条样本带 `final=true` |
 | 下一次运行 | 用同样的流名重新创建，`source_id` 换成新的 |
@@ -289,7 +289,7 @@ uv run webgrid --lsl-state --lsl-state-stream MyRig --lsl-state-rate 20
 {
   "schema": "bcimi.state/2", "utc": "2026-11-07T17:12:31.245+08:00",
   "status": "running",              // idle | running | stopping
-  "phase": "run",                   // locked|ready|intro|countdown|run|iti|rest|done
+  "phase": "run",                   // locked|ready|entering|intro|countdown|run|iti|rest|done
   "session_id": "20261107-171124",  // 与 metadata 对齐用
   "block": 1, "trial": 3,
   "target": {"index": 3, "row": 5, "col": 6, "label": "r6c7", "button": 1},

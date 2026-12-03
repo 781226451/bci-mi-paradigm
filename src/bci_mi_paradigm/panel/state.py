@@ -689,8 +689,10 @@ class Station:
                 self._bump()
                 return not self._stop.is_set()
             if current["source"] == "cli":
+                passed = not self._stop.is_set()
+                self._entering(step, passed)
                 self._bump()
-                return not self._stop.is_set()
+                return passed
             self._gate = None
             self._session["await"] = step
             self._session["await_since"] = time.time()
@@ -708,8 +710,20 @@ class Station:
             if self._owns(run_id):
                 self._session["await"] = None
                 self._session["await_since"] = None
+                self._entering(step, passed)
             self._bump()
         return passed
+
+    def _entering(self, step: str, passed: bool) -> None:
+        """Step 3 allowed: leave ``ready`` at once.  The caller holds the lock.
+
+        The paradigm only reports its first phase once its window, input and
+        reward backend are open, which can take a while (an LSL input waits
+        for data); until then the panel and the state stream say
+        ``entering`` instead of still claiming to be ready.
+        """
+        if passed and step == PARADIGM:
+            self._session["phase"] = "entering"
 
     def _view_streams_opened(self, run_id: int) -> dict[str, str | None]:
         """Step 2: open the LSL state stream (when the run has ``lsl_state``)."""

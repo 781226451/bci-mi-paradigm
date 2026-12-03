@@ -11,6 +11,8 @@ export const PHASE_LABELS: Record<string, string> = {
   locked: "配置已锁定",
   // Waiting for step 3; "LSL 已就绪" only when a state stream is really open.
   ready: "等待进入范式",
+  // Step 3 allowed; the paradigm is opening its window and devices.
+  entering: "正在进入范式",
   intro: "指导语",
   countdown: "倒计时",
   run: "运行中",

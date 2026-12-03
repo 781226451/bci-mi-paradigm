@@ -1210,6 +1210,10 @@ def test_both_steps_wait_for_the_experimenter(station, fake_lsl) -> None:
     status, _ = _post(station, "/api/run/enter")
     assert status == 200
     assert waiter.join() is True
+    # Entered: no longer "ready" while the paradigm opens its window and
+    # devices, on the panel and on the state stream alike.
+    assert station.snapshot()["state"]["phase"] == "entering"
+    assert station.lsl_snapshot()["phase"] == "entering"
     station._end_run(run_id, "finished")
     assert station.snapshot()["state"].get("await") is None
 
@@ -1229,6 +1233,7 @@ def test_a_command_line_run_passes_the_steps(station) -> None:
     view.session_locked(FakeRecorder())
     assert view.wait_step("streams") is True
     assert view.wait_step("paradigm") is True
+    assert station.snapshot()["state"]["phase"] == "entering"
     station._end_run(run_id, "finished")
 
 
@@ -1239,6 +1244,7 @@ def test_abort_releases_a_waiting_step(station) -> None:
     status, payload = _post(station, "/api/stop")
     assert status == 200 and payload["stopping"] is True
     assert waiter.join() is False
+    assert station.snapshot()["state"]["phase"] == "ready"  # never entered
     station._end_run(run_id, "aborted")
 
 

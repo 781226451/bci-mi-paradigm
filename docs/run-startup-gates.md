@@ -96,7 +96,7 @@ def start_session(resolved, monitor=None, *, reward_catalog=None):
 
 ### 4.4 面板（`panel/state.py`、`panel/server.py`）
 
-- `session` 新增 `await` 字段，取值 `"streams" | "paradigm" | None`；新增阶段 `locked`、`ready`。
+- `session` 新增 `await` 字段，取值 `"streams" | "paradigm" | None`；新增阶段 `locked`、`ready`，以及点“进入范式”后、范式上报第一个阶段之前的 `entering`。
 - `_view_locked`：写入 recorder、session_id、data_dir，`phase = "locked"`。这里不再打开状态流。
 - `_view_wait(step)`：
   - step 为 `"streams"` 且没有启用 `lsl_state` 时，直接通过；`source == "cli"` 时，直接通过。
@@ -113,7 +113,7 @@ def start_session(resolved, monitor=None, *, reward_catalog=None):
 - `ConfigPanel.vue`：“启动实验”旁边根据 `state.await` 显示“开启 LSL”或“进入范式”主按钮，状态文字随阶段变化。
 - `stores/config.ts`：新增 `openStreams()` 和 `enterParadigm()`。
 - `LslCard.vue`：只显示状态流的状态（是否发布、已推送条数、是否已有客户端连接），没有开关。
-- `lib/format.ts`：新增阶段文字 `locked`（配置已锁定）、`ready`（LSL 已就绪）。
+- `lib/format.ts`：新增阶段文字 `locked`（配置已锁定）、`ready`（等待进入范式；状态流确实在发布时显示“LSL 已就绪”）、`entering`（正在进入范式）。
 - `types.ts`：`LslStatus` 新增 `streams_open`。
 - 重新构建两个前端的 static。
 
