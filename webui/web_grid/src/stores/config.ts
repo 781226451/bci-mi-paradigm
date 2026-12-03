@@ -284,8 +284,15 @@ function dependentFamily(name: string): string | undefined {
   );
 }
 
+/** Rolling BPS clock that leaves out the dwell period; only dwell selection has one. */
+const NO_DWELL_CLOCK = "active_without_dwell";
+
 /** The field with bounds that depend on the selected device applied. */
 export function effectiveField(field: FieldSchema): FieldSchema & { unit?: string; free?: boolean } {
+  if (field.name === "bps_window_seconds") return { ...field, free: true };
+  if (field.name === "bps_rolling_clock" && fieldValue("selection") !== "dwell") {
+    return { ...field, options: field.options.filter((option) => option !== NO_DWELL_CLOCK) };
+  }
   if (dependentFamily(field.name) !== "reward") return field;
   const info = rewardInfo();
   return {
@@ -327,6 +334,10 @@ export function setValue(name: string, value: FieldValue): void {
     form.editValues[name] = value;
   }
   if (form.errorField === name) clearError();
+  // Leaving dwell selection drops the no-dwell clock, which click selection does not offer.
+  if (name === "selection" && value !== "dwell" && fieldValue("bps_rolling_clock") === NO_DWELL_CLOCK) {
+    setValue("bps_rolling_clock", "active");
+  }
   const family = field?.family;
   if (!family || Object.is(previous, value)) return;
   // A panel edit of a device-dependent field (the reward magnitude) was meant

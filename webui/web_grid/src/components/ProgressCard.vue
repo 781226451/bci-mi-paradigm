@@ -6,7 +6,7 @@ import { useBlockMetrics } from "@/lib/blockMetrics";
 import { fmt } from "@/lib/format";
 import { station } from "@/stores/station";
 
-const { elapsed: elapsedSeconds, bps } = useBlockMetrics();
+const { elapsed: elapsedSeconds, bps, label: bpsCaption } = useBlockMetrics();
 
 const cfg = computed(() => station.state.config ?? {});
 const blocksTotal = computed(() => Number(cfg.value.blocks ?? 1));
@@ -63,7 +63,7 @@ const elapsed = computed(() => {
     <div class="meta">
       {{ fmt(station.state.fps, 0) }} fps
       <template v-if="bps !== null">
-        · {{ station.state.bps_mode === "rolling_60s" ? "最近 60 秒" : "本 block" }} {{ fmt(bps) }} BPS
+        · {{ bpsCaption }} {{ fmt(bps) }} BPS
       </template>
     </div>
   </div>

@@ -32,7 +32,10 @@ seed = 20261107
 require_clean_git = false    # true = refuse to start from a dirty worktree
 
 # --- performance ------------------------------------------------------
-bps_mode = "cumulative"      # cumulative | rolling_60s
+bps_mode = "rolling"            # rolling | cumulative | neuralink
+bps_cumulative_scope = "block"  # block | session
+bps_rolling_clock = "active"     # active | wall | active_without_dwell (dwell selection only)
+bps_window_seconds = 60.0        # window seconds, used by rolling BPS
 
 # --- input ------------------------------------------------------------
 input = "mouse"              # mouse | demo | joystick | lsl

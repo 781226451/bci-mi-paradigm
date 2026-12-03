@@ -1,11 +1,11 @@
 <script setup lang="ts">
 import { computed } from "vue";
 
-import { useBlockMetrics } from "@/lib/blockMetrics";
+import { bpsClockLabel, useBlockMetrics } from "@/lib/blockMetrics";
 import { fmt } from "@/lib/format";
 import { station } from "@/stores/station";
 
-const { bps } = useBlockMetrics();
+const { bps, label: bpsCaption } = useBlockMetrics();
 
 const hits = computed(() => station.trials.filter((trial) => trial.outcome === "hit"));
 const timeouts = computed(() => station.trials.length - hits.value.length);
@@ -24,7 +24,7 @@ const meanRt = computed(() =>
 );
 
 const items = computed(() => {
-  const rolling = station.state.bps_mode === "rolling_60s";
+  const mode = station.state.bps_mode;
   const unit = station.state.reward_unit ? ` (${station.state.reward_unit})` : "";
   return [
     { label: "命中", value: String(hits.value.length), color: "var(--green)" },
@@ -34,13 +34,15 @@ const items = computed(() => {
     { label: "平均 RT (s)", value: meanRt.value, color: "var(--text)" },
     {
       label: "本 block BPS",
-      caption: rolling ? "最近 60 秒 BPS" : "本 block BPS",
+      caption: `${bpsCaption.value} BPS`,
       value: fmt(bps.value),
       color: "var(--blue)",
-      title: rolling
-        ? "最近 60 秒有效时间的命中数 × log2(格子数) ÷ 60，每次试次结束时更新"
-        : "log2(格子数) × max(命中 − 误点, 0) ÷ 本 block 目标在屏时间" +
-        "（ITI 不计；Nuyujukian 2021, Eqn. 2；无 delete 键故用 log2 N）",
+      title: mode === "neuralink"
+        ? "最近 60 秒墙钟时间内的净命中数 × log2(格子数 − 1) ÷ 60"
+        : "log2(格子数) × max(命中 − 误点, 0) ÷ " +
+          (mode === "rolling"
+            ? `滚动窗口秒数（${bpsClockLabel(station.state)}）`
+            : station.state.bps_cumulative_scope === "session" ? "全程有效时间" : "本 block 目标在屏时间"),
     },
     { label: "奖励请求", value: String(station.state.reward_count ?? 0), color: "var(--purple)" },
     station.state.reward_mode === "test"

@@ -46,7 +46,7 @@ uv run webgrid --config configs/default.toml     # 用配置文件预填参数
 uv run webgrid --no-dashboard-open               # 只启动服务、不自动开浏览器
 ```
 
-页面左侧是参数表（被试、block 数、每 block trial 数、grid 行列、trial 间休息、选择方式、光标限制、输入源、LSL 等），右侧实时显示：网格中的当前目标与光标、block/trial 进度、命中/超时/误点/命中率/RT/BPS、反应时图、每个 block 的结果、最近 trial、历史运行和日志。“中止”按钮等同于按 Esc。
+页面左侧是参数表（被试、block 数、每 block trial 数、grid 行列、trial 间休息、BPS 计算方式、选择方式、光标限制、输入源、LSL 等），右侧实时显示：网格中的当前目标与光标、block/trial 进度、命中/超时/误点/命中率/RT/BPS（卡片标题标明所用的 BPS 计算方式，如 `Rolling 60s BPS`，见[BPS 计算方式](#bps-计算方式)）、反应时图、每个 block 的结果、最近 trial、历史运行和日志。“中止”按钮等同于按 Esc。
 
 输入方式下方的“输入设备”卡片会显示当前模式；点“配置…”只弹出该模式需要的参数（演示速度 / 摇杆串口等 / LSL 流参数），不再把摇杆和 LSL 的细节平铺在参数表里。
 
@@ -136,23 +136,39 @@ uv run webgrid --rows 10 --cols 10
 - `N = rows × cols`：网格格子数
 - `H`：命中数，`M`：误点次数，`T`：超时数
 - `net = H − M`：净正确目标数
+- 有效时间：所有 trial 中目标在屏的时间之和（target onset → finish），开始页、countdown、ITI、block 间休息都不计入
 
 则：
 
 ```text
 每目标信息量 = log2(N)                          （bit/target）
-NTPM          = net / duration_min                （targets/min，可为负）
-BPS           = log2(N) × max(net, 0) / t         （bit/s）
+NTPM          = net / 有效时间（分钟）            （targets/min，可为负）
 ```
 
-`BPS` 采用 Nuyujukian et al. 2021（*Technical Report 01: GPT-BCIs*）Eqn. 2 的
-achieved-bitrate 定义：`B = log2(N) × max(S_c − S_i, 0) / t`。论文里写作 `log2(N − 1)`，
-是因为其中有一个符号是 delete 键；web-grid 没有 delete 键，因此直接使用 `log2(N)`。
-`max(…, 0)` 保证误点多于命中时 BPS 为 0，而不是负数（NTPM 仍保留原值，可为负，便于分析）。
+`summary.json` 同时保留 `wall_duration_s` 作为整个 block 的实际墙钟时长。
 
-`t` 是所有 trial 中目标在屏的时间之和（target onset → finish）：开始页、countdown、ITI、block 间休息都不计入。`summary.json` 同时保留 `wall_duration_s` 作为整个 block 的实际墙钟时长。
+### BPS 计算方式
 
-示例：12×12、120 s 内 20 次命中、1 次误点：
+BPS 按 `bps_mode`（控制台的「BPS」分组）计算，**看板与记录数据（`trials.csv`、`summary.json`、`events.csv`）用同一种方式**：
+
+| `bps_mode` | 公式（bit/s） | block 结果 | 会话结果 |
+| --- | --- | --- | --- |
+| `rolling`（默认） | `log2(N) × max(窗口内 net, 0) / W` | block 内最后一个样本 | 最后一个有样本的 block 的值 |
+| `cumulative` | `log2(N) × max(net, 0) / 有效时间` | block 结束时的值 | 全部 block 的 net ÷ 全部有效时间 |
+| `neuralink` | `log2(N − 1) × max(最近 60 s 内 net, 0) / 60` | 本 block 的峰值 | 各 block 峰值中的最大值 |
+
+- **cumulative**：Nuyujukian et al. 2021（*Technical Report 01: GPT-BCIs*）Eqn. 2 的 achieved-bitrate 定义：`B = log2(N) × max(S_c − S_i, 0) / t`。论文里写作 `log2(N − 1)`，是因为其中有一个符号是 delete 键；web-grid 没有 delete 键，因此直接使用 `log2(N)`。`bps_cumulative_scope = "block"`（默认）每个 block 从零累计；`"session"` 跨 block 延续净命中与有效时间，看板显示整场的累计值。
+- **rolling**：只在 trial 结束（命中或超时）时取样；误点按发生时刻计入窗口，但不单独取样。`W` 为 `bps_window_seconds`（默认 60 s，必须大于 0）。窗口未满时分母仍是完整的 `W`，所以有效时间短于 `W` 的 block 数值偏低。`bps_rolling_clock` 选择计时方式：
+  - `active`（默认）：按有效时间计，每个 block 重新开始；
+  - `wall`：按墙钟时间计（含 ITI 与 block 间休息），窗口里的事件跨 block 保留；
+  - `active_without_dwell`：有效时间减去每次停留命中的 `dwell_time`。只在 `selection = "dwell"` 时可选：click 模式没有停留时间，控制台不提供这个选项，配置文件或命令行这样设置会直接报错。
+- **neuralink**：窗口按墙钟时间连续滑动，不只在 trial 结束时更新（误点移出窗口后数值会回升），每个 block 重新开始；沿用 Neuralink Webgrid 的 `log2(N − 1)`，此时记录的 `bits_per_target` 也是 `log2(N − 1)`。
+- `max(…, 0)` 保证误点多于命中时 BPS 为 0，而不是负数（NTPM 仍保留原值，可为负，便于分析）。
+- **一个 block 在它自己的第一个 trial 结束（命中或超时）之前没有 BPS**：看板显示 `–`，记录为 `null`；只有误点不算 trial 结束。例如开始后第一个目标还没完成就中止，该 block 与整场的 `bps` 都是 `null`。
+
+记录的字段：`bps`、`bps_mode`、`bps_window_seconds`（实际使用的分母：cumulative 为有效时间，rolling 为 `W`，neuralink 为 60）、`bps_cumulative_scope`、`bps_rolling_clock`（与当前模式无关的字段为空）。`trials.csv` 每行是该 trial 结束时的样本；`summary.json` 的 `results` 是会话结果，`results.blocks` 是各 block 结果。
+
+示例（cumulative）：12×12、有效时间 120 s 内 20 次命中、1 次误点：
 
 ```text
 net = 19, NTPM = 9.5, bits/target = log2(144) ≈ 7.17, BPS ≈ 1.14
@@ -601,10 +617,10 @@ data/
 - CSV 为 UTF-8 with BOM，方便 Excel 直接打开中文；JSON 为 UTF-8。
 - `session-config.toml` 的 `[session]` 表带 `paradigm`（如 `web_grid`），换范式后数据仍可区分来源；分析脚本用 `bci_mi_paradigm.core.config_io.load_session_config(path)` 读取；`trials.csv` 的列由范式提供（web-grid 列为下一条），共享列只有 `subject/session_id/block`。
 - `events.csv` 同时记录 `monotonic_s`（PsychoPy 时钟）与 `utc`；便于和 EEG 记录做时间对齐。
-- `trials.csv` 字段包括：目标格 `target_row/target_col`、要求按键 `required_button`、`onset_s/offset_s/rt_s`、`outcome`、`misclicks`、`path_px/straight_px/path_efficiency` 等。
+- `trials.csv` 字段包括：目标格 `target_row/target_col`、要求按键 `required_button`、`onset_s/offset_s/rt_s`、`outcome`、`misclicks`、`path_px/straight_px/path_efficiency`，以及该 trial 结束时的 BPS 样本 `bps` 与 `bps_mode/bps_window_seconds/bps_cumulative_scope/bps_rolling_clock` 等。
 - `path_efficiency = 直线距离 / 实际轨迹长度`，没有移动时为空白。
 - 开启「光标限制在 Grid 内」后，光标在网格外沿被截断，`path_px` 只累计网格内的可见移动。
-- 多 block：`events.csv` 与 `trials.csv` 都有 `block` 列，`trial_index` 在每个 block 内从 1 开始；`summary.json` 的 `results.blocks` 为每个 block 的结果，顶层为全部 block 合计（web-grid 的 NTPM/BPS 按 block 内时长计算，不含休息；center-out 不计算 BPS）。
+- 多 block：`events.csv` 与 `trials.csv` 都有 `block` 列，`trial_index` 在每个 block 内从 1 开始；`summary.json` 的 `results.blocks` 为每个 block 的结果，顶层为全部 block 合计（web-grid 的 NTPM 按有效时间计算，不含休息；BPS 的 block 与会话结果见[BPS 计算方式](#bps-计算方式)；center-out 不计算 BPS）。
 - 流程：开始页 → 倒计时 → block 1 → 空白休息 → 倒计时 → block 2 → …；各 block 目标序列不同但由 `seed` 决定、可复现。
 - 一个 block 内：目标 → 选中/超时 → trial 间休息（`--iti`，空网格）→ 下一个目标；没有额外停留，最后一个 trial 之后不再休息，直接结束 block。`events.csv` 记录 `iti_start`；反应时从目标真正出现（flip）开始计时，不含休息时间。
 - 按 Esc 中止时仍会写出已产生的数据，`summary.json` 中 `aborted` 为 `true`。
@@ -690,6 +706,10 @@ uv run webgrid export --from <快照> --to exported/
 | `--trial-timeout` | 15 | 单目标超时；0 关闭 |
 | `--iti` | 0 | trial 间休息（秒）：只显示空网格和光标、不显示目标；0 为无 |
 | `--countdown-seconds` | 2.0 | 倒计时总时长 |
+| `--bps-mode` | `rolling` | BPS 计算方式：`rolling` / `cumulative` / `neuralink`；看板与记录数据共用 |
+| `--bps-cumulative-scope` | `block` | cumulative 的累计范围：`block` / `session` |
+| `--bps-rolling-clock` | `active` | rolling 的计时：`active` / `wall` / `active_without_dwell`（仅 dwell 模式） |
+| `--bps-window-seconds` | 60 | rolling 的窗口长度（秒，必须大于 0） |
 | `--input` | `mouse` | `mouse` / `demo` / `joystick` / `lsl` |
 | `--input-demo-speed` | 2.2 | autopilot 速度 |
 | `--input-joystick-port` | 空 | 摇杆串口（`input=joystick` 时必填） |
@@ -775,7 +795,8 @@ src/bci_mi_paradigm/
 │       ├── paradigm.py  # 范式描述符（面板进度、运行入口）
 │       ├── geometry.py  # 网格布局、像素/归一化坐标、目标洗牌袋
 │       ├── session.py   # 试次状态机（纯 Python）
-│       ├── scoring.py   # BPS/NTPM 统计、跨 block 合并
+│       ├── bps.py       # BPS 计算方式：rolling / cumulative / neuralink
+│       ├── scoring.py   # 命中、RT、NTPM 等统计，跨 block 合并
 │       ├── renderer.py  # 逐帧绘制 + 误点/光标提示
 │       ├── stimuli.py   # 所有视觉刺激对象（一次性构建）
 │       ├── reporting.py # 范式输出：trials.csv 行、事件标记、面板状态

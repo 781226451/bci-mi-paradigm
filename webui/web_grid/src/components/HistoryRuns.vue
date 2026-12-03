@@ -2,6 +2,7 @@
 import { NEmpty, NTable } from "naive-ui";
 import { computed } from "vue";
 
+import { bpsLabel } from "@/lib/blockMetrics";
 import { fmt } from "@/lib/format";
 import { station } from "@/stores/station";
 
@@ -39,7 +40,12 @@ function outcomeClass(run: (typeof station.runs)[number]): string {
         <td>{{ run.blocks }} × {{ run.trials_per_block }}</td>
         <td>{{ run.rows }} × {{ run.cols }}</td>
         <td>{{ run.hits ?? "–" }} / {{ run.attempts ?? "–" }}</td>
-        <td>{{ fmt(run.bps) }}</td>
+        <td>
+          {{ fmt(run.bps) }}
+          <small v-if="run.bps_mode">
+            {{ bpsLabel(run, true) }}{{ run.bps_mode === "rolling" ? " · Last Block" : "" }}
+          </small>
+        </td>
         <td :class="outcomeClass(run)">{{ outcome(run) }}</td>
         <td>
           <a

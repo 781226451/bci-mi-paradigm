@@ -15,7 +15,8 @@ from enum import Enum
 
 from .config import WebGridConfig
 from .geometry import Cell, Layout, TargetBag
-from .scoring import RollingTrialBps, SessionStats, bits_per_target
+from .bps import BpsPolicy, BpsResult, build_bps_policy
+from .scoring import SessionStats
 
 
 class Phase(str, Enum):
@@ -62,6 +63,7 @@ class TrialResult:
     straight_px: float
     path_efficiency: float | None
     dwell: bool
+    bps_result: BpsResult | None = None
 
 
 @dataclass(slots=True)
@@ -80,15 +82,17 @@ class SessionEngine:
         rng: random.Random | None = None,
         *,
         avoid_first: Cell | None = None,
+        bps_policy: BpsPolicy | None = None,
     ) -> None:
         self.config = config
         self.layout = layout
         self.stats = SessionStats()
-        self._rolling_bps = (
-            RollingTrialBps(bits_per_target(config.n_cells))
-            if config.bps_mode == "rolling_60s"
-            else None
+        self.bps_policy = bps_policy or build_bps_policy(
+            config.bps_mode, config.n_cells, config.bps_window_seconds,
+            cumulative_scope=config.bps_cumulative_scope, rolling_clock=config.bps_rolling_clock,
         )
+        if bps_policy is not None:
+            self.bps_policy.reset_block()
         self.phase = Phase.READY
         self.target: Target | None = None
         self.session_start: float | None = None
@@ -211,6 +215,7 @@ class SessionEngine:
                     )
                     return outcome
                 self.stats.add_misclick()
+                self.bps_policy.observe(self._active_s, now, change=-1)
                 self._trial_misclicks += 1
 
         if (
@@ -258,10 +263,12 @@ class SessionEngine:
             straight_px=straight,
             path_efficiency=efficiency,
             dwell=dwell,
+            bps_result=self.bps_policy.observe(
+                self._active_s, now, change=int(outcome == "hit"), trial=True,
+                dwell_s=self.config.dwell_time if dwell and outcome == "hit" else 0.0,
+            ),
         )
         self.stats.add_trial(hit=trial.correct, rt=rt, efficiency=efficiency)
-        if self._rolling_bps is not None:
-            self._rolling_bps.record_trial(self._active_s, hit=trial.correct)
         # Finish the trial and go straight to the optional inter-trial
         # interval (zero means the next target starts on the next frame).
         # The last trial ends the block immediately, so no ITI follows it.
@@ -339,16 +346,18 @@ class SessionEngine:
         end = self.session_end if self.session_end is not None else now
         return max(0.0, end - self.session_start)
 
-    @property
-    def live_bps(self) -> float | None:
-        if self._rolling_bps is not None:
-            return self._rolling_bps.value
-        if not self.stats.attempts:
-            return None
-        return self.stats.bps(self._active_s, self.config.n_cells)
+    def live_bps(self, now: float) -> BpsResult:
+        wall_s = self.session_end if self.session_end is not None else now
+        return self.bps_policy.observe(self._active_s, wall_s)
 
-    def summary(self, now: float) -> dict:
+    def block_bps(self, now: float) -> BpsResult:
+        wall_s = self.session_end if self.session_end is not None else now
+        return self.bps_policy.block_result(self._active_s, wall_s)
+
+    def summary(self, now: float, bps: BpsResult | None = None) -> dict:
         data = self.stats.summary(self._active_s, self.config.n_cells)
+        data.update((self.block_bps(now) if bps is None else bps).as_dict())
+        data["bits_per_target"] = self.bps_policy.bits
         data["session_start"] = self.session_start
         data["session_end"] = self.session_end if self.session_end is not None else now
         data["wall_duration_s"] = self.elapsed(now)

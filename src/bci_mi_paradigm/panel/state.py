@@ -796,6 +796,10 @@ class Station:
             }
             for key in ("attempts", "hits", "misclicks", "timeouts", "bps", "duration_s"):
                 record[key] = (summary or {}).get(key)
+            if summary is not None:
+                for key in ("bps_mode", "bps_window_seconds", "bps_cumulative_scope", "bps_rolling_clock"):
+                    if key in summary:
+                        record[key] = summary[key]
             self._runs.append(record)
             self._runs = self._runs[-50:]
             self._session["phase"] = "done"

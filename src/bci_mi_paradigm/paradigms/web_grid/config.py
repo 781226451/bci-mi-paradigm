@@ -6,6 +6,7 @@ from dataclasses import dataclass
 
 from ...core.config import BaseConfig
 from ...core.params import CONDITION, EXPERIMENT, HOST, Form, param
+from .bps import BPS_CUMULATIVE_SCOPES, BPS_MODES, BPS_ROLLING_CLOCKS
 
 
 @dataclass(frozen=True)
@@ -50,15 +51,34 @@ class WebGridConfig(BaseConfig):
     )
 
     bps_mode: str = param(
-        "cumulative", scope=EXPERIMENT, replay=HOST,
-        choices=("cumulative", "rolling_60s"),
-        form=Form("BPS 计算方式"), help="live dashboard BPS calculation mode",
+        "rolling", scope=EXPERIMENT, replay=HOST,
+        choices=BPS_MODES,
+        form=Form("模式"), help="BPS calculation for the dashboard and the recorded results",
+    )
+
+    bps_cumulative_scope: str = param(
+        "block", scope=EXPERIMENT, replay=HOST, choices=BPS_CUMULATIVE_SCOPES,
+        form=Form("范围"), help="cumulative BPS scope",
+    )
+    bps_rolling_clock: str = param(
+        "active", scope=EXPERIMENT, replay=HOST, choices=BPS_ROLLING_CLOCKS,
+        form=Form("计时"),
+        help="rolling BPS time base; active_without_dwell needs dwell selection",
+    )
+    bps_window_seconds: float = param(
+        60.0, scope=EXPERIMENT, replay=HOST,
+        form=Form("窗口 (s)", step=0.1), help="rolling BPS window in seconds of the selected clock",
     )
 
     title = "BCI Web-Grid"
 
     def validate_relations(self) -> None:
         super().validate_relations()
+        if self.bps_mode == "rolling" and self.bps_window_seconds <= 0:
+            raise ValueError("bps_window_seconds must be greater than zero")
+        if self.selection != "dwell" and self.bps_rolling_clock == "active_without_dwell":
+            # Click selection has no dwell period to leave out of the clock.
+            raise ValueError("bps_rolling_clock 'active_without_dwell' requires selection 'dwell'")
         if (
             self.selection == "dwell"
             and self.trial_timeout > 0
