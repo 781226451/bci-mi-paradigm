@@ -1333,3 +1333,50 @@ def test_closing_the_station_waits_for_a_just_closed_stream(station, recording_o
     outlet = recording_outlets.instances[0]
     assert outlet.closed, "close() must wait for the final sample and the outlet"
     assert outlet.pushed[-1]["final"] is True
+
+
+# ---------------------------------------------------------------------------
+# fast fail: a state-stream description that cannot be written stops the start
+# ---------------------------------------------------------------------------
+def _broken_extras(station, monkeypatch, extras) -> None:
+    monkeypatch.setattr(station.paradigm, "stream_extras", extras, raising=False)
+
+
+def test_a_bad_stream_description_refuses_the_start(station, monkeypatch, tmp_path) -> None:
+    _broken_extras(station, monkeypatch, lambda config: {"order": [1, 2]})
+    status, payload = _post(
+        station, "/api/start", {"values": {"lsl_state": True, "output_dir": str(tmp_path)}}
+    )
+    assert status == 400
+    assert payload["field"] == "lsl_state"
+    assert "paradigm.order" in payload["error"] and "关闭“发布 LSL 状态流”" in payload["error"]
+    # Nothing was queued and no session directory exists.
+    assert station._pending == [] and station.snapshot()["status"] == "idle"
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_a_failing_stream_extras_refuses_the_start(station, monkeypatch) -> None:
+    def extras(config):
+        raise KeyError("grid")
+
+    _broken_extras(station, monkeypatch, extras)
+    status, payload = _post(station, "/api/start", {"values": {"lsl_state": True}})
+    assert status == 400 and payload["field"] == "lsl_state"
+    assert "KeyError" in payload["error"]
+
+
+def test_without_the_state_stream_its_description_is_not_checked(station, monkeypatch) -> None:
+    _broken_extras(station, monkeypatch, lambda config: {"order": [1, 2]})
+    status, _ = _post(station, "/api/start", {"values": {"lsl_state": False}})
+    assert status == 200
+    assert station._next_request() is not None  # queued as usual
+
+
+def test_a_bad_stream_description_stops_a_run_now_start(station, monkeypatch) -> None:
+    from bci_mi_paradigm.core.params import ConfigError
+
+    _broken_extras(station, monkeypatch, lambda config: {"a b": 1})
+    resolved = station.resolve_edits({"values": {"lsl_state": True}})
+    with pytest.raises(ConfigError, match=r"paradigm\.'a b'"):
+        station.request_start(resolved, source="cli")
+    assert station._pending == []

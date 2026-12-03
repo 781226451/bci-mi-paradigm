@@ -61,7 +61,7 @@ from ..reward.sink import DeliveryStatus, RewardCatalog, get_reward_catalog, ser
 from ..reward.system import log_simulated_reward
 from .lsl_state import LslStatePublisher
 from .schema import form_field_names, form_schema
-from .stream_meta import STATE_SCHEMA, state_metadata, state_source_id
+from .stream_meta import STATE_SCHEMA, check_state_metadata, state_metadata, state_source_id
 from .server import _make_handler, _Server
 
 MAX_IMPORT_BYTES = 256 * 1024
@@ -402,8 +402,14 @@ class Station:
 
     # --- control (called from HTTP threads) -------------------------------
     def request_start(self, resolved: ResolvedConfig, source: str = "web") -> None:
+        self._check_stream_metadata(resolved)
         with self._cond:
             self._queue(resolved, source)
+
+    def _check_stream_metadata(self, resolved: ResolvedConfig) -> None:
+        """Fail fast on a state-stream description that cannot be written."""
+        if resolved.config.lsl_state:
+            check_state_metadata(self.paradigm, resolved.config, self.families)
 
     def _queue(self, resolved: ResolvedConfig, source: str) -> None:
         """Queue a run; it becomes the draft at once.  The caller holds the lock.
@@ -427,6 +433,7 @@ class Station:
             raise RuntimeError("按快照重跑：参数已锁定，只能启动或中止")
         draft, version = self._draft_state()
         resolved = self.resolve_edits(payload, draft=draft)
+        self._check_stream_metadata(resolved)
         with self._cond:
             self._check_draft_version(version)
             self._queue(resolved, "web")
@@ -553,6 +560,8 @@ class Station:
             )
             publisher.start()
         except Exception as exc:  # noqa: BLE001 - the session must still run
+            # The metadata was checked when the run was requested
+            # (_check_stream_metadata), so this is liblsl itself failing.
             logger.error("could not open the LSL state stream: {}", exc)
             with self._cond:
                 self._lsl_error = f"{type(exc).__name__}: {exc}"

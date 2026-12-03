@@ -317,6 +317,7 @@ uv run webgrid --lsl-state --lsl-state-stream MyRig --lsl-state-rate 20
 - `<devices>` 只列所选设备的 `CONDITION` 参数（设备种类本身已在 `condition/input`、`condition/reward`）；没有这类参数的设备（如鼠标）不出现，全都没有时整个节点省略。
 - 结构是固定的（`recording/lsl.py` 的 `create_desc`）：`session`、`condition`、`paradigm` 各是一层“名字 → 标量”，`devices` 下每个设备族一层；不支持列表和更深的嵌套。
 - 值只能是字符串、数字、布尔或空：布尔值写作 `true`/`false`，空值写作空文本。
+- 快速失败：勾选了“发布 LSL 状态流”时，启动请求（“启动实验”或 `--run-now`）会先生成并检查这次运行的 metadata（`validate_desc`）。不合规，或范式的 `stream_extras` 本身出错，就直接拒绝启动，不创建会话目录；错误写明出错位置（如 `paradigm.order: not a scalar desc value (list)`），显示在表单的“发布 LSL 状态流”上，命令行则报错退出。修正范式或参数，或者关掉状态流，才能启动。
 - `<paradigm>` 是范式自己补充的派生信息（范式实现可选方法 `stream_extras(config)`，返回一层“名字 → 标量”；名字须以字母或 `_` 开头，只含字母、数字、`_`、`.`、`-`）。web-grid 的 `target.row`/`col` 从 0 开始计数（`grid_index_base`）。
 
 从 `bcimi.state/1` 升级：样本中的 `paradigm`、`subject` 移到 `session/*`，`blocks`、`trials_per_block` 对应 `condition/blocks`、`condition/trials`。v1 样本中的 `subject` 实际一直为 `null`，现在 metadata 从运行配置中取到了真实值。

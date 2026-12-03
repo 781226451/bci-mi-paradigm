@@ -30,12 +30,21 @@ from typing import Any
 from ..core.config import BaseConfig
 from ..core.devices import DeviceFamilies
 from ..core.paradigm import Paradigm
-from ..core.params import CONDITION, Param, config_params, device_families_of, plain
+from ..core.params import (
+    CONDITION,
+    ConfigError,
+    Param,
+    config_params,
+    device_families_of,
+    plain,
+)
+from ..recording.lsl import validate_desc
 
 STATE_SCHEMA = "bcimi.state/2"
 
 __all__ = [
     "STATE_SCHEMA",
+    "check_state_metadata",
     "condition_values",
     "device_condition_values",
     "state_metadata",
@@ -108,3 +117,24 @@ def state_metadata(
     if callable(extras):
         meta["paradigm"] = plain(dict(extras(config)))
     return meta
+
+
+def check_state_metadata(
+    paradigm: Paradigm, config: BaseConfig, families: DeviceFamilies
+) -> None:
+    """Fail fast: refuse a run whose state-stream metadata cannot be written.
+
+    Called when a run with ``lsl_state`` is requested, before its session
+    directory exists, so a broken ``stream_extras`` or a parameter the layout
+    cannot hold stops the start instead of surfacing at startup step 2 with
+    the subject waiting.  The session ID is not allocated yet; it is a plain
+    string in the metadata, so a placeholder checks the same layout.
+    """
+    try:
+        validate_desc(state_metadata(paradigm, config, families, session_id="check"))
+    except Exception as exc:  # noqa: BLE001 - any failure here blocks the run
+        raise ConfigError(
+            f"LSL 状态流 metadata 无效，无法启动（{type(exc).__name__}: {exc}）；"
+            "请修正范式或参数，或关闭“发布 LSL 状态流”",
+            path="lsl_state",
+        ) from exc
