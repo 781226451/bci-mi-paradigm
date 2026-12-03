@@ -132,7 +132,7 @@ export interface LslStatus {
   rate: number;
   sent: number;
   consumers: number;
-  /** The run has passed its streams step (the stream may be switched). */
+  /** The run has passed its streams step; the stream is then fixed for the run. */
   streams_open?: boolean;
   error: string | null;
 }

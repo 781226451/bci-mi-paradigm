@@ -6,7 +6,7 @@ names a field; the declarations on the configuration class and the device
 registrations are the single source.
 
 Group order: 会话 → the paradigm's own groups (its ``form_layout``) → 奖励设备 →
-奖励策略 → 输入 → 显示 → 标记.
+奖励策略 → 输入 → 显示 → LSL 状态流 (``BASE_GROUPS``).
 """
 
 from __future__ import annotations

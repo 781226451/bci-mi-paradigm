@@ -15,7 +15,8 @@ derived facts by defining the optional method
 ``stream_extras(config) -> Mapping``; it is looked up with ``getattr`` so it is
 not part of the :class:`~bci_mi_paradigm.core.paradigm.Paradigm` protocol.
 
-The layout is fixed and written by :func:`..recording.lsl.create_desc`:
+The layout is fixed and written by
+:func:`bci_mi_paradigm.recording.lsl.create_desc`:
 ``session``, ``condition`` and ``paradigm`` are flat mappings of scalars
 (str, int, float, bool or None) whose keys are XML element names, and
 ``devices`` holds one such mapping per device family.  ``stream_extras`` must

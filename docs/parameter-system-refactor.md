@@ -359,7 +359,7 @@ pin = 13
 2. 分配会话目录与 ID。目录 `ses-X` 已存在时改用 `ses-X-2`，会话 ID 同步改为 `X-2`，CSV 中的 `session_id` 使用同一值。
 3. 原子写入 `session-config.toml`。
 4. 写入 `code_version.json`（工作区不干净时另写 `code.diff`），挂载 `session.log`，打开各 CSV。
-5. 调用 `monitor.session_started(recorder)`。这是 `core/monitor.py` 中监视协议新增的钩子；面板在这里打开 LSL 状态流，取代现在 `Station._begin_run` 在录制器创建前打开发布器的做法。
+5. 调用 `monitor.session_started(recorder)`。这是 `core/monitor.py` 中监视协议新增的钩子；面板在这里打开 LSL 状态流，取代现在 `Station._begin_run` 在录制器创建前打开发布器的做法。（后续变更：这个钩子已拆成三步启动 `session_locked` → `wait_step("streams")` / `streams_opened` → `wait_step("paradigm")`，每一步都由操作员在面板上确认；状态流在第 ② 步打开，打不开时运行失败。见 `docs/run-startup-gates.md`。）
 6. 调用 `paradigm.run(config, recorder, monitor)`。窗口、输入设备和奖励设备仍由范式运行器打开，打开顺序不变；运行器内部不再调用 `resolve_reward_config`。
 
 范式运行器按阶段上报：打开窗口后写入 `window_opened`（`presentation` 不能导入 `recording`，因此由运行器写，不由窗口模块写）；任一组件打开失败时写入 `startup_failed`，`detail` 记录阶段（`window`、`input`、`reward`）和错误。两个运行器通过 `recording` 中的同一个辅助函数完成这两件事。步骤 3 之后发生的失败都保留快照；失败发生在步骤 4 打开 `events.csv` 之前时，只写日志。
@@ -369,7 +369,7 @@ pin = 13
 启动快照只记录启动时请求的值，会话开始后不再改写。运行中的实际情况写入事件：
 
 - 窗口打开后写入 `window_opened` 事件，`detail` 包含实际像素尺寸和屏幕编号。
-- 运行中通过面板开关 LSL 状态流时写入事件，`detail` 记录修改前后的值和应用结果。
+- 运行中通过面板开关 LSL 状态流时写入事件，`detail` 记录修改前后的值和应用结果。（后续变更：运行中开关已删除，这个事件 `lsl_state_changed` 也随之删除；启动的三个步骤改为写入 `session_locked`、`streams_opened`、`paradigm_entered`。）
 
 ### 7.3 其他输出文件
 
@@ -492,7 +492,7 @@ WebUI 导入通过 `POST /api/config/import` 上传文件内容：
 | 1. 字段声明 | 新增 `core/params.py`；三个配置类与奖励设备参数改用 `Param`；范式改用 `form_layout`；parser、表单 JSON、作用域集合改为生成。本阶段不改变外部行为：为复现金样，暂时保留 `legacy_cli`（`--windowed`、`--show-cursor`、`--open-dashboard`、`--trials`/`--targets`、`--angle-offset`、`--reward-port` 等现有写法）和表单的 `dialog` 键，二者在阶段 3 删除 | `settings.py` 中的字段集合、`_BASE_OVERRIDES`、`_FORM`、范式 `FORM_FIELDS`/`FORM_GROUPS`、`add_cli_arguments`、`cli_overrides`、`DeviceConfigField` | 阶段 0 的金样不变 |
 | 2. 类型与编码 | 在 `core/params.py` 中实现 5.2 的类型转换与单字段检查；现有入口（`read_config_table`、`coerce_params`、parser）改为调用它，`BaseConfig.validate()` 也先执行它，使直接构造配置再调用 `validate()` 的测试继续有效；统一范围（4.5）；用 `tomli-w` 编码，并在写出后读回自检 | `coerce_params` 中的类型转换、`_toml_value`、`validate_experiment` 中的单字段检查 | 由声明自动生成逐字段测试：合法值在三个入口结果一致，非法类型在三个入口都报错，每个字段的 TOML 往返不变 |
 | 3. 结构、解析器与面板接口 | 新增 `core/devices.py`、`DeviceFamilies` 与 `core/config_resolve.py`；输入设备改为设备族，输入源注册参数、选项构造函数、标签与摘要，并替换 4.2 列出的写死代码；完成第 9 节中的改名与删除；CLI 改为子命令（`run`、`preview`），参数按 4.3 机械生成；`ResolvedConfig` 贯穿调用链；运行器与 `RewardSystem` 不再重复解析；面板改用草稿（5.4），接口按 8.6 修改；同步修改两套前端、e2e 配置与 spec、示例配置 | `legacy_cli`、`dialog` 键、平铺的输入设备字段、`reward_device_config`、`reward_unit`、`_INPUT_MODES`、`load_config_resolved` 与 `Station.start` 中的合并逻辑、`coerce_params`、`BaseConfig.from_toml`/`from_dict`/`validate`、运行器中的 `resolve_reward_config` 调用、`sources`/`config_files` 参数、面板串口状态与 `/api/reward/connect`、`/disconnect` | 更新金样并人工逐项审阅差异；使用已删除 API 的测试改为通过解析器构造配置；CLI 与 WebUI 相同输入得到相同配置；草稿跨运行与导入保留来源；“只注册即可增加一种输入方式”；两套前端 e2e 通过 |
-| 4. 会话与快照 | 新增 `app/session.py` 与监视协议的 `session_started` 钩子；写入快照并提供 `load_session_config`；会话 ID 与目录名对齐；运行器按阶段写入 `window_opened`、`startup_failed`；LSL 状态流改在钩子中打开，并记录运行中的变化；调整 `summary.json` | `config.json`、`cli._run` 中的启动代码、`Station._begin_run` 中打开状态流的代码 | 启动顺序（模拟组件记录打开时刻）；失败阶段；快照读回 |
+| 4. 会话与快照 | 新增 `app/session.py` 与监视协议的 `session_started` 钩子；写入快照并提供 `load_session_config`；会话 ID 与目录名对齐；运行器按阶段写入 `window_opened`、`startup_failed`；LSL 状态流改在钩子中打开，并记录运行中的变化（后续改为三步启动，运行中开关已删除）；调整 `summary.json` | `config.json`、`cli._run` 中的启动代码、`Station._begin_run` 中打开状态流的代码 | 启动顺序（模拟组件记录打开时刻）；失败阶段；快照读回 |
 | 5. 导入导出与重跑 | 子命令 `replay`、`export` 与 `--require-same-code`；面板的导入、重置、导出、历史下载接口与界面；锁定模式 | — | 第 11 节中与导入、导出、重跑相关的用例；两套前端的 e2e 测试 |
 | 6. 文档 | 更新第 9 节列出的文档 | 文档中关于 `config.json` 和旧参数名的描述 | — |
 

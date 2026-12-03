@@ -69,7 +69,8 @@ def wait_step(self, step: str) -> bool
 
 def streams_opened(self) -> Mapping[str, str | None]
     """阶段 ②：面板在这里打开状态流。
-    返回监视器自己打开的流，例如 {"state": "BcimiState"}，写进 streams_opened 事件。"""
+    返回监视器自己打开的流，例如 {"state": "BcimiState"}，写进 streams_opened 事件。
+    想要的流创建失败时抛出异常，会话随即失败（startup_failed，stage=lsl_state）。"""
 ```
 
 `NullMonitor` 的实现：`wait_step` 立即返回 True，`streams_opened` 返回 `{}`。
@@ -101,7 +102,7 @@ def start_session(resolved, monitor=None, *, reward_catalog=None):
 - `_view_wait(step)`：
   - step 为 `"streams"` 且没有启用 `lsl_state` 时，直接通过；`source == "cli"` 时，直接通过。
   - 否则设置 `await`，在 `_cond` 上等待，直到放行、中止或面板关闭。
-- `_view_streams_opened()`：设置 `streams_open = True`；`lsl_state` 为真时打开状态流，这时 metadata 里一定有 session_id。
+- `_view_streams_opened()`：`lsl_state` 为真时先打开状态流（这时 metadata 里一定有 session_id），成功后才设置 `streams_open = True`；创建失败时抛出异常，运行失败。
 - `advance(step)`：只在 `await == step` 时有效，否则抛出 RuntimeError（HTTP 409）。
 - 新增接口：`POST /api/run/streams`（放行闸门 1）、`POST /api/run/enter`（放行闸门 2）。
 - 运行中开关状态流的 `set_lsl_live` 和 `/api/lsl` 已删除（见文首的后续变更）。
