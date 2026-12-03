@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+import xml.etree.ElementTree as ET
 from types import SimpleNamespace
+
+import pytest
 
 from bci_mi_paradigm.app.families import build_device_families
 from bci_mi_paradigm.core.params import CONDITION, config_params
 from bci_mi_paradigm.panel.stream_meta import STATE_SCHEMA, state_metadata
-from bci_mi_paradigm.paradigms import get_paradigm
-from bci_mi_paradigm.recording.lsl import pylsl, write_desc
+from bci_mi_paradigm.paradigms import get_paradigm, paradigm_names
+from bci_mi_paradigm.recording.lsl import create_desc, pylsl, validate_desc
 
 from conftest import make_config
 
@@ -82,12 +85,98 @@ def test_a_paradigm_without_extras_gets_no_paradigm_node() -> None:
     assert meta["session"]["paradigm"] == "bare"
 
 
-def test_write_desc_builds_the_lsl_xml_tree() -> None:
+def test_create_desc_builds_the_lsl_xml_tree() -> None:
     _, meta = _web_grid_meta(selection="dwell")
     info = pylsl.StreamInfo("MetaTest", "BciMiState", 1, 0, "string", "meta-test")
-    write_desc(info.desc(), meta)
+    create_desc(info.desc(), meta)
     desc = info.desc()
     assert desc.child_value("schema") == "bcimi.state/2"
     assert desc.child("session").child_value("session_id") == "sess-1"
     assert desc.child("condition").child_value("selection") == "dwell"
     assert desc.child("condition").child_value("clamp_cursor_to_grid") == "false"
+
+
+# Device parameters an input needs before its config resolves (HOST wiring,
+# not part of the metadata).
+_INPUT_SETUP = {"joystick": {"input_devices": {"joystick": {"port": "COM4"}}}}
+
+
+def _every_paradigm_and_input():
+    families = build_device_families()
+    return [
+        (paradigm, kind)
+        for paradigm in paradigm_names()
+        for kind in families["input"].kinds()
+    ]
+
+
+@pytest.mark.parametrize(("paradigm", "input_kind"), _every_paradigm_and_input())
+def test_the_desc_of_every_paradigm_is_well_formed_xml(paradigm, input_kind) -> None:
+    """Every registered paradigm with every input: state_metadata and
+    create_desc agree on the layout and the XML parses."""
+    families = build_device_families()
+    config = make_config(paradigm, input=input_kind, **_INPUT_SETUP.get(input_kind, {}))
+    meta = state_metadata(get_paradigm(paradigm), config, families, session_id="sess-1")
+    info = pylsl.StreamInfo("MetaTest", "BciMiState", 1, 0, "string", "meta-test")
+    create_desc(info.desc(), meta)
+    desc = ET.fromstring(info.as_xml()).find("desc")
+    tags = [child.tag for child in desc]
+    assert tags == list(meta)  # every section, in the order state_metadata builds them
+    assert desc.findtext("session/paradigm") == paradigm
+    assert desc.findtext("condition/input") == input_kind
+    # Each exported device parameter is written, booleans as true/false.
+    for name, value in meta.get("devices", {}).get("input", {}).items():
+        expected = ("true" if value else "false") if isinstance(value, bool) else str(value)
+        assert desc.findtext(f"devices/input/{name}") == expected
+
+
+def _minimal_meta(**changes):
+    meta = {
+        "schema": "bcimi.state/2",
+        "session": {"paradigm": "p", "subject": "s", "session_id": "x"},
+        "condition": {"rows": 2},
+        "state_rate": 10.0,
+    }
+    meta.update(changes)
+    return meta
+
+
+@pytest.mark.parametrize(
+    ("changes", "error", "where"),
+    [
+        ({"condition": {"targets": [1, 2]}}, TypeError, "condition.targets:"),  # no lists
+        ({"condition": {"grid": {"rows": 2}}}, TypeError, "condition.grid:"),  # flat
+        ({"paradigm": {"order": (1, 2)}}, TypeError, "paradigm.order:"),
+        ({"devices": {"input": {"speed": [1]}}}, TypeError, "devices.input.speed:"),
+        ({"devices": {"input": 5}}, TypeError, "devices.input:"),
+        ({"session": "x"}, TypeError, "session:"),
+        ({"condition": {"1st": 1}}, ValueError, "condition.'1st':"),  # not an XML name
+        ({"paradigm": {"a b": 1}}, ValueError, "paradigm.'a b':"),
+        ({"devices": {"in put": {"speed": 1.0}}}, ValueError, "devices.'in put':"),
+        ({"extra": 1}, ValueError, "unknown state stream desc sections: ['extra']"),
+    ],
+)
+def test_create_desc_refuses_what_the_state_stream_does_not_use(changes, error, where) -> None:
+    """The error names where the offending value is: it is what the operator sees."""
+    info = pylsl.StreamInfo("MetaTest", "BciMiState", 1, 0, "string", "meta-test")
+    with pytest.raises(error) as caught:
+        create_desc(info.desc(), _minimal_meta(**changes))
+    assert str(caught.value).startswith(where)
+
+
+def test_create_desc_names_a_missing_section() -> None:
+    meta = _minimal_meta()
+    del meta["session"]
+    info = pylsl.StreamInfo("MetaTest", "BciMiState", 1, 0, "string", "meta-test")
+    with pytest.raises(ValueError, match=r"missing state stream desc sections: \['session'\]"):
+        create_desc(info.desc(), meta)
+
+
+def test_create_desc_writes_nothing_when_the_description_is_invalid() -> None:
+    meta = _minimal_meta(paradigm={"order": [1, 2]})  # the last section is the bad one
+    with pytest.raises(TypeError, match=r"^paradigm\.order:"):
+        validate_desc(meta)  # no liblsl needed to find out
+    info = pylsl.StreamInfo("MetaTest", "BciMiState", 1, 0, "string", "meta-test")
+    with pytest.raises(TypeError):
+        create_desc(info.desc(), meta)
+    assert info.desc().first_child().empty()  # not half written

@@ -10,9 +10,16 @@ without writing code: every ``CONDITION`` parameter (what the subject
 experiences) is exported, plus the ``CONDITION`` parameters of each selected
 device.  ``HOST`` (ports, stream names) and ``ARCHIVE`` (paths) values are left
 out, and so is any parameter declared with ``stream=False`` (presentation
-details such as the UI language, theme or window size).  A paradigm may add derived facts by defining the optional method
+details such as the UI language, theme or window size).  A paradigm may add
+derived facts by defining the optional method
 ``stream_extras(config) -> Mapping``; it is looked up with ``getattr`` so it is
 not part of the :class:`~bci_mi_paradigm.core.paradigm.Paradigm` protocol.
+
+The layout is fixed and written by :func:`..recording.lsl.create_desc`:
+``session``, ``condition`` and ``paradigm`` are flat mappings of scalars
+(str, int, float, bool or None) whose keys are XML element names, and
+``devices`` holds one such mapping per device family.  ``stream_extras`` must
+return such a flat mapping too; a list or a nested value is refused.
 """
 
 from __future__ import annotations
