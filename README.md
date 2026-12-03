@@ -266,13 +266,20 @@ while True:
 | 点“启动实验”（步骤 ① 锁定配置） | 还不存在 |
 | 点“开启 LSL”（步骤 ②） | 创建，按频率推送；样本 `status=running`、`phase=ready`，等待“进入范式”。创建失败时运行立即失败 |
 | 点“进入范式”（步骤 ③） | 继续推送；范式打开窗口和设备期间 `phase=entering`，之后跟随范式（`intro`、`countdown`、`run`……） |
-| **结束页出现时** | 补推最后一条样本（`phase=done`、`final=true`），随即关闭流；不等窗口关闭/数据收尾，关流也不占用渲染循环 |
+| **结束页出现时** | 补推最后一条样本（`phase=done`、`final=true`）；有客户端连接时等约 0.3 s 让它发出，然后关闭流（见下方“已知限制”）。不等窗口关闭/数据收尾，等待和关流都在发布线程里，不占用渲染循环 |
 | 中止（Esc / 页面“中止”） | 同上，最后一条样本带 `final=true` |
 | 下一次运行 | 用同样的流名重新创建，`source_id` 换成新的 |
 
 每次运行的流都有自己的 `source_id`（`bcimi-state-<session_id>`），LabRecorder 等记录软件因此把每次运行当作一个新流（带各自的 metadata），而不是上一次运行的重连。
 
 结束后不会再有任何数据；客户端在步骤 ② 之后 resolve 即可连上，实验结束时 `pull_sample` 会返回 `None`（流已结束）。建议在步骤 ② 和 ③ 之间确认 LabRecorder 已经连上状态流，再点“进入范式”。
+
+> ⚠️ **已知限制：最后一条样本（`final=true`）不保证送达。**
+>
+> - **原因**：liblsl 异步发送，`push_sample` 只是把数据放进发送队列；outlet 没有“等发送完毕”的接口，销毁 outlet 时还没发出的数据会被丢弃。在本机实测推送后立即关流，最后一条样本丢失 4/10～10/10。
+> - **现在的处理**：推送最后一条样本后，如果有客户端连接，发布线程等待 `FINAL_LINGER_S`（0.3 s，`panel/lsl_state.py`）再关流。本机实测等待 0.05 s 起即 10/10 送达，0.3 s 留了余量。这是经验值：录制软件在另一台机器上、网络较慢时仍可能丢失。
+> - **为什么不能彻底解决**：liblsl 的同步模式（`transp_sync_blocking`，推送返回时数据已写入每个客户端的连接）只支持定长格式；状态流是变长的 `string`（JSON），创建同步 outlet 会失败。
+> - **客户端应当**：把“流结束”本身也当作运行结束的信号（`pull_sample` 返回 `None` 或抛出 `LostError`），不要只等 `final=true`。运行结束的准确时刻以会话目录的 `events.csv` 为准。
 
 ⚠️ 如果同时用 LabRecorder 记录这个流，流消失会被视为该流结束（对应记录文件收尾）。需要跨多次运行连续记录时，请只录 EEG 的流，每次运行再单独录状态流。
 
@@ -335,11 +342,16 @@ desc = inlet.info().desc()                                         # metadata（
 session, condition = desc.child("session"), desc.child("condition")
 print(session.child_value("subject"), condition.child_value("selection"))
 while True:
-    sample, ts = inlet.pull_sample(timeout=5)
-    if sample is None:      # 实验结束，流已关闭
+    try:
+        sample, ts = inlet.pull_sample(timeout=5)
+    except pylsl.LostError:  # 用 recover=False 打开的 inlet：流已结束
+        break
+    if sample is None:      # 超时：实验结束，流已关闭
         break
     state = json.loads(sample[0])
     print(ts, state["status"], state["phase"], state["block"], state["trial"], state["target"])
+    if state["final"]:      # 最后一条；不保证送达（见上文“已知限制”），所以不能只靠它判断结束
+        break
 ```
 
 MATLAB（`lsl_loadlib`）、Unity、C#、C++ 等任何 LSL 客户端都能同样读取，只是把字符串解析成 JSON。

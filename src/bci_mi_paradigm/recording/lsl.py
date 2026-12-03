@@ -8,6 +8,7 @@ other module imports ``pylsl`` through here.
 
 from __future__ import annotations
 
+import ctypes
 import json
 import os
 import re
@@ -22,6 +23,12 @@ if _LSL_CFG.exists():
     os.environ.setdefault("LSLAPICFG", str(_LSL_CFG))
 
 import pylsl  # must follow the LSLAPICFG default above
+
+# liblsl's C API, for destroying an outlet at a known moment.  pylsl has no
+# close(): its StreamOutlet calls lsl_destroy_outlet only from __del__.  Not
+# public pylsl API, hence the fallback in _destroy_outlet.
+_LIB_MODULE = getattr(pylsl, "lib", None)  # pylsl.lib, which holds the CDLL as .lib
+_LIB = getattr(_LIB_MODULE, "lib", None)
 
 __all__ = ["LslStateOutlet", "create_desc", "pylsl", "validate_desc"]
 
@@ -169,5 +176,30 @@ class LslStateOutlet:
             return 0
 
     def close(self) -> None:
+        """Destroy the outlet now: it stops being discoverable, inlets see it end.
+
+        Closes first, then lets Python delete the object; a second call does
+        nothing.  Whoever pushed a last sample should let it go out first
+        (see LslStatePublisher), since destroying an outlet drops what liblsl
+        has not sent yet.
+        """
+        outlet, self._outlet = self._outlet, None
+        if outlet is None:
+            return
+        _destroy_outlet(outlet)
+        del outlet
         logger.info("LSL state stream {!r} stopped", self.stream_name)
-        self._outlet = None  # type: ignore[assignment]
+
+
+def _destroy_outlet(outlet: Any) -> None:
+    """Call ``lsl_destroy_outlet`` and disarm pylsl's ``__del__``.
+
+    Without the C entry point or the handle (another pylsl version) nothing is
+    done here: dropping the last reference then destroys it the same way.
+    """
+    destroy = getattr(_LIB, "lsl_destroy_outlet", None)
+    handle = getattr(outlet, "obj", None)
+    if destroy is None or not handle:
+        return
+    destroy(handle)
+    outlet.obj = ctypes.c_void_p(None)  # __del__ then destroys nothing (delete nullptr)

@@ -1,0 +1,127 @@
+"""Closing the LSL state outlet: explicitly, and without losing the final sample."""
+
+from __future__ import annotations
+
+import json
+import time
+from typing import Any
+
+import pytest
+
+import bci_mi_paradigm.recording.lsl as lsl
+from bci_mi_paradigm.panel.lsl_state import LslStatePublisher
+from bci_mi_paradigm.recording.lsl import LslStateOutlet, pylsl
+
+
+def _name(tag: str) -> str:
+    return f"BcimiOutletTest-{tag}-{time.time_ns()}"
+
+
+# ---------------------------------------------------------------------------
+# close first, then delete
+# ---------------------------------------------------------------------------
+def test_close_destroys_the_outlet_at_once_and_disarms_pylsl() -> None:
+    name = _name("close")
+    outlet = LslStateOutlet(name, source_id=name)
+    assert pylsl.resolve_byprop("name", name, timeout=5)
+    inner = outlet._outlet
+    outlet.close()
+    assert not inner.obj  # destroyed by close(); pylsl's __del__ now destroys nothing
+    del inner  # must not destroy it a second time
+    assert pylsl.resolve_byprop("name", name, timeout=1) == []
+    outlet.close()  # a second close does nothing
+    assert outlet.consumers() == 0
+
+
+def test_close_still_works_without_the_liblsl_entry_point(monkeypatch) -> None:
+    """Another pylsl version: dropping the last reference destroys the outlet."""
+    monkeypatch.setattr(lsl, "_LIB", None)
+    name = _name("fallback")
+    outlet = LslStateOutlet(name, source_id=name)
+    assert pylsl.resolve_byprop("name", name, timeout=5)
+    outlet.close()
+    assert outlet._outlet is None
+    assert pylsl.resolve_byprop("name", name, timeout=1) == []
+
+
+# ---------------------------------------------------------------------------
+# the final sample reaches a connected inlet
+# ---------------------------------------------------------------------------
+def _receive_until_closed(inlet: Any) -> list[dict]:
+    received: list[dict] = []
+    while True:
+        try:
+            sample, _ = inlet.pull_sample(timeout=1.0)
+        except pylsl.LostError:
+            return received
+        if sample is None:
+            return received
+        received.append(json.loads(sample[0]))
+
+
+@pytest.mark.parametrize("trial", range(5))
+def test_a_connected_inlet_receives_the_final_sample(trial: int) -> None:
+    # Without the linger this lost the final sample about 4 times in 10.
+    name = _name(f"final{trial}")
+    publisher = LslStatePublisher(
+        lambda: {"final": False}, name, 50.0, source_id=name
+    )
+    publisher.start()
+    try:
+        inlet = pylsl.StreamInlet(pylsl.resolve_byprop("name", name, timeout=5)[0])
+        inlet.open_stream(timeout=5)
+        first, _ = inlet.pull_sample(timeout=5)
+        assert first is not None
+        deadline = time.monotonic() + 5  # liblsl reports the inlet a little later
+        while not publisher.consumers and time.monotonic() < deadline:
+            time.sleep(0.02)
+        publisher.close({"final": True})
+        received = _receive_until_closed(inlet)
+    finally:
+        publisher.close()
+        assert publisher.join(timeout=5)
+    assert received and received[-1] == {"final": True}
+
+
+# ---------------------------------------------------------------------------
+# the linger is only for a connected inlet, and only on the publisher thread
+# ---------------------------------------------------------------------------
+class _TimedOutlet:
+    def __init__(self, consumers: int) -> None:
+        self._consumers = consumers
+        self.sent = 0
+        self.final_at: float | None = None
+        self.closed_at: float | None = None
+
+    def push(self, payload) -> None:
+        self.sent += 1
+        if payload.get("final"):
+            self.final_at = time.monotonic()
+
+    def consumers(self) -> int:
+        return self._consumers
+
+    def close(self) -> None:
+        self.closed_at = time.monotonic()
+
+
+@pytest.mark.parametrize(("consumers", "lingers"), [(1, True), (0, False)])
+def test_the_outlet_lingers_after_the_final_sample_only_for_an_inlet(
+    consumers: int, lingers: bool
+) -> None:
+    outlet = _TimedOutlet(consumers)
+    publisher = LslStatePublisher(
+        lambda: None,
+        "T",
+        50.0,
+        outlet_factory=lambda *args, **kwargs: outlet,
+        final_linger=0.3,
+    )
+    publisher.start()
+    started = time.monotonic()
+    publisher.close({"final": True})
+    assert time.monotonic() - started < 0.05  # the caller never waits for it
+    assert publisher.join(timeout=3)
+    gap = outlet.closed_at - outlet.final_at
+    # Windows timers are coarse: a 0.3 s sleep can measure a few ms short.
+    assert (gap >= 0.25) if lingers else (gap < 0.1)

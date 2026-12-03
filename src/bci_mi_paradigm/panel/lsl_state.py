@@ -4,7 +4,8 @@ The panel opens the outlet once per run, in the run's startup step 2 ("开启
 LSL"), with the configuration locked at step 1; it cannot be switched during the
 run.  The publisher's own thread owns the outlet for its whole life: it creates
 it, pushes the periodic snapshots, queries the consumers, pushes the final
-sample and closes it.  No other thread ever holds the outlet, so there is no
+sample, gives it time to go out (``FINAL_LINGER_S``, when an inlet is
+connected) and closes it.  No other thread ever holds the outlet, so there is no
 moment when it exists without an owner - if the thread cannot start, no outlet
 was created; if creating it fails, :meth:`start` raises that error.
 
@@ -20,6 +21,7 @@ samples under its metadata.
 from __future__ import annotations
 
 import threading
+import time
 from collections.abc import Callable, Mapping
 from typing import Any
 
@@ -31,6 +33,12 @@ Snapshot = Callable[[], dict[str, Any] | None]
 
 # How long start() waits for the publisher thread to create the outlet.
 OPEN_TIMEOUT_S = 10.0
+# How long the final sample is given to go out before the outlet is destroyed.
+# liblsl sends asynchronously and destroying an outlet drops what it has not
+# sent: closing right after the push lost the final sample to a local inlet in
+# 4 of 10 trials, with 50 ms in none.  Only waited for when an inlet is
+# connected; it runs on the publisher thread, never on the render loop.
+FINAL_LINGER_S = 0.3
 
 
 class LslStatePublisher:
@@ -46,6 +54,7 @@ class LslStatePublisher:
         source_id: str = "bcimi-state",
         outlet_factory: Callable[..., Any] = LslStateOutlet,
         open_timeout: float = OPEN_TIMEOUT_S,
+        final_linger: float = FINAL_LINGER_S,
     ) -> None:
         self.stream_name = stream_name
         self.rate = float(rate)
@@ -54,6 +63,7 @@ class LslStatePublisher:
         self._metadata = metadata
         self._outlet_factory = outlet_factory
         self._open_timeout = float(open_timeout)
+        self._final_linger = float(final_linger)
         # Status cached by the publisher thread for other threads to read.
         self.sent = 0
         self.consumers = 0
@@ -121,6 +131,9 @@ class LslStatePublisher:
                 try:
                     outlet.push(self._final)
                     self.sent = outlet.sent
+                    # Let it go out before the outlet is destroyed.
+                    if self._final_linger > 0 and outlet.consumers():
+                        time.sleep(self._final_linger)
                 except Exception as exc:  # noqa: BLE001 - closing anyway
                     logger.debug("final LSL state push failed: {}", exc)
         finally:
