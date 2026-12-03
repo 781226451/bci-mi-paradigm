@@ -43,7 +43,7 @@ cd webui; pnpm dev
 - 只在构建期需要 Node ≥ 22 与 pnpm；运行时只依赖 Python 与浏览器。
 - 目标浏览器 `chrome100+`；不引入 CDN、不下载网络字体（中文用系统字体）。
 - 服务端 API 契约保持不变：`/api/state`、`/api/config`、`/events`(SSE)、
-  `/api/start`、`/api/stop`、`/api/lsl`、`/api/reward/{connect,disconnect,test}`。
+  `/api/start`、`/api/stop`、`/api/run/{streams,enter}`、`/api/reward/test`。
 - 表单继续由服务端 `/api/config` 的 `schema`/`groups` 驱动（`SchemaForm.vue`）。
 - 当前 block 的 BPS 由前端计算（`lib/metrics.ts`，与 `scoring.py` 同公式），
   `useBlockMetrics()` 提供实时值；SSE 里的 `block_bps` 保留用于对照。

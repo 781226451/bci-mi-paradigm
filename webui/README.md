@@ -15,7 +15,7 @@ src/bci_mi_paradigm/paradigms/<paradigm>/webui/static/
 ```
 
 共享的只有**后端**：控制台 API（`/api/config`、`/api/start`、`/events`、`/api/state`、
-`/api/lsl`、`/api/reward/*`）和运行队列；范式只负责自己的页面，构建结果随范式包分发。
+`/api/run/{streams,enter}`、`/api/reward/test`）和运行队列；范式只负责自己的页面，构建结果随范式包分发。
 控制台根据 `--paradigm` 选择要服务的 `webui` 包（见 `core/paradigm.py` 的
 `webui_package`）。
 

@@ -78,7 +78,7 @@ uv run webgrid --input lsl --input-lsl-stream BcimiVelocity
 
 - 没有勾选“发布 LSL 状态流”（`--lsl-state`）时，没有要开的流，步骤 ② 自动跳过，只需要点“进入范式”。
 - 等待期间按钮旁显示已等待的时长，不会超时；“中止”随时有效。在步骤 ②、③ 之前中止时，会话照常收尾：`summary.json` 里 `aborted_before` 记下停在哪一步，`events.csv` 记录 `aborted_before_paradigm`。
-- `events.csv` 依次记录 `session_locked`、`streams_opened`（含状态流名称）、`paradigm_entered`，用来审计每一步的时刻。
+- `events.csv` 依次记录 `session_locked`、`streams_opened`（含状态流名称；打不开时带 `error`）、`paradigm_entered`，用来审计每一步的时刻。
 - 所有确认都在全屏窗口打开之前完成，单显示器也能操作面板。
 - `--run-now` 由命令行直接启动，以及不带面板的运行（`--no-dashboard`），三步自动连续执行。
 
@@ -253,7 +253,7 @@ while True:
 
 1. 在参数表的“LSL 状态流”分组里勾选“发布 LSL 状态流”，确认流名（默认 `BcimiState`）和频率（默认 10 Hz）；也可以用 `--lsl-state` 及配置文件中的 `lsl_state` / `lsl_state_stream` / `lsl_state_rate` 设置；
 2. 这三个值和其他参数一样写入本次会话的 `session-config.toml`；
-3. 步骤 ②（“开启 LSL”）之后，“LSL 状态流”卡片可以临时关闭或重新打开状态流；每次开关都写入 `events.csv`（事件 `lsl_state_changed`，记录修改前后与是否生效）。步骤 ② 之前不能开关；空闲时卡片只显示状态，开关请改表单。
+3. 状态流在步骤 ②（“开启 LSL”）按本次锁定的配置打开，运行中不能开关：要改，请中止后修改表单再启动。“LSL 状态流”卡片只显示状态（是否发布、已推送条数、是否已有客户端连接）。
 
 **生命周期：流只在实验运行期间存在，结束页一出现立即关闭。**
 
@@ -263,13 +263,15 @@ while True:
 | 点“启动实验”（步骤 ① 锁定配置） | 还不存在 |
 | 点“开启 LSL”（步骤 ②） | 创建，按频率推送；样本 `status=running`、`phase=ready`，等待“进入范式” |
 | 点“进入范式”（步骤 ③） | 继续推送，`phase` 跟随范式（`intro`、`countdown`、`run`……） |
-| **结束页出现的同一帧** | 补推最后一条样本（`phase=done`、`final=true`），随即关闭流；不等窗口关闭/数据收尾 |
+| **结束页出现时** | 补推最后一条样本（`phase=done`、`final=true`），随即关闭流；不等窗口关闭/数据收尾，关流也不占用渲染循环 |
 | 中止（Esc / 页面“中止”） | 同上，最后一条样本带 `final=true` |
-| 下一次运行 | 用同样的流名重新创建 |
+| 下一次运行 | 用同样的流名重新创建，`source_id` 换成新的 |
+
+每次运行的流都有自己的 `source_id`（`bcimi-state-<session_id>`），LabRecorder 等记录软件因此把每次运行当作一个新流（带各自的 metadata），而不是上一次运行的重连。
 
 结束后不会再有任何数据；客户端在步骤 ② 之后 resolve 即可连上，实验结束时 `pull_sample` 会返回 `None`（流已结束）。建议在步骤 ② 和 ③ 之间确认 LabRecorder 已经连上状态流，再点“进入范式”。
 
-⚠️ 如果同时用 LabRecorder 记录这个流，流消失会被视为该流结束（对应记录文件收尾）。需要连续记录时，请只录 EEG 的流，或把状态流的开关留到实验结束之后再关。
+⚠️ 如果同时用 LabRecorder 记录这个流，流消失会被视为该流结束（对应记录文件收尾）。需要跨多次运行连续记录时，请只录 EEG 的流，每次运行再单独录状态流。
 
 命令行启用（同样是“运行时才开流”）：
 
@@ -284,7 +286,7 @@ uv run webgrid --lsl-state --lsl-state-stream MyRig --lsl-state-rate 20
 {
   "schema": "bcimi.state/2", "utc": "2026-11-07T17:12:31.245+08:00",
   "status": "running",              // idle | running | stopping
-  "phase": "run",                   // starting|intro|countdown|run|iti|rest|done
+  "phase": "run",                   // locked|ready|intro|countdown|run|iti|rest|done
   "session_id": "20261107-171124",  // 与 metadata 对齐用
   "block": 1, "trial": 3,
   "target": {"index": 3, "row": 5, "col": 6, "label": "r6c7", "button": 1},

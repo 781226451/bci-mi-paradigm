@@ -258,7 +258,7 @@ class ResolvedConfig:
   - 启动请求只提交在当前草稿基础上的修改，由服务端按 5.1 叠加到 `draft` 上。用户没改过的字段沿用草稿中的值和来源：上次运行的值不会被静默还原，导入的值保留 `import` 来源。草稿保存在服务端，刷新页面后仍然有效。
   - `BOOTSTRAP` 字段始终取自 `base`。
 - 删除 `_reward_port`、`_reward_baud` 以及 `/api/reward/connect`、`/api/reward/disconnect`。设备参数只能通过设备对话框写入草稿，随启动请求一起提交。SSE 推送的 `reward_status()` 改为显示当前运行（空闲时为草稿）所选奖励设备的参数。
-- `lsl_state`、`lsl_state_stream`、`lsl_state_rate` 成为表单字段，空闲时随启动请求提交；`LslCard.vue` 空闲时改为编辑草稿，不再调用 `/api/lsl`。`/api/lsl` 只在运行中用于实时开关状态流，每次变化都写入会话事件（见 7.2）。状态流由面板发布，不启用面板时这三个字段不起作用。
+- `lsl_state`、`lsl_state_stream`、`lsl_state_rate` 成为表单字段，空闲时随启动请求提交；`LslCard.vue` 空闲时改为编辑草稿，不再调用 `/api/lsl`。`/api/lsl` 只在运行中用于实时开关状态流，每次变化都写入会话事件（见 7.2）。（后续变更：运行中开关已删除，状态流只在启动步骤 ② 按锁定的配置打开，见 `docs/run-startup-gates.md`。）状态流由面板发布，不启用面板时这三个字段不起作用。
 
 ### 5.5 重跑类别
 
@@ -440,7 +440,7 @@ WebUI 导入通过 `POST /api/config/import` 上传文件内容：
 5. `session` 字段重置为空，即按当前时间生成新的会话 ID；需要指定时用 `--session`。这样原会话显式设置的标签不会被重复使用。新快照写入 `[session.replay_of]`，包含原会话 ID、原快照路径及其 `sha256`、原会话的 `[session.code]`。`kind = "export"` 的文件也可以重跑，此时 `replay_of` 中没有会话 ID。
 6. 当前 commit 与原会话不同，或工作区不干净时，日志给出警告；加 `--require-same-code` 时拒绝启动。
 7. 快照所在目录中有原会话的 `events.csv` 时，与其中 `window_opened` 事件记录的实际窗口尺寸对照，不同则给出警告（全屏时尺寸取决于显示器，会影响网格的像素大小和任务难度）。
-8. 快照中 `dashboard = true` 时，面板以锁定模式打开：显示快照参数，只能启动和中止，导入与参数修改被禁用。锁定模式下，`/api/start` 的请求体必须为空，否则报错；运行中仍可用 `/api/lsl` 开关状态流，变化照常写入事件。`--run-now`、`--no-dashboard` 照常可用。
+8. 快照中 `dashboard = true` 时，面板以锁定模式打开：显示快照参数，只能启动和中止，导入与参数修改被禁用。锁定模式下，`/api/start` 的请求体必须为空，否则报错；（后续变更：运行中开关状态流的 `/api/lsl` 已删除，状态流只在启动步骤 ② 按锁定的配置打开。）`--run-now`、`--no-dashboard` 照常可用。
 
 ### 8.6 面板接口
 
@@ -452,7 +452,7 @@ WebUI 导入通过 `POST /api/config/import` 上传文件内容：
 | `POST /api/reward/config/validate` | 改为 `POST /api/devices/validate`，按设备族校验对话框中的参数，两个设备族共用 |
 | `POST /api/config/import`、`POST /api/config/reset`、`POST /api/config/export`、`GET /api/runs/<id>/session-config` | 新增 |
 | `POST /api/reward/connect`、`/disconnect` | 删除；前端的 `connectReward` 本来已无调用方 |
-| `POST /api/lsl` | 只在运行中有效，用于实时开关；空闲时调用返回错误 |
+| `POST /api/lsl` | 只在运行中有效，用于实时开关；空闲时调用返回错误（后续已删除，见 `docs/run-startup-gates.md`） |
 | SSE 中的 `reward_device` | 显示当前运行（空闲时为草稿）所选奖励设备的参数 |
 
 前端 `webui/web_grid` 和 `webui/center_out` 各有一份 store 与组件，接口变化需要两边同步修改，并重新构建 `static/`。`InputDevice.vue` 和 `RewardDevice.vue` 合并为一个按设备族 schema 渲染的对话框组件。
@@ -534,8 +534,8 @@ WebUI 导入通过 `POST /api/config/import` 上传文件内容：
 实施时与上文的差异：
 
 - **一次完成，未走阶段 0/1 的过渡。** 破坏性变更与结构重构一起完成，没有实现临时的 `legacy_cli` 和金样文件；行为由重写后的测试覆盖（584 个测试）。
-- **监视钩子传入录制器。** `session_started(recorder)` 而不是 `data_dir`：面板需要录制器来写 `lsl_state_changed` 事件。录制器的写入加了锁，因为面板线程与渲染循环会同时写 `events.csv`。
-- **事件时钟统一。** 录制器持有 `clock`，运行器在开窗前把它设为 PsychoPy 时钟；`window_opened`、`startup_failed` 与 `lsl_state_changed` 都用它，与试次事件的 `monotonic_s` 处于同一时间基准。
+- **监视钩子传入录制器。** `session_started(recorder)` 而不是 `data_dir`：面板需要录制器来写 `lsl_state_changed` 事件（该事件后来随运行中开关一起删除）。录制器的写入加了锁，因为面板线程与渲染循环会同时写 `events.csv`。
+- **事件时钟统一。** 录制器持有 `clock`，运行器在开窗前把它设为 PsychoPy 时钟；`window_opened`、`startup_failed` 与（已删除的）`lsl_state_changed` 都用它，与试次事件的 `monotonic_s` 处于同一时间基准。
 - **串口名不做静默去空格。** `serial_port` 类型拒绝首尾空白，保证快照中的端口就是后端打开的端口。
 - **会话文件的识别。** `session` 也是普通字段（会话标签），所以按是否存在 `[session]` / `[config]` 表来识别会话配置文件。
 - **重复启动。** 面板在已有排队请求时拒绝新的启动请求，避免连点两次排进两个会话。

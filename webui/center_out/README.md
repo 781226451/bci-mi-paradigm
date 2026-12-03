@@ -31,7 +31,7 @@ uv run centerout --no-open-dashboard --dashboard-port 8765
   与离线环境无需 Node。
 - 只在构建期需要 Node ≥ 22 与 pnpm；运行时只依赖 Python 与浏览器。
 - 服务端 API 契约保持共享：`/api/state`、`/api/config`、`/events`(SSE)、
-  `/api/start`、`/api/stop`、`/api/lsl`、`/api/reward/*`。
+  `/api/start`、`/api/stop`、`/api/run/{streams,enter}`、`/api/reward/test`。
 - 画布读取 SSE 的 `state.field`（环几何与目标列表）、`state.target`、`state.cursor`
   和 `state.phase`（含 `wait_center` 等待回中）。
 - center-out 不计算 BPS；`useBlockMetrics()` 只负责在两次消息之间外推 block 时间。

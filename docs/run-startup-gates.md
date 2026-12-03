@@ -2,7 +2,11 @@
 
 > 状态：已实施（2026-12-03）。使用说明见 README“快速开始”一节。
 >
-> 后续变更（2026-12-03）：LSL 事件标记流（`lsl`、`lsl_stream`、`recording/markers.py`）已整体删除。阶段 ② 现在只打开 LSL 状态流；下文已按删除后的设计更新，第 1 节保留当时的背景。
+> 后续变更（2026-12-03）：
+> - LSL 事件标记流（`lsl`、`lsl_stream`、`recording/markers.py`）已整体删除，阶段 ② 只打开 LSL 状态流。
+> - 运行中开关状态流（`/api/lsl`、`set_lsl_live`、事件 `lsl_state_changed`）已删除：状态流只在阶段 ② 按锁定的配置打开，结束页出现时关闭。outlet 创建后只由它的发布器线程使用（推送、查询连接数、最后一条样本、关闭），关流不阻塞调用者；快照按 run_id 绑定；每次运行的 `source_id` 为 `bcimi-state-<session_id>`。
+>
+> 下文已按这些变更更新，第 1 节保留当时的背景。
 
 ## 1. 背景
 
@@ -41,7 +45,7 @@
 |---|---|
 | 跳过闸门 1 | `lsl_state` 关闭时，阶段 ② 没有要开的流：锁定后直接停在闸门 2，只显示“进入范式” |
 | LSL 配置不可在 ② 修改 | 开哪些流、流名、频率都按锁定的配置执行，否则会和 `session-config.toml` 不一致。要改就中止，回到表单重新启动 |
-| ② 之前不能手动开关状态流 | `/api/lsl` 在阶段 ② 完成前返回 409。阶段 ② 之后照常可以实时开关，没有设置 `lsl_state` 时也可以 |
+| 状态流不能在运行中开关 | 只在阶段 ② 按锁定的配置打开（`lsl_state`），结束页出现时关闭；要改就中止后重新启动 |
 | 在闸门处中止 | “中止”按钮在两个闸门处都有效。会话照常收尾：写 `summary.json`（`aborted: true`，并用 `aborted_before` 记下停在哪一步）、写事件 `aborted_before_paradigm`、关闭已经打开的流。运行记录的状态为“已中止” |
 | 不用面板时 | CLI 或 `--no-dashboard` 使用 `NullMonitor`，两个闸门自动通过，三个阶段连续执行，行为和以前一样 |
 | `--run-now` | 面板模式下由命令行直接启动（`source="cli"`）。闸门自动通过，这正是 `--run-now`“不点按钮就开始”的本意 |
@@ -99,7 +103,7 @@ def start_session(resolved, monitor=None, *, reward_catalog=None):
 - `_view_streams_opened()`：设置 `streams_open = True`；`lsl_state` 为真时打开状态流，这时 metadata 里一定有 session_id。
 - `advance(step)`：只在 `await == step` 时有效，否则抛出 RuntimeError（HTTP 409）。
 - 新增接口：`POST /api/run/streams`（放行闸门 1）、`POST /api/run/enter`（放行闸门 2）。
-- `set_lsl_live`：`streams_open` 不为真时返回 409。
+- 运行中开关状态流的 `set_lsl_live` 和 `/api/lsl` 已删除（见文首的后续变更）。
 - `lsl_status` 新增 `streams_open`。
 - `_end_run` 清理 `await` 和 `streams_open`。
 
@@ -107,7 +111,7 @@ def start_session(resolved, monitor=None, *, reward_catalog=None):
 
 - `ConfigPanel.vue`：“启动实验”旁边根据 `state.await` 显示“开启 LSL”或“进入范式”主按钮，状态文字随阶段变化。
 - `stores/config.ts`：新增 `openStreams()` 和 `enterParadigm()`。
-- `LslCard.vue`：显示状态流是否已有客户端连接；阶段 ② 之前禁用开关，并说明原因。
+- `LslCard.vue`：只显示状态流的状态（是否发布、已推送条数、是否已有客户端连接），没有开关。
 - `lib/format.ts`：新增阶段文字 `locked`（配置已锁定）、`ready`（LSL 已就绪）。
 - `types.ts`：`LslStatus` 新增 `streams_open`。
 - 重新构建两个前端的 static。
@@ -124,7 +128,7 @@ def start_session(resolved, monitor=None, *, reward_catalog=None):
   - `advance` 在错误的阶段返回 409；
   - 中止能唤醒正在等待的闸门；
   - `source="cli"` 自动通过；
-  - ② 之前 `/api/lsl` 返回 409；
+  - `/api/lsl` 已不存在（404）；打不开状态流时 `streams_opened` 带 `error`；
   - 状态流在 ② 打开，且 metadata 带 session_id；
   - 两个新接口；
 
