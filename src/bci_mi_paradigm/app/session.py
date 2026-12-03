@@ -14,7 +14,9 @@ The order is fixed and shared by the command line and the web panel:
 
 **2. streams** - after ``monitor.wait_step("streams")``: the monitor opens
    the LSL state stream (the panel does, when ``lsl_state`` is set); event
-   ``streams_opened``.
+   ``streams_opened``.  Any failure while creating it fails the run here
+   (event ``startup_failed``, stage ``lsl_state``): a run that asked for the
+   stream never goes on without it.
 
 **3. paradigm** - after ``monitor.wait_step("paradigm")``: event
    ``paradigm_entered``, then the paradigm opens the window, input and reward
@@ -41,7 +43,7 @@ from ..core.config import BaseConfig
 from ..core.config_io import SESSION_CONFIG_NAME, SESSION_KIND, write_session_config
 from ..core.config_resolve import ResolvedConfig
 from ..core.monitor import PARADIGM, STREAMS, NullMonitor, SessionMonitor
-from ..recording.recorder import SessionRecorder
+from ..recording.recorder import SessionRecorder, startup_stage
 from ..reward.sink import RewardCatalog, get_reward_catalog, use_reward_catalog
 from ..velocity_inputs import input_summary
 from .log import add_session_log
@@ -222,9 +224,12 @@ def start_session(
         # --- step 2: the LSL state stream ---------------------------------
         if not monitor.wait_step(STREAMS):
             return _abort_before(locked, STREAMS)
-        opened = dict(monitor.streams_opened())
-        # ``state`` is the stream name, or None when it is off or could not open
-        # (then ``error`` says why).
+        # Fast fail: a stream that cannot be created fails the run here, before
+        # the paradigm opens, like a window or device that cannot be opened
+        # (``startup_failed`` with stage ``lsl_state``).
+        with startup_stage(recorder, "lsl_state"):
+            opened = dict(monitor.streams_opened())
+        # ``state`` is the stream name, or None when the run has no stream.
         recorder.event("streams_opened", recorder.now(), detail=opened or {"state": None})
 
         # --- step 3: the paradigm -----------------------------------------

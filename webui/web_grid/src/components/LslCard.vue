@@ -41,7 +41,7 @@ const statusText = computed(() => {
   if (current.live) {
     return `发布中 ${current.stream} @ ${current.rate} Hz · 已推送 ${current.sent} 条 · ${connected(current.consumers)}`;
   }
-  return current.error ? "未能打开状态流" : `已关闭 · 共推送 ${current.sent} 条`;
+  return `已关闭 · 共推送 ${current.sent} 条`;
 });
 </script>
 
@@ -51,7 +51,10 @@ const statusText = computed(() => {
     <div v-if="!status?.running" class="note">
       空闲时由“LSL 状态流”组的“发布 LSL 状态流 / 状态流名称 / 状态流频率”控制；运行时在“开启 LSL”一步按本次锁定的配置打开，运行中不能开关。
     </div>
-    <div v-if="status?.error" class="error">{{ status.error }}</div>
+    <!-- A stream that cannot be created fails the run: the reason stays here. -->
+    <div v-if="status?.error" class="error" data-lsl="error">
+      {{ status.running ? "" : "上次运行未能创建状态流，运行已终止：" }}{{ status.error }}
+    </div>
   </n-card>
 </template>
 

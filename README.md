@@ -77,8 +77,11 @@ uv run webgrid --input lsl --input-lsl-stream BcimiVelocity
 | ③ 进入范式 | “进入范式” | 打开范式窗口，先显示开始页；在实验窗口内点击或按空格后才进入倒计时并开始试次 |
 
 - 没有勾选“发布 LSL 状态流”（`--lsl-state`）时，没有要开的流，步骤 ② 自动跳过，只需要点“进入范式”。
+- 勾选了状态流时，状态流的问题一律快速失败，运行不会在没有状态流的情况下继续：
+  - 点“启动实验”时先检查这次运行的 metadata，不合规就直接拒绝启动，不创建会话目录（见下文“流 metadata”）；
+  - 步骤 ② 创建状态流时出现任何错误，这次运行立即失败，不会打开范式窗口：`events.csv` 记录 `startup_failed`（`stage` 为 `lsl_state`），历史运行显示“失败”和原因，“LSL 状态流”卡片也会显示原因。
 - 等待期间按钮旁显示已等待的时长，不会超时；“中止”随时有效。在步骤 ②、③ 之前中止时，会话照常收尾：`summary.json` 里 `aborted_before` 记下停在哪一步，`events.csv` 记录 `aborted_before_paradigm`。
-- `events.csv` 依次记录 `session_locked`、`streams_opened`（含状态流名称；打不开时带 `error`）、`paradigm_entered`，用来审计每一步的时刻。
+- `events.csv` 依次记录 `session_locked`、`streams_opened`（含状态流名称，没有状态流时为空）、`paradigm_entered`，用来审计每一步的时刻。
 - 所有确认都在全屏窗口打开之前完成，单显示器也能操作面板。
 - `--run-now` 由命令行直接启动，以及不带面板的运行（`--no-dashboard`），三步自动连续执行。
 
@@ -261,7 +264,7 @@ while True:
 | --- | --- |
 | 已启用、实验未开始 | 不存在（不会产生任何数据） |
 | 点“启动实验”（步骤 ① 锁定配置） | 还不存在 |
-| 点“开启 LSL”（步骤 ②） | 创建，按频率推送；样本 `status=running`、`phase=ready`，等待“进入范式” |
+| 点“开启 LSL”（步骤 ②） | 创建，按频率推送；样本 `status=running`、`phase=ready`，等待“进入范式”。创建失败时运行立即失败 |
 | 点“进入范式”（步骤 ③） | 继续推送，`phase` 跟随范式（`intro`、`countdown`、`run`……） |
 | **结束页出现时** | 补推最后一条样本（`phase=done`、`final=true`），随即关闭流；不等窗口关闭/数据收尾，关流也不占用渲染循环 |
 | 中止（Esc / 页面“中止”） | 同上，最后一条样本带 `final=true` |

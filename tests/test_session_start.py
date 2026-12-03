@@ -221,3 +221,25 @@ def test_a_failed_lock_closes_the_recorder(tmp_path: Path, monkeypatch: pytest.M
     for path in recorder.dir.iterdir():
         path.unlink()
     recorder.dir.rmdir()
+
+
+class BrokenStreamMonitor(Monitor):
+    def streams_opened(self):
+        self.steps.append("streams")
+        raise RuntimeError("LSL 状态流创建失败（OSError: no network interface）")
+
+
+def test_a_state_stream_that_cannot_be_created_fails_the_run(tmp_path: Path) -> None:
+    """Fast fail: the paradigm never opens, and events.csv says which step failed."""
+    paradigm = RecordingParadigm()
+    monitor = BrokenStreamMonitor()
+    with pytest.raises(RuntimeError, match="LSL 状态流创建失败"):
+        start_session(resolved_for(paradigm, tmp_path, lsl_state=True), monitor)
+    assert monitor.steps == ["locked", "wait:streams", "streams"]
+    assert paradigm.seen == {}  # the paradigm did not run
+    directory = next((tmp_path / "sub-01").iterdir())
+    events = _events(directory)
+    assert [row["event"] for row in events][-1] == "startup_failed"
+    detail = json.loads(events[-1]["detail"])
+    assert detail["stage"] == "lsl_state" and "no network interface" in detail["error"]
+    assert "streams_opened" not in [row["event"] for row in events]

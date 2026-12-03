@@ -539,7 +539,12 @@ class Station:
     # the run.  After creation the outlet belongs to its publisher thread (see
     # .lsl_state): this class only asks it to close and reads its status.
     def _open_lsl_state(self) -> None:
-        """Open the run's state stream (startup step 2, the session thread)."""
+        """Open the run's state stream (startup step 2, the session thread).
+
+        Fast fail: any problem raises, and the session fails before the
+        paradigm opens - a run that asked for the stream never goes on
+        without it.
+        """
         with self._cond:
             if self._lsl_publisher is not None or self._current is None:
                 return
@@ -559,14 +564,16 @@ class Station:
                 source_id=state_source_id(session_id),
             )
             publisher.start()
-        except Exception as exc:  # noqa: BLE001 - the session must still run
+        except Exception as exc:
             # The metadata was checked when the run was requested
-            # (_check_stream_metadata), so this is liblsl itself failing.
+            # (_check_stream_metadata); whatever failed here, the run stops.
             logger.error("could not open the LSL state stream: {}", exc)
             with self._cond:
                 self._lsl_error = f"{type(exc).__name__}: {exc}"
                 self._bump()
-            return
+            raise RuntimeError(
+                f"LSL 状态流创建失败（{type(exc).__name__}: {exc}），本次运行已终止"
+            ) from exc
         with self._cond:
             self._lsl_publisher = publisher
             self._lsl_last = publisher
@@ -711,20 +718,14 @@ class Station:
                 return {}
             wanted = self._current["resolved"].config.lsl_state
         if wanted:
-            self._open_lsl_state()
+            self._open_lsl_state()  # raises when the stream cannot be created
         with self._cond:
             if not self._owns(run_id):
                 return {}
             self._session["streams_open"] = True
             publisher = self._lsl_publisher
-            error = self._lsl_error if wanted else None
             self._bump()
-        opened: dict[str, str | None] = {
-            "state": publisher.stream_name if publisher is not None else None
-        }
-        if error:
-            opened["error"] = error
-        return opened
+        return {"state": publisher.stream_name if publisher is not None else None}
 
     def advance(self, step: str) -> dict[str, Any]:
         """Allow the startup step the running session is waiting for."""

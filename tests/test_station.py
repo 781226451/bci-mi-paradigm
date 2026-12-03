@@ -855,22 +855,42 @@ def test_the_state_stream_cannot_be_switched_during_a_run(station) -> None:
     assert not hasattr(station, "set_lsl_live")
 
 
-def test_a_stream_that_cannot_open_is_reported_in_step_2(station, monkeypatch) -> None:
+def test_a_stream_that_cannot_be_created_fails_step_2(station, monkeypatch) -> None:
+    """Fast fail: a run that asked for the state stream never goes on without it."""
+
     class Broken:
         def __init__(self, *args: Any, **kwargs: Any) -> None:
-            raise OSError("liblsl missing")
+            raise OSError("no network interface")
 
     monkeypatch.setattr("bci_mi_paradigm.panel.state.LslStatePublisher", Broken)
     resolved = station.resolve_edits({"values": {"lsl_state": True}})
     run_id = begin_run(station, resolved, "test")
     view = SessionView(station, run_id)
     view.session_locked(FakeRecorder())
-    opened = view.streams_opened()
-    assert opened["state"] is None and "liblsl missing" in opened["error"]
+    with pytest.raises(RuntimeError, match="LSL 状态流创建失败.*no network interface"):
+        view.streams_opened()
     status = station.lsl_status()
-    assert status["live"] is False and status["streams_open"] is True
-    assert "liblsl missing" in status["error"]
-    station._end_run(run_id, "finished")
+    assert status["live"] is False and status["streams_open"] is False
+    assert "no network interface" in status["error"]
+    station._end_run(run_id, "failed", error="RuntimeError: LSL 状态流创建失败")
+    assert station.snapshot()["runs"][-1]["status"] == "failed"
+    # The reason stays visible on the LSL card after the run ended.
+    assert "no network interface" in station.lsl_status()["error"]
+
+
+def test_a_publisher_that_cannot_start_fails_step_2(station, monkeypatch, fake_lsl) -> None:
+    def broken_start(self) -> None:
+        raise RuntimeError("can't start new thread")
+
+    monkeypatch.setattr(fake_lsl, "start", broken_start)
+    resolved = station.resolve_edits({"values": {"lsl_state": True}})
+    run_id = begin_run(station, resolved, "test")
+    view = SessionView(station, run_id)
+    view.session_locked(FakeRecorder())
+    with pytest.raises(RuntimeError, match="can't start new thread"):
+        view.streams_opened()
+    assert station.lsl_status()["live"] is False
+    station._end_run(run_id, "failed")
 
 
 def test_lsl_state_follows_the_run_config(station, fake_lsl) -> None:

@@ -50,10 +50,11 @@ class SessionMonitor(Protocol):
     def streams_opened(self) -> Mapping[str, str | None]:
         """Step 2: the panel opens its LSL state stream here.
 
-        Returns the streams the monitor opened (``{"state": name}``, with
-        ``"error"`` when the stream could not be opened), recorded in the
-        ``streams_opened`` event.  The stream is opened from the locked
-        configuration and cannot be switched for the rest of the run.
+        Returns the streams the monitor opened (``{"state": name}``), recorded
+        in the ``streams_opened`` event.  Raises when a wanted stream cannot be
+        created: the session then fails before the paradigm opens.  The stream
+        is opened from the locked configuration and cannot be switched for the
+        rest of the run.
         """
 
     def update(self, **fields: Any) -> None: ...
