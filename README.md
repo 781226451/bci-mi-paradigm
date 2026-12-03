@@ -1,8 +1,8 @@
 # BCI MI 范式框架（PsychoPy）
 
-一个用 **PsychoPy** 编写的 BCI（脑机接口）实验范式框架，按范式插件组织。仓库当前自带两个范式：**web-grid 离散目标选择**（屏幕显示网格，每次高亮一个目标格，被试通过 BCI 解码器、鼠标或串口摇杆移动光标，并用点击或停留完成选择）与 **center-out 中心—外周到达**（光标从中心移向环上目标）。程序记录行为数据（web-grid 计算信息传输率 BPS；center-out 报告命中率、RT 与路径效率），并可向 EEG/BCI 采集系统发送事件标记。
+一个用 **PsychoPy** 编写的 BCI（脑机接口）实验范式框架，按范式插件组织。仓库当前自带两个范式：**web-grid 离散目标选择**（屏幕显示网格，每次高亮一个目标格，被试通过 BCI 解码器、鼠标或串口摇杆移动光标，并用点击或停留完成选择）与 **center-out 中心—外周到达**（光标从中心移向环上目标）。程序记录行为数据（web-grid 计算信息传输率 BPS；center-out 报告命中率、RT 与路径效率），并可通过 LSL 状态流向其他程序（如 LabRecorder）实时发布实验状态。
 
-> 本仓库负责**刺激呈现、输入接入、行为记录和事件标记**，不包含 EEG 解码算法。解码器可以发布 LSL 速度流，把光标速度和点击发送进来。
+> 本仓库负责**刺激呈现、输入接入、行为记录和 LSL 状态发布**，不包含 EEG 解码算法。解码器可以发布 LSL 速度流，把光标速度和点击发送进来。
 
 ## 范式与扩展
 
@@ -32,7 +32,7 @@ uv sync
 uv run webgrid --version
 ```
 
-`pylsl`（LSL 标记与速度输入）和 `loguru`（日志）已是默认依赖，`uv sync` 即可安装；监控/控制页面只用 Python 标准库，不需要额外组件。
+`pylsl`（LSL 状态流与速度输入）和 `loguru`（日志）已是默认依赖，`uv sync` 即可安装；监控/控制页面只用 Python 标准库，不需要额外组件。
 
 ## 快速开始（Web 控制台）
 
@@ -61,14 +61,14 @@ uv run webgrid --no-dashboard-open               # 只启动服务、不自动�
 uv run webgrid --run-now --input demo --trials 8 --auto-exit
 
 # 完全不用网页
-uv run webgrid --no-dashboard --input mouse --lsl
+uv run webgrid --no-dashboard --input mouse
 
 # 串口 Hall 摇杆 / LSL 速度解码器
 uv run webgrid --input joystick --input-joystick-port COM4
 uv run webgrid --input lsl --input-lsl-stream BcimiVelocity
 ```
 
-点“启动实验”（或 `--run-now`）后，范式窗口先显示开始页；在实验窗口内点击或按空格后才进入倒计时并开始试次；需要和 EEG 对齐时勾选“发布 LSL 标记”（或 `--lsl`）。
+点“启动实验”（或 `--run-now`）后，范式窗口先显示开始页；在实验窗口内点击或按空格后才进入倒计时并开始试次。
 
 数据默认写入 `data/<subject>/ses-<timestamp>/`。
 
@@ -233,21 +233,11 @@ while True:
 
 `input=lsl` 时如果启动阶段找不到流，会直接报“no LSL velocity stream found”，不会带着空输入开始实验。
 
-## 事件标记（EEG/BCI）
+## LSL 状态流（在网页上启动）
 
-### LSL 标记
+状态流持续推送“当前是什么状态”（阶段、block/trial 进度、目标、计分），供 LabRecorder 等 LSL 客户端读取。本仓库不再发布 LSL 事件标记流；逐个事件（目标出现、命中、超时……）的精确时刻记录在 `events.csv` 中。
 
-```powershell
-uv run webgrid --lsl --lsl-stream BcimiMarkers
-```
-
-LSL 流为 `type="Markers"`、单通道 `int32`、`nominal_srate=0`；适合 LabRecorder、OpenViBE、MNE-LSL 等。
-
-### LSL 状态流（在网页上启动）
-
-事件码只描述“发生了什么”，状态流则持续推送“当前是什么状态”，其他 LSL 客户端不必解码事件码：
-
-1. 在参数表的“标记”分组里勾选“发布 LSL 状态流”，确认流名（默认 `BcimiState`）和频率（默认 10 Hz）；也可以用 `--lsl-state` 及配置文件中的 `lsl_state` / `lsl_state_stream` / `lsl_state_rate` 设置；
+1. 在参数表的“LSL 状态流”分组里勾选“发布 LSL 状态流”，确认流名（默认 `BcimiState`）和频率（默认 10 Hz）；也可以用 `--lsl-state` 及配置文件中的 `lsl_state` / `lsl_state_stream` / `lsl_state_rate` 设置；
 2. 这三个值和其他参数一样写入本次会话的 `session-config.toml`；
 3. 实验运行中，“LSL 状态流”卡片可以临时关闭或重新打开状态流；每次开关都写入 `events.csv`（事件 `lsl_state_changed`，记录修改前后与是否生效）。空闲时卡片只显示状态，开关请改表单。
 
@@ -285,7 +275,7 @@ uv run webgrid --lsl-state --lsl-state-stream MyRig --lsl-state-rate 20
   "dwell_progress": 0.0, "elapsed_s": 2.5, "fps": 60.1,
   "hits": 3, "timeouts": 0, "misclicks": 0,
   "last_trial": {"block": 1, "trial": 3, "cell": "r6c7", "outcome": "hit", "rt": 0.135, "misclicks": 0, "path_efficiency": 1.0},
-  "event_markers": false,
+
   "final": false                    // true = 最后一条，随后流关闭
 }
 ```
@@ -306,24 +296,9 @@ while True:
 
 MATLAB（`lsl_loadlib`）、Unity、C#、C++ 等任何 LSL 客户端都能同样读取，只是把字符串解析成 JSON。
 
-配置文件中对应 `lsl_state` / `lsl_state_stream` / `lsl_state_rate`。状态流由控制台进程发布（`--no-dashboard` 模式下没有），事件标记流仍由每次实验按 `--lsl` 决定。
+配置文件中对应 `lsl_state` / `lsl_state_stream` / `lsl_state_rate`。状态流由控制台进程发布（`--no-dashboard` 模式下没有）。
 
-### 事件码
-
-| code | event | 说明 |
-| ---: | --- | --- |
-| 1 | `session_start` | 第一个目标出现前 |
-| 3 | `block_start` | 每个 block 开始 |
-| 4 | `block_end` | 每个 block 结束（含中止时的未完成 block） |
-| 10 | `target_onset` | 新目标实际显示（`win.flip()` 之后） |
-| 11 | `target_armed` | center-out：光标回到中心、目标激活（go 信号；web-grid 不发送） |
-| 20 | `hit` | 命中 |
-| 30 | `misclick` | 误点（目标继续） |
-| 40 | `timeout` | 当前目标超时 |
-| 2 | `session_end` | 正常结束 |
-| 90 | `session_abort` | Esc / 异常中止 |
-
-目标出现标记在 `win.flip()` 返回之后发送，反应时也从该 flip 的时间戳计算。LSL 标记通过网络传输，严格 EEG 同步建议同时做硬件/光电校验，或把标记输出扩展到并行口/采集卡。
+状态流按固定频率采样，不适合做逐事件的 EEG 对齐。`events.csv` 中的 `target_onset` 在 `win.flip()` 返回之后记录，反应时也从该 flip 的时间戳计算；严格的 EEG 同步建议使用硬件触发或光电校验。
 
 ## 奖励系统（三层）
 
@@ -454,7 +429,7 @@ uv run webgrid --reward test --reward-magnitude 50
 ```text
 configs/velocity_input.example.toml   # demo / 摇杆 / LSL 速度流
 configs/reward.example.toml           # 奖励硬件
-configs/lsl_outputs.example.toml      # LSL 标记流与状态流
+configs/lsl_outputs.example.toml      # LSL 状态流
 ```
 
 复制成不带 `.example` 的本地文件（已 gitignore），然后显式传给 `--device-config`（可重复）：
@@ -471,10 +446,10 @@ uv run webgrid `
   --device-config configs/lsl_outputs.toml
 ```
 
-设备文件里，与设备选择无关的键（LSL 标记流与状态流）是平铺的；每个输入设备、奖励设备各占一个表：
+设备文件里，与设备选择无关的键（LSL 状态流）是平铺的；每个输入设备、奖励设备各占一个表：
 
 ```toml
-lsl = false
+lsl_state = false
 
 [input_devices.joystick]
 port = "COM4"
@@ -610,7 +585,7 @@ data/
 - 一个 block 内：目标 → 选中/超时 → trial 间休息（`--iti`，空网格）→ 下一个目标；没有额外停留，最后一个 trial 之后不再休息，直接结束 block。`events.csv` 记录 `iti_start`；反应时从目标真正出现（flip）开始计时，不含休息时间。
 - 按 Esc 中止时仍会写出已产生的数据，`summary.json` 中 `aborted` 为 `true`。
 - 同一秒内重复启动（或会话标签重复）会自动加 `-2`、`-3` 后缀，会话 ID 同步加后缀，与目录名一致，不覆盖已有数据。
-- `events.csv` 还记录启动过程：`window_opened`（实际窗口尺寸与屏幕）、`startup_failed`（打不开的组件：`window` / `input` / `reward` / `markers`）。
+- `events.csv` 还记录启动过程：`window_opened`（实际窗口尺寸与屏幕）、`startup_failed`（打不开的组件：`window` / `input` / `reward`）。
 
 ## 参数保存、导入导出与重跑
 
@@ -713,8 +688,7 @@ uv run webgrid export --from <快照> --to exported/
 | `--language` | `zh` | `zh` / `en` |
 | `--font` | 主题字体 | 覆盖当前主题的字体 |
 | `--theme` | `dark` | 视觉主题：`dark` / `classic` |
-| `--lsl` / `--no-lsl` | 关 | 发布/不发布 LSL 事件标记流 |
-| `--lsl-stream` | `BcimiMarkers` | 事件标记流名称 |
+
 | `--lsl-state` / `--no-lsl-state` | 关 | 面板运行实验时是否发布 LSL 状态流 |
 | `--lsl-state-stream` | `BcimiState` | 状态流名称 |
 | `--lsl-state-rate` | 10 | 状态流推送频率（Hz，0.5–100） |
@@ -779,7 +753,7 @@ src/bci_mi_paradigm/
 │       ├── scoring.py   # BPS/NTPM 统计、跨 block 合并
 │       ├── renderer.py  # 逐帧绘制 + 误点/光标提示
 │       ├── stimuli.py   # 所有视觉刺激对象（一次性构建）
-│       ├── reporting.py # 范式输出：trials.csv 行、事件标记、面板状态
+│       ├── reporting.py # 范式输出：trials.csv 行、面板状态
 │       ├── runner.py    # 会话编排：窗口、block 流程、主循环
 │       ├── i18n.py      # 范式文案（标题、指导语、计分）
 │       └── webui/       # 本范式自己的控制台前端（static/ 为构建产物）
@@ -788,7 +762,7 @@ src/bci_mi_paradigm/
 │       ├── geometry.py  # 目标环、起始区、命中检测与目标洗牌袋
 │       ├── session.py   # 试次状态机：回中 → 目标激活 → 到达
 │       ├── scoring.py   # 命中率/RT/路径效率（不计算 BPS）
-│       ├── reporting.py # trials.csv 行、事件标记、面板状态
+│       ├── reporting.py # trials.csv 行、面板状态
 │       ├── runner.py    # 会话编排
 │       └── webui/       # 本范式自己的控制台前端
 ├── presentation/        # 共享 PsychoPy 窗口与主题
@@ -799,8 +773,7 @@ src/bci_mi_paradigm/
 │   └── ...              # base/registry/integrator/mouse/demo/joystick/hall_protocol/lsl
 ├── recording/           # 数据与事件输出（与范式解耦）
 │   ├── recorder.py      # CSV/JSON 写入与启动事件，试次列由范式提供
-│   ├── markers.py       # 事件码、LSL 标记
-│   └── lsl.py           # LSL 出口（事件标记 / 状态流）、liblsl 配置
+│   └── lsl.py           # LSL 状态流出口、liblsl 配置
 ├── reward/              # 奖励子系统：三个角色，互不越界
 │   ├── policy.py        # 何时给：per_hit / ratio / none（返回 RewardDecision）
 │   ├── sink.py          # 怎么送：serial / test / off（单位、编码、传输）
@@ -830,7 +803,7 @@ Vue 3 + TypeScript + Vite + Naive UI 编写，构建产物分别写入对应范�
 - **网格密度**：格子最小 8 px；40×40 需要足够大的窗口/分辨率，否则会报“grid is too dense”。
 - **输入设备**：`input=joystick` 在启动时会打开串口，端口/波特率错误会直接中止；摇杆按定时发送处理，超过 `--input-joystick-stale-after` 没有帧时会停住光标。`input=lsl` 在启动时按名称+类型解析流，匹配不到会报错，可先用 `--input-lsl-timeout` 调整总等待时间。
 - **数据安全**：每次事件即时 flush；程序崩溃/按 Esc 时仍保留已写入的数据，但不会补写未完成的试次。
-- **范围**：本仓库不采集 EEG、不做解码、不实现 P300 行列闪烁；它提供 BCI 范式的共享框架与输入/标记接口，当前自带 web-grid 与 center-out 两个范式。
+- **范围**：本仓库不采集 EEG、不做解码、不实现 P300 行列闪烁；它提供 BCI 范式的共享框架、输入接口与 LSL 状态流，当前自带 web-grid 与 center-out 两个范式。
 
 ## 参考
 

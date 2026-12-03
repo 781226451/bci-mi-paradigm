@@ -469,11 +469,11 @@ def test_import_experiment_and_device_files(station) -> None:
     assert draft.sources["blocks"].text() == "default"
 
     result = station.import_config(
-        "dev.toml", b'lsl = true\n[reward_devices.serial]\nport = "COM8"\n'
+        "dev.toml", b'lsl_state = true\n[reward_devices.serial]\nport = "COM8"\n'
     )
     assert result["kind"] == "device"
     draft = station.draft
-    assert draft.config.lsl is True
+    assert draft.config.lsl_state is True
     assert draft.config.device("reward")["port"] == "COM8"
     assert draft.sources["reward_devices.serial.port"].text() == "import:dev"
     assert draft.config.rows == 9  # the earlier import stays
@@ -482,7 +482,7 @@ def test_import_experiment_and_device_files(station) -> None:
 
 def test_import_rejects_bad_files(station) -> None:
     with pytest.raises(ConfigError, match="mixes"):
-        station.import_config("mixed.toml", b"rows = 9\nlsl = true\n")
+        station.import_config("mixed.toml", b"rows = 9\nlsl_state = true\n")
     with pytest.raises(ConfigError, match="unknown"):
         station.import_config("unknown.toml", b"no_such_field = 9\n")
     with pytest.raises(ConfigError):
@@ -499,7 +499,7 @@ def test_import_rejects_bad_files(station) -> None:
     assert station.draft is station.base
 
     status, payload = _post(
-        station, "/api/config/import", {"filename": "mixed.toml", "content": "rows = 9\nlsl = true\n"}
+        station, "/api/config/import", {"filename": "mixed.toml", "content": "rows = 9\nlsl_state = true\n"}
     )
     assert status == 400 and "mixes" in payload["error"]
     status, payload = _post(station, "/api/config/import", {"filename": "x.toml"})
@@ -532,7 +532,7 @@ def test_reset_restores_the_base_after_a_run(station) -> None:
 
 def test_export_formats_round_trip(station, tmp_path) -> None:
     edits = {
-        "values": {"rows": 6, "lsl": True},
+        "values": {"rows": 6, "lsl_state": True},
         "devices": {"reward": {"serial": {"port": "COM5"}}},
     }
     name, text = station.export_config(edits, "experiment")
@@ -540,12 +540,12 @@ def test_export_formats_round_trip(station, tmp_path) -> None:
     experiment = tomllib.loads(text)
     assert experiment["rows"] == 6
     assert experiment["dashboard_port"] == 8765  # startup settings belong here
-    assert "lsl" not in experiment and "reward_devices" not in experiment
+    assert "lsl_state" not in experiment and "reward_devices" not in experiment
 
     name, text = station.export_config(edits, "device")
     assert name == "devices.toml"
     devices = tomllib.loads(text)
-    assert devices["lsl"] is True
+    assert devices["lsl_state"] is True
     assert devices["reward_devices"]["serial"]["port"] == "COM5"
     assert "rows" not in devices
 
@@ -584,11 +584,11 @@ def test_export_formats_round_trip(station, tmp_path) -> None:
 
 def test_export_over_http(station) -> None:
     status, body, headers = _post_raw(
-        station, "/api/config/export?format=device", {"values": {"lsl": True}}
+        station, "/api/config/export?format=device", {"values": {"lsl_state": True}}
     )
     assert status == 200
     assert 'filename="devices.toml"' in headers["Content-Disposition"]
-    assert tomllib.loads(body.decode("utf-8"))["lsl"] is True
+    assert tomllib.loads(body.decode("utf-8"))["lsl_state"] is True
     status, body, _ = _post_raw(station, "/api/config/export?format=nope")
     assert status == 400
     status, body, _ = _post_raw(station, "/api/config/export", {"values": {"rows": 1}})
@@ -912,10 +912,8 @@ def test_lsl_state_rejects_bad_rate(station) -> None:
     status, payload = _post(station, "/api/start", {"values": {"lsl_state_rate": 0.1}})
     assert status == 400
     assert payload["field"] == "lsl_state_rate"
-    status, payload = _post(
-        station, "/api/start", {"values": {"lsl_state_stream": "BcimiMarkers"}}
-    )
-    assert status == 400 and "lsl_state_stream" in payload["error"]
+    status, payload = _post(station, "/api/start", {"values": {"lsl_state_stream": " "}})
+    assert status == 400 and payload["field"] == "lsl_state_stream"
 
 
 def test_lsl_state_defaults_come_from_config() -> None:
@@ -1014,7 +1012,7 @@ def test_lsl_snapshot_tracks_the_run(station) -> None:
     assert doc["target"]["label"] == "r2c5"
     assert (doc["hits"], doc["timeouts"], doc["misclicks"]) == (1, 1, 2)
     assert doc["subject"] == "s9"
-    assert doc["event_markers"] is False
+    assert "event_markers" not in doc
     station._end_run(station._current["id"], "aborted")
     assert station.lsl_snapshot()["status"] == "idle"
 

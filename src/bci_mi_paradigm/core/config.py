@@ -6,7 +6,8 @@ declaration.  The CLI, the web form, file scopes and value checks are all
 generated from these declarations (see :mod:`.params`).
 
 This module holds only what every paradigm inherits: session identity, block
-flow, display, input selection, markers, reward and the web panel.  A paradigm
+flow, display, input selection, the LSL state stream, reward and the web
+panel.  A paradigm
 subclasses :class:`BaseConfig` with its own design fields.
 
 Device-private parameters (serial ports, joystick speed, ...) are not fields
@@ -75,7 +76,7 @@ def normalize_config_text(value: object, name: str) -> str:
 _SESSION_GROUP = "会话"
 _DISPLAY = "显示"
 _INPUT = "输入"
-_MARKERS = "标记"
+_LSL = "LSL 状态流"
 _REWARD_DEVICE = "奖励设备"
 _REWARD_POLICY = "奖励策略"
 
@@ -174,27 +175,19 @@ class BaseConfig:
         help="close automatically 2.5 s after the final screen",
     )
 
-    # --- event markers and the LSL state stream ---------------------------
-    lsl: bool = param(
-        False, scope=DEVICE, replay=HOST,
-        form=Form("发布 LSL 标记", _MARKERS), help="publish an LSL marker stream",
-    )
-    lsl_stream: str = param(
-        "BcimiMarkers", scope=DEVICE, replay=HOST, pattern=NON_BLANK,
-        form=Form("标记流名称", _MARKERS), help="LSL marker stream name",
-    )
+    # --- the LSL state stream ---------------------------------------------
     lsl_state: bool = param(
         False, scope=DEVICE, replay=HOST,
-        form=Form("发布 LSL 状态流", _MARKERS, hint="仅在面板运行实验时发布"),
+        form=Form("发布 LSL 状态流", _LSL, hint="仅在面板运行实验时发布"),
         help="publish the LSL state stream while a panel session runs",
     )
     lsl_state_stream: str = param(
         "BcimiState", scope=DEVICE, replay=HOST, pattern=NON_BLANK,
-        form=Form("状态流名称", _MARKERS), help="LSL state stream name",
+        form=Form("状态流名称", _LSL), help="LSL state stream name",
     )
     lsl_state_rate: float = param(
         10.0, scope=DEVICE, replay=HOST, min=0.5, max=100,
-        form=Form("状态流频率 (Hz)", _MARKERS, step=0.5),
+        form=Form("状态流频率 (Hz)", _LSL, step=0.5),
         help="LSL state snapshots per second",
     )
 
@@ -247,9 +240,11 @@ class BaseConfig:
 
     # ------------------------------------------------------------------
     def validate_relations(self) -> None:
-        """Cross-field rules; single values are checked by their declaration."""
-        if self.lsl_state_stream == self.lsl_stream:
-            raise ValueError("lsl_state_stream must differ from lsl_stream")
+        """Cross-field rules; single values are checked by their declaration.
+
+        The shared fields have none; paradigms override this for their own.
+        """
+        return None
 
     # ------------------------------------------------------------------
     def device(self, family: str) -> Mapping[str, Any]:

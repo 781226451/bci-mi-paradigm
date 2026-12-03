@@ -34,7 +34,6 @@ from bci_mi_paradigm.paradigms.center_out.session import (
     TrialResult,
 )
 from bci_mi_paradigm.paradigms.center_out.settings import FORM_LAYOUT, TRIAL_FIELDS
-from bci_mi_paradigm.recording import markers
 from bci_mi_paradigm.recording.recorder import SessionRecorder
 from bci_mi_paradigm.reward.sink import OffRewardBackend
 from conftest import begin_run, make_config, make_resolved, make_station
@@ -437,46 +436,3 @@ def test_center_out_page_is_served_by_the_panel() -> None:
         assert payload["values"]["target_count"] == 8
     finally:
         station.close()
-
-
-class RecordingMarkerSink:
-    """Marker sink that remembers what the paradigm published."""
-
-    def __init__(self) -> None:
-        self.events: list[tuple[int, dict | None]] = []
-
-    def send(self, code: int, *, t: float | None = None, detail: dict | None = None) -> None:
-        self.events.append((code, detail))
-
-    def close(self) -> None:
-        return None
-
-
-def test_cue_and_go_are_published_as_markers() -> None:
-    config = make_config("center_out", selection="click")
-    field = Field.create(
-        1280,
-        800,
-        config.target_count,
-        ring_radius=config.ring_radius,
-        target_radius=config.target_radius,
-        start_radius=config.start_radius,
-    )
-    sink = RecordingMarkerSink()
-    reporter = Reporter(
-        config,
-        field,
-        marker_sink=sink,
-        reward_backend=OffRewardBackend(),
-    )
-    try:
-        target = Target(
-            index=1, target=field.targets[2], onset=1.0, start_px=(0.0, 0.0)
-        )
-        reporter.target_cue(1.1, block=1, target=target, cursor_px=(0.0, 0.0))
-        reporter.target_armed(1.5, block=1, target=target)
-        codes = [code for code, _ in sink.events]
-        assert codes == [markers.TARGET_ONSET, markers.TARGET_ARMED]
-        assert sink.events[1][1]["angle_deg"] == target.target.angle_deg
-    finally:
-        reporter.close()

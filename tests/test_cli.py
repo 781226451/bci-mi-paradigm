@@ -209,7 +209,7 @@ def test_export_writes_three_files_that_load_again(tmp_path: Path) -> None:
                  "--reward-serial-port", "COM9"]) == 0
     experiment = tomllib.loads((out / "experiment.toml").read_text(encoding="utf-8"))
     devices = tomllib.loads((out / "devices.toml").read_text(encoding="utf-8"))
-    assert experiment["rows"] == 5 and "lsl" not in experiment
+    assert experiment["rows"] == 5 and "lsl_state" not in experiment
     assert devices["reward_devices"]["serial"] == {"port": "COM9"}
     again = run_config(
         "--config", str(out / "experiment.toml"), "--device-config", str(out / "devices.toml")

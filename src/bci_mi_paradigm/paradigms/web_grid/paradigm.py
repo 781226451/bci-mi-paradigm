@@ -68,11 +68,10 @@ class WebGridParadigm:
     def preview(self, config: BaseConfig, path: Path) -> Path:
         import dataclasses
 
-        from ...recording.markers import NullMarkerSink
         from .runner import WebGridApp
 
         preview_config = dataclasses.replace(_grid_config(config), fullscreen=False)
-        app = WebGridApp(preview_config, recorder=None, marker_sink=NullMarkerSink())
+        app = WebGridApp(preview_config, recorder=None)
         try:
             return app.render_preview(path)
         finally:

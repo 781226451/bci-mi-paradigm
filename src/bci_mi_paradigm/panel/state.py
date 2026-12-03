@@ -606,7 +606,6 @@ class Station:
         """The JSON document published on the LSL state stream."""
         with self._cond:
             session = dict(self._session)
-            config = session.get("config") or {}
             progress = session.get("progress") or {}
             target = session.get("target") or None
             return {
@@ -630,7 +629,6 @@ class Station:
                 "timeouts": self._lsl_counts["timeouts"],
                 "misclicks": self._lsl_counts["misclicks"],
                 "last_trial": self._trials[-1] if self._trials else None,
-                "event_markers": bool(config.get("lsl")),
                 "final": bool(final),
             }
 

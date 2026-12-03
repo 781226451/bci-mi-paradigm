@@ -1,7 +1,7 @@
 # Deterministic device settings for the Playwright control-panel tests.
 # Keep this file stable: the e2e tests assert that source badges point at it.
 
-lsl = false
+lsl_state = false
 
 [input_devices.joystick]
 port = "COM_TEST"

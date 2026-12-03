@@ -67,7 +67,7 @@ test.describe("control panel shell", () => {
       String(PARADIGM.intField.value),
     );
     for (const name of ["lsl_state", "lsl_state_stream", "lsl_state_rate"]) {
-      await expect(page.locator(`[data-group=标记] [data-field=${name}]`)).toBeVisible();
+      await expect(page.locator(`[data-group="LSL 状态流"] [data-field=${name}]`)).toBeVisible();
     }
 
     // Device selections are labelled from the device-family schema.
@@ -89,7 +89,7 @@ test.describe("control panel shell", () => {
     await expect(page.locator("[data-field=blocks] .source")).toHaveCount(0); // program default
     await expect(page.locator("[data-field=reward_magnitude] .source")).toHaveText("设备默认");
 
-    const lsl = page.locator("[data-field=lsl] .source");
+    const lsl = page.locator("[data-field=lsl_state] .source");
     await expect(lsl).toHaveText("设备配置");
     await expect(lsl).toHaveAttribute("title", /device\.toml/);
 
@@ -424,7 +424,7 @@ test.describe("control panel shell", () => {
     await page.locator("[data-action=import-file]").setInputFiles({
       name: "mixed.toml",
       mimeType: "text/plain",
-      buffer: Buffer.from(`${name} = 6\nlsl = true\n`),
+      buffer: Buffer.from(`${name} = 6\nlsl_state = true\n`),
     });
     await expect(page.locator(".n-alert")).toContainText("无法导入 mixed.toml");
     await expect(field.locator("input")).toHaveValue("5");
@@ -469,7 +469,7 @@ test.describe("control panel shell", () => {
     const status = page.locator("[data-lsl=status]");
     await expect(status).toContainText("下次运行不发布状态流");
     await expect(page.locator("[data-lsl=toggle]")).toBeDisabled();
-    await expect(page.getByText("空闲时由“标记”组", { exact: false })).toBeVisible();
+    await expect(page.getByText("空闲时由“LSL 状态流”组", { exact: false })).toBeVisible();
 
     await toggle(page, "lsl_state", true);
     await expect(status).toContainText("下次运行时打开 E2EState @ 25 Hz");

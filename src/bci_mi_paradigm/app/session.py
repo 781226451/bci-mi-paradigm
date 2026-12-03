@@ -10,8 +10,8 @@ The order is fixed and shared by the command line and the web panel:
 4. write ``code_version.json``, attach ``session.log`` and open the CSV files;
 5. tell the monitor the session started (the panel opens its LSL state
    stream here);
-6. run the paradigm, which opens the window, input, reward backend and marker
-   stream and reports ``window_opened`` / ``startup_failed`` events.
+6. run the paradigm, which opens the window, input and reward backend and
+   reports ``window_opened`` / ``startup_failed`` events.
 
 Any failure after step 3 leaves the snapshot in place.
 """
@@ -181,6 +181,6 @@ def _log_start(
         "subject={} session={} {}", config.subject, session_id, paradigm.describe(config)
     )
     logger.info("{}", input_summary(config))
-    if config.lsl:
-        logger.info("LSL marker stream: {}", config.lsl_stream)
+    if config.lsl_state:
+        logger.info("LSL state stream: {} @ {} Hz", config.lsl_state_stream, config.lsl_state_rate)
     logger.info("saving to {}", data_dir)

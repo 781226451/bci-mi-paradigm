@@ -210,7 +210,7 @@ sequenceDiagram
     Mon-->>Mon: 按 lsl_state 打开 LSL 状态流
     S->>Run: paradigm.run(config, recorder, monitor)
     Run->>Rec: recorder.clock = PsychoPy 时钟
-    Run->>Run: 打开窗口 / 输入 / 奖励 / 标记流
+    Run->>Run: 打开窗口 / 输入 / 奖励
     Run->>Rec: window_opened，失败时 startup_failed(stage)
     Run->>Rec: 试次与事件
     Run->>Rec: summary.json（引用快照文件名与 sha256）

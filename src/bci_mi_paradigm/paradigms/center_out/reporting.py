@@ -1,4 +1,4 @@
-"""All center-out session output in one place: files, markers and live panel."""
+"""All center-out session output in one place: files and the live panel."""
 
 from __future__ import annotations
 
@@ -7,20 +7,6 @@ from typing import Any
 from loguru import logger
 
 from ...core.monitor import NullMonitor, SessionMonitor
-from ...recording.markers import (
-    BLOCK_END,
-    BLOCK_START,
-    HIT,
-    MISCLICK,
-    SESSION_ABORT,
-    SESSION_END,
-    SESSION_START,
-    TARGET_ARMED,
-    TARGET_ONSET,
-    TIMEOUT,
-    MarkerSink,
-    NullMarkerSink,
-)
 from ...recording.recorder import SessionRecorder
 from ...reward.sink import DeliveryReport, RewardBackend, build_reward_backend
 from ...reward.system import RewardRecord, RewardState, RewardSystem
@@ -88,14 +74,12 @@ class Reporter:
         config: CenterOutConfig,
         field_geometry: Field,
         recorder: SessionRecorder | None = None,
-        marker_sink: MarkerSink | None = None,
         monitor: SessionMonitor | None = None,
         reward_backend: RewardBackend | None = None,
     ) -> None:
         self.cfg = config
         self.field = field_geometry
         self.rec = recorder
-        self.markers = marker_sink or NullMarkerSink()
         self.monitor = monitor or NullMonitor()
         backend = reward_backend or build_reward_backend(
             config, recorder.dir if recorder is not None else None
@@ -155,9 +139,6 @@ class Reporter:
 
     def run_start(self, now: float, block: int) -> None:
         if block == 1:
-            self.markers.send(
-                SESSION_START, t=now, detail={"subject": self.cfg.subject}
-            )
             self._event(
                 "run_start",
                 now,
@@ -170,7 +151,6 @@ class Reporter:
             )
 
     def block_start(self, now: float, block: int) -> None:
-        self.markers.send(BLOCK_START, t=now, detail={"block": block})
         self._event(
             "block_start", now, detail={"block": block, "trials": self.cfg.trials}
         )
@@ -178,9 +158,6 @@ class Reporter:
     def block_end(
         self, now: float, block: int, result: dict[str, Any], *, aborted: bool
     ) -> None:
-        self.markers.send(
-            BLOCK_END, t=now, detail={"block": block, "hits": result["hits"]}
-        )
         self._event(
             "block_end",
             now,
@@ -233,17 +210,6 @@ class Reporter:
                 "target_px": [round(v, 1) for v in ring_target.centre_px],
             },
         )
-        self.markers.send(
-            TARGET_ONSET,
-            t=now,
-            detail={
-                "block": block,
-                "target_index": ring_target.index,
-                "angle_deg": round(ring_target.angle_deg, 2),
-                "x_px": round(ring_target.centre_px[0], 1),
-                "y_px": round(ring_target.centre_px[1], 1),
-            },
-        )
 
     def target_armed(self, now: float, *, block: int, target: Target) -> None:
         self._event(
@@ -254,15 +220,6 @@ class Reporter:
                 "block": block,
                 "target_index": target.target.index,
                 "target_label": target.target.label,
-            },
-        )
-        self.markers.send(
-            TARGET_ARMED,
-            t=now,
-            detail={
-                "block": block,
-                "target_index": target.target.index,
-                "angle_deg": round(target.target.angle_deg, 2),
             },
         )
 
@@ -295,11 +252,6 @@ class Reporter:
             return False
         if click.correct:
             return False
-        self.markers.send(
-            MISCLICK,
-            t=click.time,
-            detail={"button": click.button, "target_index": click.target_index},
-        )
         return True
 
     def trial(self, trial: TrialResult, *, block: int) -> None:
@@ -348,16 +300,6 @@ class Reporter:
                     if trial.path_efficiency is not None
                     else None
                 ),
-            },
-        )
-        self.markers.send(
-            HIT if trial.correct else TIMEOUT,
-            t=trial.offset,
-            detail={
-                "block": block,
-                "target_index": trial.target_index,
-                "angle_deg": round(trial.angle_deg, 1),
-                "rt": round(trial.rt, 4),
             },
         )
 
@@ -442,11 +384,6 @@ class Reporter:
                 "mean_rt_s": summary["mean_rt_s"],
             },
         )
-        self.markers.send(
-            SESSION_ABORT if aborted else SESSION_END,
-            t=now,
-            detail={"attempts": summary["attempts"], "hits": summary["hits"]},
-        )
         self.monitor.update(
             phase="done",
             aborted=bool(aborted),
@@ -467,10 +404,6 @@ class Reporter:
         )
 
     def close(self) -> None:
-        try:
-            self.markers.close()
-        except Exception:  # noqa: BLE001 - teardown must not fail
-            logger.exception("error closing event markers")
         try:
             self.reward_system.close(aborted=True)
         except Exception:  # noqa: BLE001 - teardown must not fail

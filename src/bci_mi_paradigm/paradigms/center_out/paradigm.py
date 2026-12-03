@@ -64,18 +64,15 @@ class CenterOutParadigm:
     ) -> dict[str, Any]:
         from .runner import run_center_out_session
 
-        return run_center_out_session(
-            _center_config(config), recorder, monitor=monitor
-        )
+        return run_center_out_session(_center_config(config), recorder, monitor=monitor)
 
     def preview(self, config: BaseConfig, path: Path) -> Path:
         import dataclasses
 
-        from ...recording.markers import NullMarkerSink
         from .runner import CenterOutApp
 
         preview_config = dataclasses.replace(_center_config(config), fullscreen=False)
-        app = CenterOutApp(preview_config, recorder=None, marker_sink=NullMarkerSink())
+        app = CenterOutApp(preview_config, recorder=None)
         try:
             return app.render_preview(path)
         finally:

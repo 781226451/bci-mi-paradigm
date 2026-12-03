@@ -72,7 +72,7 @@ def _epilog(prog: str) -> str:
 examples:
   uv run {prog}                                   # open the panel, set params, start
   uv run {prog} run --run-now --input demo --auto-exit
-  uv run {prog} run --no-dashboard --input mouse --lsl
+  uv run {prog} run --no-dashboard --input mouse
   uv run {prog} run --input joystick --input-joystick-port COM4
   uv run {prog} run --config EXP.toml --device-config DEVICES.toml
   uv run {prog} replay data/sub-01/ses-X/session-config.toml --reward-serial-port COM5

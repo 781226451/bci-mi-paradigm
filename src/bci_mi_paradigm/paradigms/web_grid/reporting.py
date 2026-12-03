@@ -1,8 +1,8 @@
-"""All session output in one place: data files, event markers, live monitor.
+"""All session output in one place: data files and the live monitor.
 
 The runner decides *what* happens; :class:`Reporter` decides what to write
-where.  Keeping this at one boundary means the CSV columns, the LSL marker
-codes and the web panel payload can never drift apart.
+where.  Keeping this at one boundary means the CSV columns and the web panel
+payload can never drift apart.
 """
 
 from __future__ import annotations
@@ -12,19 +12,6 @@ from typing import Any
 from loguru import logger
 
 from ...core.monitor import NullMonitor, SessionMonitor
-from ...recording.markers import (
-    BLOCK_END,
-    BLOCK_START,
-    HIT,
-    MISCLICK,
-    SESSION_ABORT,
-    SESSION_END,
-    SESSION_START,
-    TARGET_ONSET,
-    TIMEOUT,
-    MarkerSink,
-    NullMarkerSink,
-)
 from ...recording.recorder import SessionRecorder
 from ...reward.sink import DeliveryReport, RewardBackend, build_reward_backend
 from ...reward.system import RewardRecord, RewardState, RewardSystem
@@ -69,7 +56,6 @@ class Reporter:
         config: WebGridConfig,
         layout: Layout,
         recorder: SessionRecorder | None = None,
-        marker_sink: MarkerSink | None = None,
         monitor: SessionMonitor | None = None,
         reward_backend: RewardBackend | None = None,
     ) -> None:
@@ -84,7 +70,6 @@ class Reporter:
                     f"columns ({', '.join(missing)}); pass "
                     "trial_fields=<paradigm>.trial_fields"
                 )
-        self.markers = marker_sink or NullMarkerSink()
         self.monitor = monitor or NullMonitor()
         backend = reward_backend or build_reward_backend(
             config, recorder.dir if recorder is not None else None
@@ -151,9 +136,6 @@ class Reporter:
 
     def run_start(self, now: float, block: int) -> None:
         if block == 1:
-            self.markers.send(
-                SESSION_START, t=now, detail={"subject": self.cfg.subject}
-            )
             self._event(
                 "run_start",
                 now,
@@ -167,7 +149,6 @@ class Reporter:
             )
 
     def block_start(self, now: float, block: int) -> None:
-        self.markers.send(BLOCK_START, t=now, detail={"block": block})
         self._event(
             "block_start", now, detail={"block": block, "trials": self.cfg.trials}
         )
@@ -175,9 +156,6 @@ class Reporter:
     def block_end(
         self, now: float, block: int, result: dict[str, Any], *, aborted: bool
     ) -> None:
-        self.markers.send(
-            BLOCK_END, t=now, detail={"block": block, "hits": result["hits"]}
-        )
         self._event(
             "block_end",
             now,
@@ -227,17 +205,6 @@ class Reporter:
                 "required_button": target.required_button,
             },
         )
-        self.markers.send(
-            TARGET_ONSET,
-            t=now,
-            detail={
-                "block": block,
-                "target_index": target.index,
-                "row": target.cell.row + 1,
-                "col": target.cell.col + 1,
-                "required_button": target.required_button,
-            },
-        )
 
     def click(self, click: ClickEvent, *, target: Target | None) -> bool:
         """Record one click; return True when it counts as a misclick."""
@@ -272,14 +239,6 @@ class Reporter:
             return False
         if click.correct:
             return False
-        self.markers.send(
-            MISCLICK,
-            t=click.time,
-            detail={
-                "button": click.button,
-                "required_button": target.required_button if target else None,
-            },
-        )
         return True
 
     def trial(self, trial: TrialResult, *, block: int) -> None:
@@ -326,18 +285,6 @@ class Reporter:
                     if trial.path_efficiency is not None
                     else None
                 ),
-            },
-        )
-        self.markers.send(
-            HIT if trial.correct else TIMEOUT,
-            t=trial.offset,
-            detail={
-                "block": block,
-                "target_index": trial.index,
-                "row": trial.cell.row + 1,
-                "col": trial.cell.col + 1,
-                "required_button": trial.required_button,
-                "rt": round(trial.rt, 4),
             },
         )
 
@@ -422,11 +369,6 @@ class Reporter:
                 "bps": round(summary["bps"], 4),
             },
         )
-        self.markers.send(
-            SESSION_ABORT if aborted else SESSION_END,
-            t=now,
-            detail={"attempts": summary["attempts"], "hits": summary["hits"]},
-        )
         # Setting phase=done is what tells the web panel that the end screen
         # is up (it uses that instant to close the LSL state stream).
         self.monitor.update(
@@ -447,10 +389,6 @@ class Reporter:
         )
 
     def close(self) -> None:
-        try:
-            self.markers.close()
-        except Exception:  # noqa: BLE001 - teardown must not fail
-            logger.exception("error closing event markers")
         try:
             self.reward_system.close(aborted=True)
         except Exception:  # noqa: BLE001 - teardown must not fail

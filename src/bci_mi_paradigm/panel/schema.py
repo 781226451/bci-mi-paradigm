@@ -18,7 +18,7 @@ from ..core.paradigm import Paradigm
 from ..core.params import config_params
 
 SESSION_GROUP = "会话"
-BASE_GROUPS: tuple[str, ...] = ("奖励设备", "奖励策略", "输入", "显示", "标记")
+BASE_GROUPS: tuple[str, ...] = ("奖励设备", "奖励策略", "输入", "显示", "LSL 状态流")
 
 
 def form_groups(paradigm: Paradigm) -> list[tuple[str, list[str]]]:

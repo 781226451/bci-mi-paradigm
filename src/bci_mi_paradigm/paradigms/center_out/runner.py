@@ -22,7 +22,6 @@ from ...core.i18n import Strings
 from ...core.monitor import NullMonitor, SessionMonitor
 from ...presentation.themes import get_theme
 from ...presentation.window import create_window, window_state
-from ...recording.markers import MarkerSink, build_marker_sink
 from ...recording.recorder import startup_stage
 from ...velocity_inputs.router import InputReader
 from .config import CenterOutConfig
@@ -58,7 +57,6 @@ class CenterOutApp:
         self,
         config: CenterOutConfig,
         recorder: Any | None = None,
-        marker_sink: MarkerSink | None = None,
         monitor: SessionMonitor | None = None,
     ) -> None:
         self.cfg = config
@@ -114,7 +112,6 @@ class CenterOutApp:
                     config,
                     self.field,
                     recorder=recorder,
-                    marker_sink=marker_sink,
                     monitor=self.monitor,
                 )
         except BaseException:
@@ -626,18 +623,7 @@ def run_center_out_session(
     monitor: SessionMonitor | None = None,
 ) -> dict[str, Any]:
     """Run one center-out session and return its summary."""
-    with startup_stage(recorder, "markers"):
-        marker_sink = build_marker_sink(config)
-    try:
-        app = CenterOutApp(
-            config,
-            recorder=recorder,
-            marker_sink=marker_sink,
-            monitor=monitor,
-        )
-    except BaseException:
-        marker_sink.close()
-        raise
+    app = CenterOutApp(config, recorder=recorder, monitor=monitor)
     try:
         app.run()
     finally:

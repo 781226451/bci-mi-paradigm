@@ -93,7 +93,12 @@ const info = computed(() => {
     ["选择方式", String(config.selection ?? "–")],
     ["Trial 间休息", `${fmt(config.iti)} s`],
     ["Block 间休息", `${fmt(config.block_rest, 1)} s`],
-    ["LSL 标记", config.lsl ? String(config.lsl_stream ?? "") : "关闭"],
+    [
+      "LSL 状态流",
+      config.lsl_state
+        ? `${String(config.lsl_state_stream ?? "")} @ ${String(config.lsl_state_rate ?? "")} Hz`
+        : "关闭",
+    ],
     ["奖励", sessionDevice("reward")],
     ["数据目录", String(station.state.data_dir ?? "–")],
     ["错误", String(station.state.error ?? "–")],

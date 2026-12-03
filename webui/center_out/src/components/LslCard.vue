@@ -7,7 +7,8 @@ import { setLsl } from "@/stores/lsl";
 import { station } from "@/stores/station";
 
 // While a run is active the stream can be switched live; while idle it is
-// configured by the form fields of the 标记 group and opens with the next run.
+// configured by the form fields of the “LSL 状态流” group and opens with the
+// next run.
 const message = ref("");
 const busy = ref(false);
 
@@ -59,7 +60,7 @@ async function toggle(): Promise<void> {
       </n-button>
     </div>
     <div v-if="!running" class="note">
-      空闲时由“标记”组的“发布 LSL 状态流 / 状态流名称 / 状态流频率”控制；运行中可在此实时开关。
+      空闲时由“LSL 状态流”组的“发布 LSL 状态流 / 状态流名称 / 状态流频率”控制；运行中可在此实时开关。
     </div>
     <div v-if="status?.error" class="error">{{ status.error }}</div>
     <div v-if="message" class="error">{{ message }}</div>

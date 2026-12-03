@@ -42,8 +42,9 @@ export interface ExperimentConfigView {
   /** device kind -> parameters (only configured devices). */
   input_devices?: Record<string, Record<string, unknown>>;
   reward_devices?: Record<string, Record<string, unknown>>;
-  lsl?: boolean;
-  lsl_stream?: string;
+  lsl_state?: boolean;
+  lsl_state_stream?: string;
+  lsl_state_rate?: number;
   [key: string]: unknown;
 }
 

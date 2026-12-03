@@ -355,9 +355,9 @@ class SessionRecorder:
 def startup_stage(recorder: SessionRecorder | None, stage: str) -> Iterator[None]:
     """Record ``startup_failed`` with ``stage`` when opening a component fails.
 
-    The paradigm runners open the window, input device, reward backend and
-    marker stream; wrapping each in this context manager tells the session's
-    ``events.csv`` which one could not be opened.
+    The paradigm runners open the window, input device and reward backend;
+    wrapping each in this context manager tells the session's ``events.csv``
+    which one could not be opened.
     """
     try:
         yield

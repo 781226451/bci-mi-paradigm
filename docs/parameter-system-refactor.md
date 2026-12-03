@@ -32,7 +32,7 @@
 
 | 现象 | 原因 |
 | --- | --- |
-| `fullscreen = "no"`、`lsl = "false"`、`blocks = 3.7`、`seed = "abc"` 都能通过验证 | `read_config_table` 只检查字段名，随后直接调用 `dataclasses.replace` |
+| `fullscreen = "no"`、`lsl_state = "false"`、`blocks = 3.7`、`seed = "abc"` 都能通过验证 | `read_config_table` 只检查字段名，随后直接调用 `dataclasses.replace` |
 | WebUI 把 `"false"` 转成 `True`，把 3.7 截断为 3 | `coerce_params` 使用 `bool(raw)` 和 `int(raw)` |
 | CLI 只指定 `--reward serial` 时，快照中的设备配置为空 | `resolve_reward_config` 只回填输入中已有的设备键 |
 | 普通实验 TOML 的路径没有保存 | CLI 只给设备文件填写 `config_files` |
@@ -148,7 +148,7 @@ class JoystickVelocitySource: ...
 - 每个输入源注册一个选项构造函数 `build_options(params, config)`，取代 `router.py` 中按设备名分支的代码。它需要同时接收配置对象，因为部分选项来自普通字段：例如 `mouse` 的可见性取自 `hide_cursor`，`joystick` 的 `address = 0` 要转换为 `None`。
 - 每个输入源注册时还提供显示用的标签和按语言的摘要模板（如 `{"zh": "输入：串口摇杆（{port}）", "en": …}`，占位符取自设备参数）。以下按输入方式写死的代码改为读取注册信息：`web_grid/stimuli.py` 与 `center_out/stimuli.py` 中的说明文字字典、`core/i18n.py` 中的 `mode_*` 文案、`app/cli.py` 中按输入方式分支的日志、`InputDevice.vue` 中按模式写的摘要与校验。否则新增输入方式时，说明画面会因字典查不到键而抛出 `KeyError`。
 
-LSL 标记流与状态流（`lsl`、`lsl_stream`、`lsl_state`、`lsl_state_stream`、`lsl_state_rate`）不涉及设备选择，保留为平铺的 `DEVICE` 字段。
+LSL 状态流（`lsl_state`、`lsl_state_stream`、`lsl_state_rate`）不涉及设备选择，保留为平铺的 `DEVICE` 字段。（LSL 事件标记流 `lsl`、`lsl_stream` 已在后续移除。）
 
 ### 4.3 从声明生成
 
@@ -163,7 +163,7 @@ LSL 标记流与状态流（`lsl`、`lsl_stream`、`lsl_state`、`lsl_state_stre
 
 字段声明只描述字段本身，分组和顺序由布局决定。`blocks`、`block_rest`、`max_seconds`、`countdown_seconds`、`seed`、`require_clean_git` 等共享字段由各范式放进自己的“实验设计”“任务”分组，因此：
 
-- 框架提供共享分组的布局（会话、奖励设备、奖励策略、输入、显示、标记）。声明中带默认分组的字段，按声明顺序进入这些分组。
+- 框架提供共享分组的布局（会话、奖励设备、奖励策略、输入、显示、LSL 状态流）。声明中带默认分组的字段，按声明顺序进入这些分组。
 - 范式的 `form_layout` 按显示顺序列出自己的分组及其中的字段，其中可以包含共享字段和范式字段。
 - 生成器检查：每个带 `form` 的字段恰好出现在一个分组中；布局中引用的字段必须存在。
 
@@ -267,10 +267,10 @@ class ResolvedConfig:
 | 类别 | 普通字段 | 设备参数 | 重跑时 |
 | --- | --- | --- | --- |
 | `CONDITION` 实验条件 | 范式设计字段、block 流程、`seed`、`input`、`reward`、奖励策略与强度、主题、语言、字体、窗口模式与尺寸、`hide_cursor` | `demo.speed`；`joystick.speed`、`speed_factor`、`invert_x`、`invert_y`、`stale_after`；`lsl.stale_after` | 锁定 |
-| `HOST` 主机与运行 | `screen`、`dashboard*`、`auto_exit`、`require_clean_git`、LSL 标记流与状态流字段 | `joystick.port`、`baud`、`address`；`lsl.stream`、`type`、`timeout`；`serial.port`、`baud`、`pin` | 允许 CLI 覆盖 |
+| `HOST` 主机与运行 | `screen`、`dashboard*`、`auto_exit`、`require_clean_git`、LSL 状态流字段 | `joystick.port`、`baud`、`address`；`lsl.stream`、`type`、`timeout`；`serial.port`、`baud`、`pin` | 允许 CLI 覆盖 |
 | `ARCHIVE` 归档 | `subject`、`session`、`output_dir` | — | 允许 CLI 覆盖 |
 
-划分原则：会改变被试所经历任务的参数属于 `CONDITION`；只与本机接线、端口、网络流名或运行方式有关的参数属于 `HOST`。LSL 标记流与状态流影响外部采集，不影响任务本身，因此归入 `HOST`。奖励引脚 `pin` 取决于接线，归入 `HOST`。
+划分原则：会改变被试所经历任务的参数属于 `CONDITION`；只与本机接线、端口、网络流名或运行方式有关的参数属于 `HOST`。LSL 状态流影响外部采集，不影响任务本身，因此归入 `HOST`。奖励引脚 `pin` 取决于接线，归入 `HOST`。
 
 ## 6. 文件格式
 
@@ -287,8 +287,7 @@ class ResolvedConfig:
 设备文件示例：
 
 ```toml
-lsl = false
-lsl_stream = "BcimiMarkers"
+lsl_state = false
 
 [input_devices.joystick]
 port = "COM4"
@@ -361,9 +360,9 @@ pin = 13
 3. 原子写入 `session-config.toml`。
 4. 写入 `code_version.json`（工作区不干净时另写 `code.diff`），挂载 `session.log`，打开各 CSV。
 5. 调用 `monitor.session_started(recorder)`。这是 `core/monitor.py` 中监视协议新增的钩子；面板在这里打开 LSL 状态流，取代现在 `Station._begin_run` 在录制器创建前打开发布器的做法。
-6. 调用 `paradigm.run(config, recorder, monitor)`。窗口、输入设备、奖励设备和 LSL 标记流仍由范式运行器打开，打开顺序不变；运行器内部不再调用 `resolve_reward_config`。
+6. 调用 `paradigm.run(config, recorder, monitor)`。窗口、输入设备和奖励设备仍由范式运行器打开，打开顺序不变；运行器内部不再调用 `resolve_reward_config`。
 
-范式运行器按阶段上报：打开窗口后写入 `window_opened`（`presentation` 不能导入 `recording`，因此由运行器写，不由窗口模块写）；任一组件打开失败时写入 `startup_failed`，`detail` 记录阶段（`window`、`input`、`reward`、`markers`）和错误。两个运行器通过 `recording` 中的同一个辅助函数完成这两件事。步骤 3 之后发生的失败都保留快照；失败发生在步骤 4 打开 `events.csv` 之前时，只写日志。
+范式运行器按阶段上报：打开窗口后写入 `window_opened`（`presentation` 不能导入 `recording`，因此由运行器写，不由窗口模块写）；任一组件打开失败时写入 `startup_failed`，`detail` 记录阶段（`window`、`input`、`reward`）和错误。两个运行器通过 `recording` 中的同一个辅助函数完成这两件事。步骤 3 之后发生的失败都保留快照；失败发生在步骤 4 打开 `events.csv` 之前时，只写日志。
 
 ### 7.2 运行中变化
 

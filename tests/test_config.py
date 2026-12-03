@@ -102,7 +102,7 @@ def test_declared_ranges_patterns_and_choices_are_enforced() -> None:
         {"seed": -1},
         {"window_width": 320},
         {"subject": "bad label"},
-        {"lsl_stream": "  "},
+        {"lsl_state_stream": "  "},
         {"selection": "hover"},
         {"input": "trackpad"},
         {"reward": "pump"},
@@ -121,8 +121,13 @@ def test_errors_name_the_path_and_the_origin() -> None:
 def test_cross_field_rules_still_apply() -> None:
     with pytest.raises(ConfigError, match="trial_timeout"):
         make_config(selection="dwell", dwell_time=2.0, trial_timeout=1.0)
-    with pytest.raises(ConfigError, match="lsl_state_stream"):
-        make_config(lsl_stream="Same", lsl_state_stream="Same")
+
+
+def test_the_removed_marker_stream_keys_are_unknown() -> None:
+    # The LSL event-marker stream was removed without a compatibility shim.
+    for key, value in (("lsl", True), ("lsl_stream", "BcimiMarkers")):
+        with pytest.raises(ConfigError, match="unknown configuration key"):
+            make_config(**{key: value})
 
 
 # --- resolver --------------------------------------------------------------
@@ -205,7 +210,7 @@ def test_magnitude_default_follows_the_selected_device() -> None:
 
 def test_layer_scopes_reject_misplaced_fields() -> None:
     with pytest.raises(ConfigError, match="device"):
-        resolve(GRID, FAMILIES, [Layer("config", {"lsl": True}, "exp.toml",
+        resolve(GRID, FAMILIES, [Layer("config", {"lsl_state": True}, "exp.toml",
                                        frozenset({"experiment", BOOTSTRAP}))])
     with pytest.raises(ConfigError, match="startup"):
         resolve(GRID, FAMILIES, [Layer(WEBUI, {"dashboard_port": 1}, "web form", PANEL_SCOPES)])
@@ -232,8 +237,8 @@ def test_a_base_keeps_its_sources_under_new_layers() -> None:
 def test_device_files_must_not_overlap(tmp_path: Path) -> None:
     first = tmp_path / "a.toml"
     second = tmp_path / "b.toml"
-    first.write_text("lsl = true\n", encoding="utf-8")
-    second.write_text("lsl = false\n", encoding="utf-8")
+    first.write_text("lsl_state = true\n", encoding="utf-8")
+    second.write_text("lsl_state = false\n", encoding="utf-8")
     with pytest.raises(ConfigError, match="both"):
         resolve(GRID, FAMILIES, [device_file_layer(first), device_file_layer(second)])
 
@@ -241,7 +246,7 @@ def test_device_files_must_not_overlap(tmp_path: Path) -> None:
 @pytest.mark.parametrize(
     ("body", "message"),
     [
-        ("lsl = true\n", "device"),
+        ("lsl_state = true\n", "device"),
         ("[input_devices.demo]\nspeed = 2.0\n", "device"),
         ("unknown_key = 1\n", "unknown"),
         ("[web_grid]\nrows = 3\n", "unknown"),
@@ -289,12 +294,12 @@ def test_shipped_examples_resolve() -> None:
 )
 def test_snapshot_round_trips_awkward_strings(tmp_path: Path, text: str) -> None:
     resolved = make_resolved(font=text.replace("\n", " ").strip() or "x",
-                             lsl_stream=text.replace("\n", "_"),
+                             lsl_state_stream=text.replace("\n", "_"),
                              output_dir=text.replace("\n", "_"))
     path = tmp_path / "session-config.toml"
     write_session_config(path, resolved, {"kind": "session", "id": "x"})
     document = parse_session_document(path.read_bytes(), str(path))
-    assert document.config["lsl_stream"] == text.replace("\n", "_")
+    assert document.config["lsl_state_stream"] == text.replace("\n", "_")
     assert document.config["output_dir"] == text.replace("\n", "_")
 
 
@@ -350,13 +355,13 @@ def test_snapshots_leave_out_start_up_settings() -> None:
 def test_split_and_classify_tables() -> None:
     table = make_config(input="demo").to_dict()
     experiment, device = split_table(WebGridConfig, table)
-    assert "rows" in experiment and "dashboard" in experiment and "lsl" not in experiment
-    assert "lsl" in device and device["input_devices"] == {"demo": {"speed": 2.2}}
+    assert "rows" in experiment and "dashboard" in experiment and "lsl_state" not in experiment
+    assert "lsl_state" in device and device["input_devices"] == {"demo": {"speed": 2.2}}
     assert classify_table(WebGridConfig, experiment) == "experiment"
     assert classify_table(WebGridConfig, device) == "device"
     assert classify_table(WebGridConfig, {"config": {}}) == "session"
     with pytest.raises(ConfigError, match="mixes"):
-        classify_table(WebGridConfig, {"rows": 3, "lsl": True})
+        classify_table(WebGridConfig, {"rows": 3, "lsl_state": True})
 
 
 def test_serial_ports_with_surrounding_whitespace_are_rejected() -> None:
@@ -435,7 +440,7 @@ def test_every_source_kind_is_one_the_system_produces(tmp_path: Path) -> None:
     experiment = tmp_path / "exp.toml"
     experiment.write_text("rows = 5" + chr(10), encoding="utf-8")
     devices = tmp_path / "devices.toml"
-    devices.write_text("lsl = true" + chr(10), encoding="utf-8")
+    devices.write_text("lsl_state = true" + chr(10), encoding="utf-8")
     run = resolve(GRID, FAMILIES, [
         experiment_file_layer(experiment),
         device_file_layer(devices),

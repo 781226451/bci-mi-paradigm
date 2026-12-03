@@ -83,9 +83,9 @@
 | --- | --- | --- | --- |
 | `configs/velocity_input.toml` | `velocity_inputs/`（demo / joystick / lsl） | `demo_speed`、`joystick_*`、`lsl_velocity_*` | 11 |
 | `configs/reward.toml` | `reward/`（后端编码/接线） | `reward_port`、`reward_baud`、`reward_pin` | 3 |
-| `configs/lsl_outputs.toml` | `recording/lsl.py`、`recording/markers.py`、`panel/lsl_state.py` | `lsl`、`lsl_stream`、`lsl_state*` | 5 |
+| `configs/lsl_outputs.toml` | `recording/lsl.py`、`panel/lsl_state.py` | `lsl_state*` | 3 |
 
-合计 19 个设备键，正好等于 `DEVICE_FIELDS`。
+合计 17 个设备键，正好等于 `DEVICE_FIELDS`。
 
 > 奖励协议字段（`reward`、`reward_policy`、`reward_ratio`、`reward_magnitude`、
 > `reward_unit`）属于 **experiment**，放在 `--config` / 场景文件；设备文件只保留
@@ -98,7 +98,7 @@ configs/joystick.toml           6 个 joystick_* 键
 configs/lsl_velocity.toml       4 个 lsl_velocity_* 键
 configs/demo.toml               1 个 demo_speed
 configs/reward.toml             3 个奖励设备键（端口/波特率/固件编码）
-configs/lsl_outputs.toml        5 个 LSL 输出键
+configs/lsl_outputs.toml        3 个 LSL 状态流键
 ```
 
 已确定采用这 3 个模块。更细的 6 文件拆法暂不采用，避免文件数量、示例模板和 `.gitignore` 条目膨胀；加载器只依赖“设备文件 + 键互斥”，将来需要时再拆不需要改代码。
@@ -141,8 +141,6 @@ reward_pin = 13
 
 ```toml
 # configs/lsl_outputs.toml
-lsl = false
-lsl_stream = "BcimiMarkers"
 lsl_state = false
 lsl_state_stream = "BcimiState"
 lsl_state_rate = 10.0

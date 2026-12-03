@@ -1,4 +1,4 @@
-"""LSL outlets (event markers and live state) plus the liblsl log settings.
+"""The LSL state-stream outlet plus the liblsl log settings.
 
 liblsl prints verbose INFO lines to the console unless configured; the bundled
 ``lsl_api.cfg`` keeps only errors.  LSLAPICFG must be set *before* ``pylsl`` is
@@ -21,7 +21,7 @@ if _LSL_CFG.exists():
 
 import pylsl  # must follow the LSLAPICFG default above
 
-__all__ = ["LslMarkerSink", "LslStateOutlet", "pylsl"]
+__all__ = ["LslStateOutlet", "pylsl"]
 
 
 def _info(stream_name: str, stream_type: str, fmt: str, source_id: str) -> Any:
@@ -38,30 +38,11 @@ def _info(stream_name: str, stream_type: str, fmt: str, source_id: str) -> Any:
     return info
 
 
-class LslMarkerSink:
-    """Numeric event-marker stream readable by LabRecorder / OpenViBE / MNE-LSL."""
-
-    def __init__(self, stream_name: str) -> None:
-        self._outlet = pylsl.StreamOutlet(_info(stream_name, "Markers", "int32", "bcimi-markers"))
-        logger.debug("LSL marker outlet {!r} created", stream_name)
-
-    def send(
-        self, code: int, *, t: float | None = None, detail: dict[str, Any] | None = None
-    ) -> None:
-        # LSL timestamps belong to the LSL clock, so let pylsl stamp locally
-        # rather than passing PsychoPy's monotonic clock.
-        self._outlet.push_sample([int(code)])
-
-    def close(self) -> None:
-        return None
-
-
 class LslStateOutlet:
     """JSON state stream: one string channel per snapshot.
 
-    Unlike the integer event markers, this stream reports the *current* state
-    (phase, block/trial progress, target cell, scores) so any LSL client can
-    follow the paradigm without decoding event codes.
+    It reports the *current* state (phase, block/trial progress, target cell,
+    scores) so any LSL client can follow the paradigm.
     """
 
     def __init__(self, stream_name: str = "BcimiState") -> None:

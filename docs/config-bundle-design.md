@@ -91,7 +91,7 @@ webgrid-config-sub-07-20261123-164500.zip
   "device_modules": {
     "velocity_input": ["demo_speed", "joystick_port", "..."],
     "reward": ["reward_pin", "reward_port", "reward_baud"],
-    "lsl_outputs": ["lsl", "lsl_stream", "..."]
+    "lsl_outputs": ["lsl_state", "lsl_state_stream", "lsl_state_rate"]
   },
   "capabilities": {
     "reward_backends": ["serial", "test", "off"],
@@ -135,7 +135,7 @@ DEVICE_MODULES: dict[str, frozenset[str]] = {
 | --- | --- |
 | `velocity_input` | `demo_speed`、`joystick_port`、`joystick_baud`、`joystick_address`、`joystick_speed`、`joystick_speed_factor`、`joystick_invert_x`、`joystick_invert_y`、`joystick_stale_after`、`lsl_velocity_stream`、`lsl_velocity_type`、`lsl_velocity_timeout`、`lsl_velocity_stale_after` |
 | `reward` | `reward_pin`、`reward_port`、`reward_baud` |
-| `lsl_outputs` | `lsl`、`lsl_stream`、`lsl_state`、`lsl_state_stream`、`lsl_state_rate` |
+| `lsl_outputs` | `lsl_state`、`lsl_state_stream`、`lsl_state_rate` |
 
 约定：
 
