@@ -119,6 +119,9 @@ class Station:
 
     PUSH_INTERVAL = 0.1  # max ~10 SSE messages per second per browser
     KEEPALIVE = 15.0
+    # How often an otherwise idle SSE stream looks for new log lines: logging
+    # does not wake it (see log()), so a line shows within this delay.
+    LOG_POLL = 0.2
 
     def __init__(
         self,
@@ -153,6 +156,12 @@ class Station:
         self._session: dict[str, Any] = {}
         self._trials: list[dict[str, Any]] = []
         self._blocks: list[dict[str, Any]] = []
+        # The page's log lines have their own lock, separate from self._cond:
+        # log() runs inside loguru while it holds its handler lock, so taking
+        # self._cond there could deadlock with a thread that logs while holding
+        # self._cond.  Nothing is done while holding _log_lock but touching
+        # these two fields, so it can never be part of a lock cycle.
+        self._log_lock = threading.Lock()
         self._logs: deque[tuple[int, str]] = deque(maxlen=400)
         self._log_seq = 0
         self._pending: list[tuple[ResolvedConfig, str]] = []
@@ -237,10 +246,23 @@ class Station:
             )
 
     def log(self, line: str) -> None:
-        with self._cond:
+        """Add one line to the page's log (the loguru sink; any thread).
+
+        Takes only ``_log_lock`` and does not wake the SSE streams: they look
+        for new lines every ``LOG_POLL`` seconds.
+        """
+        with self._log_lock:
             self._log_seq += 1
             self._logs.append((self._log_seq, line))
-            self._bump()
+
+    def _logs_since(self, log_seq: int) -> tuple[list[str], int]:
+        """The lines after ``log_seq`` and the newest sequence number."""
+        with self._log_lock:
+            return [line for seq, line in self._logs if seq > log_seq], self._log_seq
+
+    def _newest_log(self) -> int:
+        with self._log_lock:
+            return self._log_seq
 
     def _require_control(self) -> None:
         if not self.control:
@@ -677,6 +699,13 @@ class Station:
         Passes at once when there is nothing to confirm: no LSL stream to open
         (``streams``), or a run started from the command line (``--run-now``).
         Returns False when the run is aborted (or the panel closes) meanwhile.
+
+        Two locked sections with the log line between them: nothing in the
+        panel logs while holding ``self._cond`` (a slow console write would
+        stall every thread waiting for the lock).  Nothing is lost in the gap:
+        the wait loop checks its condition under the lock before it waits, so
+        an ``advance``, a stop or a close that happened meanwhile is seen at
+        once.
         """
         if step not in STEPS:
             raise ValueError(f"unknown startup step {step!r}")
@@ -698,7 +727,8 @@ class Station:
             self._session["await"] = step
             self._session["await_since"] = time.time()
             self._bump()
-            logger.info("run #{} waiting for the experimenter: {}", run_id, step)
+        logger.info("run #{} waiting for the experimenter: {}", run_id, step)
+        with self._cond:
             while not (
                 self._gate == step
                 or self._stop.is_set()
@@ -707,8 +737,8 @@ class Station:
             ):
                 self._cond.wait(0.5)
             passed = self._gate == step and not self._stop.is_set() and not self._closed
-            self._gate = None
             if self._owns(run_id):
+                self._gate = None
                 self._session["await"] = None
                 self._session["await_since"] = None
                 self._entering(step, passed)
@@ -928,9 +958,9 @@ class Station:
     # --- consumers (HTTP threads) ----------------------------------------
     def snapshot(self) -> dict[str, Any]:
         with self._cond:
-            return self._payload(0, 0, reset=True)
+            return self._payload(0, self._logs_since(0)[0], reset=True)
 
-    def _payload(self, trials_sent: int, log_seq: int, *, reset: bool) -> dict[str, Any]:
+    def _payload(self, trials_sent: int, logs: list[str], *, reset: bool) -> dict[str, Any]:
         """Build one message; caller holds the lock."""
         return {
             "reset": reset,
@@ -950,7 +980,7 @@ class Station:
             "runs": list(self._runs),
             "lsl": self.lsl_status(),
             "reward_device": self.reward_status(),
-            "logs": [line for seq, line in self._logs if seq > log_seq],
+            "logs": logs,
         }
 
     def stream(self, write: Callable[[bytes], None]) -> None:
@@ -961,19 +991,27 @@ class Station:
         first = True
         while True:
             with self._cond:
-                seen = version
-                self._cond.wait_for(
-                    lambda seen=seen: self._version != seen or self._closed,
-                    timeout=self.KEEPALIVE,
-                )
+                # Wake for a state change (notified) or, every LOG_POLL, for
+                # new log lines (not notified); a keepalive after KEEPALIVE.
+                deadline = time.monotonic() + self.KEEPALIVE
+                while not (
+                    self._closed
+                    or self._version != version
+                    or self._newest_log() != log_seq
+                ):
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        break
+                    self._cond.wait(min(self.LOG_POLL, remaining))
                 if self._closed:
                     return
                 payload = None
-                if self._version != version:
+                lines, newest = self._logs_since(log_seq)
+                if self._version != version or newest != log_seq:
                     version = self._version
-                    payload = self._payload(trials_sent, log_seq, reset=first)
+                    payload = self._payload(trials_sent, lines, reset=first)
                     trials_sent = len(self._trials)
-                    log_seq = self._log_seq
+                    log_seq = newest
                     first = False
             if payload is None:
                 write(b": keepalive\n\n")

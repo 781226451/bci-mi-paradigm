@@ -1479,3 +1479,41 @@ def test_a_real_publisher_whose_outlet_fails_fails_step_2(station, monkeypatch) 
         view.streams_opened()
     assert station.lsl_status()["live"] is False
     station._end_run(run_id, "failed")
+
+
+# ---------------------------------------------------------------------------
+# the page's log never waits for the Station lock
+# ---------------------------------------------------------------------------
+def test_logging_never_waits_for_the_station_lock(station) -> None:
+    """A thread may log while another one holds the Station lock.
+
+    The panel's log sink runs inside loguru's handler lock; when it took the
+    Station lock, a session thread logging under the Station lock and any
+    other thread logging at the same time deadlocked each other.
+    """
+    from loguru import logger
+
+    logged = threading.Event()
+
+    def other_thread() -> None:
+        logger.info("logged while the Station lock is held")
+        logged.set()
+
+    with station._cond:  # e.g. the session thread inside a startup wait
+        threading.Thread(target=other_thread, daemon=True).start()
+        assert logged.wait(2), "logging waited for the Station lock"
+    assert any(
+        "logged while the Station lock is held" in line for line in station.snapshot()["logs"]
+    )
+
+
+def test_a_new_log_line_reaches_an_idle_page(station) -> None:
+    """Logging does not wake the SSE streams; they still pick it up within LOG_POLL."""
+    messages: list[bytes] = []
+    threading.Thread(target=station.stream, args=(messages.append,), daemon=True).start()
+    _wait_for(lambda: messages)  # the first, full message
+    first = len(messages)
+    station.log("a line while nothing else changes")
+    started = time.monotonic()
+    _wait_for(lambda: any(b"a line while nothing else changes" in m for m in messages[first:]))
+    assert time.monotonic() - started < 1.0

@@ -163,3 +163,28 @@ def test_every_paradigm_has_its_own_console_command() -> None:
     for name in paradigm_names():
         paradigm = get_paradigm(name)
         assert scripts[paradigm.command] == f"{PACKAGE}.paradigms.{name}.cli:main"
+
+
+def test_the_panel_never_logs_while_holding_its_lock() -> None:
+    """No ``logger.*`` call inside ``with self._cond:`` in the panel.
+
+    Logging runs every sink in the logging thread (a console write can block,
+    e.g. while text is selected in a Windows console), so a log call made
+    while holding the Station lock would stall every thread waiting for it.
+    """
+    offenders = []
+    for path in sorted((PACKAGE_ROOT / "panel").glob("*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.With):
+                continue
+            if not any(ast.unparse(item.context_expr) == "self._cond" for item in node.items):
+                continue
+            for inner in ast.walk(node):
+                if (
+                    isinstance(inner, ast.Call)
+                    and isinstance(inner.func, ast.Attribute)
+                    and ast.unparse(inner.func.value) == "logger"
+                ):
+                    offenders.append(f"{path.name}:{inner.lineno} logger.{inner.func.attr}")
+    assert offenders == []
