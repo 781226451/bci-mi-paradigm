@@ -617,7 +617,7 @@ class Station:
             ) from exc
         logger.info("LSL state stream {!r} opened for this run ({} Hz)", name, hz)
 
-    def _close_lsl_state(self, *, final_sample: bool = False) -> LslStatePublisher | None:
+    def _close_lsl_state(self, *, final_sample: bool = False) -> None:
         """Ask the run's publisher to close; never waits for liblsl.
 
         The final sample is taken here, under the lock, so it describes the
@@ -626,13 +626,12 @@ class Station:
         with self._cond:
             publisher = self._lsl_publisher
             if publisher is None:
-                return None
+                return
             self._lsl_publisher = None
             final = self.lsl_snapshot(final=True) if final_sample else None
             self._bump()
         publisher.close(final)
         logger.info("LSL state stream {!r} closed", publisher.stream_name)
-        return publisher
 
     def lsl_status(self) -> dict[str, Any]:
         with self._cond:
@@ -703,7 +702,6 @@ class Station:
         with self._cond:
             if not self._owns(run_id):
                 return
-            self._current["recorder"] = recorder
             self._session["data_dir"] = str(getattr(recorder, "dir", ""))
             self._session["session_id"] = getattr(recorder, "session_id", "")
             self._session["phase"] = "locked"
@@ -922,7 +920,6 @@ class Station:
                 "id": run_id,
                 "source": source,
                 "resolved": resolved,
-                "recorder": None,
                 "started": time.time(),
             }
             self._status = "running"

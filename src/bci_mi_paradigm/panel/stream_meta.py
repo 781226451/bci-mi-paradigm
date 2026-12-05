@@ -25,7 +25,6 @@ return such a flat mapping too; a list or a nested value is refused.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
 from typing import Any
 
 from ..core.config import BaseConfig
