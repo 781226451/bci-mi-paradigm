@@ -106,16 +106,16 @@ def start_session(resolved, monitor=None, *, reward_catalog=None):
 - `advance(step)`：只在 `await == step` 时有效，否则抛出 RuntimeError（HTTP 409）。
 - 新增接口：`POST /api/run/streams`（放行闸门 1）、`POST /api/run/enter`（放行闸门 2）。
 - 运行中开关状态流的 `set_lsl_live` 和 `/api/lsl` 已删除（见文首的后续变更）。
-- `lsl_status` 新增 `streams_open`。
-- `_end_run` 清理 `await` 和 `streams_open`。
+- `lsl_status` 新增 `streams_open`，以及 `opening`：点了“开启 LSL”、状态流还在创建时为真。它和清除 `await` 在同一段加锁代码里设置（`_step_allowed`），建好或失败后清除，所以页面不会看到“已放行却还在等点击”的中间状态。
+- `_end_run` 清理 `await`、`streams_open` 和 `streams_opening`。
 
 ### 4.5 前端（`webui/web_grid` 和 `webui/center_out`，共用文件两边同步修改）
 
 - `ConfigPanel.vue`：“启动实验”旁边根据 `state.await` 显示“开启 LSL”或“进入范式”主按钮，状态文字随阶段变化。
 - `stores/config.ts`：新增 `openStreams()` 和 `enterParadigm()`。
-- `LslCard.vue`：只显示状态流的状态（是否发布、已推送条数、是否已有客户端连接），没有开关。
+- `LslCard.vue`：只显示状态流的状态（等待“开启 LSL”、正在创建、发布中及已推送条数和是否已有客户端连接、已关闭），没有开关。
 - `lib/format.ts`：新增阶段文字 `locked`（配置已锁定）、`ready`（等待进入范式；状态流确实在发布时显示“LSL 已就绪”）、`entering`（正在进入范式）。
-- `types.ts`：`LslStatus` 新增 `streams_open`。
+- `types.ts`：`LslStatus` 新增 `streams_open`、`opening`。
 - 重新构建两个前端的 static。
 
 ## 5. 测试

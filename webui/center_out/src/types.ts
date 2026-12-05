@@ -145,6 +145,8 @@ export interface LslStatus {
   consumers: number;
   /** The run has passed its streams step; the stream is then fixed for the run. */
   streams_open?: boolean;
+  /** Step 2 was allowed and the stream is being created right now. */
+  opening?: boolean;
   error: string | null;
 }
 

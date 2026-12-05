@@ -593,6 +593,7 @@ class Station:
             logger.error("could not open the LSL state stream: {}", exc)
             with self._cond:
                 self._lsl_error = f"{type(exc).__name__}: {exc}"
+                self._session["streams_opening"] = False
                 self._bump()
             raise RuntimeError(
                 f"LSL 状态流创建失败（{type(exc).__name__}: {exc}），本次运行已终止"
@@ -634,6 +635,9 @@ class Station:
                 "running": self._current is not None,
                 # Step 2 of the run has happened (the stream is open, or not wanted).
                 "streams_open": bool(self._session.get("streams_open"))
+                and self._current is not None,
+                # Step 2 was allowed and the stream is being created right now.
+                "opening": bool(self._session.get("streams_opening"))
                 and self._current is not None,
                 "stream": publisher.stream_name if publisher else config.lsl_state_stream,
                 "rate": publisher.rate if publisher else config.lsl_state_rate,
@@ -720,7 +724,7 @@ class Station:
                 return not self._stop.is_set()
             if current["source"] == "cli":
                 passed = not self._stop.is_set()
-                self._entering(step, passed)
+                self._step_allowed(step, passed)
                 self._bump()
                 return passed
             self._gate = None
@@ -741,19 +745,28 @@ class Station:
                 self._gate = None
                 self._session["await"] = None
                 self._session["await_since"] = None
-                self._entering(step, passed)
+                self._step_allowed(step, passed)
             self._bump()
         return passed
 
-    def _entering(self, step: str, passed: bool) -> None:
-        """Step 3 allowed: leave ``ready`` at once.  The caller holds the lock.
+    def _step_allowed(self, step: str, passed: bool) -> None:
+        """Mark what happens next, in the same locked section that clears
+        ``await``, so the page never sees a moment in between.  The caller
+        holds the lock.
 
-        The paradigm only reports its first phase once its window, input and
+        Step 2 (only waited for when the run wants a state stream): the stream
+        is being created - ``streams_opening`` until it is open or failed, so
+        the LSL card no longer asks for the click it already got.  Step 3: the
+        paradigm only reports its first phase once its window, input and
         reward backend are open, which can take a while (an LSL input waits
-        for data); until then the panel and the state stream say
-        ``entering`` instead of still claiming to be ready.
+        for data); until then the panel and the state stream say ``entering``
+        instead of still claiming to be ready.
         """
-        if passed and step == PARADIGM:
+        if not passed:
+            return
+        if step == STREAMS:
+            self._session["streams_opening"] = True
+        elif step == PARADIGM:
             self._session["phase"] = "entering"
 
     def _view_streams_opened(self, run_id: int) -> dict[str, str | None]:
@@ -768,6 +781,7 @@ class Station:
             if not self._owns(run_id):
                 return {}
             self._session["streams_open"] = True
+            self._session["streams_opening"] = False
             publisher = self._lsl_publisher
             self._bump()
         return {"state": publisher.stream_name if publisher is not None else None}
@@ -946,6 +960,7 @@ class Station:
             self._session["await"] = None
             self._session["await_since"] = None
             self._session["streams_open"] = False
+            self._session["streams_opening"] = False
             self._gate = None
             self._current = None
             self._status = "idle"

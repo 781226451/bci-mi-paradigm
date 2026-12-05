@@ -1517,3 +1517,78 @@ def test_a_new_log_line_reaches_an_idle_page(station) -> None:
     started = time.monotonic()
     _wait_for(lambda: any(b"a line while nothing else changes" in m for m in messages[first:]))
     assert time.monotonic() - started < 1.0
+
+
+# ---------------------------------------------------------------------------
+# between "开启 LSL" and an open stream, the card says it is being created
+# ---------------------------------------------------------------------------
+def _gated_publishers(monkeypatch, *, fail: bool = False):
+    """Publishers whose outlet creation waits for ``release`` (and may fail)."""
+    import functools
+
+    from bci_mi_paradigm.panel.lsl_state import LslStatePublisher
+
+    release = threading.Event()
+
+    def gated(*args: Any, **kwargs: Any):
+        assert release.wait(5)
+        if fail:
+            raise OSError("no network interface")
+        return RecordingOutlet(*args, **kwargs)
+
+    monkeypatch.setattr(
+        "bci_mi_paradigm.panel.state.LslStatePublisher",
+        functools.partial(LslStatePublisher, outlet_factory=gated),
+    )
+    return release
+
+
+def test_the_lsl_card_knows_the_stream_is_being_created(station, monkeypatch) -> None:
+    release = _gated_publishers(monkeypatch)
+    run_id, view = _locked_run(station, lsl_state=True)
+    waiter = _Waiter(view, "streams")
+    _wait_for(lambda: station.snapshot()["state"].get("await") == "streams")
+    assert station.lsl_status()["opening"] is False  # still waiting for the click
+
+    _post(station, "/api/run/streams")
+    assert waiter.join() is True
+    # Allowed, not open yet: the same locked section that cleared "await" set it.
+    status = station.lsl_status()
+    assert status["opening"] is True and status["streams_open"] is False
+    assert station.snapshot()["state"].get("await") is None
+
+    opener = threading.Thread(target=view.streams_opened, daemon=True)
+    opener.start()
+    time.sleep(0.1)
+    assert station.lsl_status()["opening"] is True  # creating, held by the gate
+    release.set()
+    opener.join(5)
+    status = station.lsl_status()
+    assert status["opening"] is False and status["streams_open"] is True and status["live"] is True
+    station._end_run(run_id, "finished")
+    assert station.lsl_status()["opening"] is False
+
+
+def test_a_failed_creation_ends_the_opening_state(station, monkeypatch) -> None:
+    release = _gated_publishers(monkeypatch, fail=True)
+    release.set()
+    run_id, view = _locked_run(station, lsl_state=True)
+    waiter = _Waiter(view, "streams")
+    _wait_for(lambda: station.snapshot()["state"].get("await") == "streams")
+    _post(station, "/api/run/streams")
+    assert waiter.join() is True
+    with pytest.raises(RuntimeError, match="LSL 状态流创建失败"):
+        view.streams_opened()
+    status = station.lsl_status()
+    assert status["opening"] is False and status["streams_open"] is False
+    assert "no network interface" in status["error"]
+    station._end_run(run_id, "failed")
+
+
+def test_no_opening_state_without_a_state_stream(station) -> None:
+    run_id, view = _locked_run(station)  # lsl_state off: step 2 is skipped
+    assert view.wait_step("streams") is True
+    assert station.lsl_status()["opening"] is False
+    view.streams_opened()
+    assert station.lsl_status()["opening"] is False
+    station._end_run(run_id, "finished")

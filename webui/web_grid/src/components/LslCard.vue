@@ -35,6 +35,10 @@ const statusText = computed(() => {
   if (!wanted) {
     return "本次运行不发布状态流";
   }
+  if (current.opening) {
+    // “开启 LSL” was clicked: the stream is being created (up to its timeout).
+    return `正在创建状态流 ${current.stream} @ ${current.rate} Hz…`;
+  }
   if (!current.streams_open) {
     return `等待“开启 LSL”：将打开 ${current.stream} @ ${current.rate} Hz`;
   }
