@@ -150,7 +150,7 @@ classDiagram
         reward : str
         reward_magnitude : float
         reward_devices : 设备 → 参数
-        lsl / lsl_state 等
+        lsl_state / lsl_state_stream / lsl_state_rate
         dashboard 等启动字段
         device(family) 所选设备参数
         validate_relations()

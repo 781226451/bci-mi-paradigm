@@ -80,7 +80,7 @@ uv run webgrid --input lsl --input-lsl-stream BcimiVelocity
 - 步骤 ③ 的确认框是为了确认录制软件已经连上：忘了看“LSL 状态流”卡片，或者双击“开启 LSL”时第二下落在随即出现的“进入范式”上（刚开流时不可能已有客户端连接），都会先停在确认框；点“取消”或点框外，运行仍停在步骤 ③。按钮点过后保持忙碌，直到页面收到步骤已变化的推送（最多 3 秒），所以双击不会在旧按钮上报“操作失败”。
 - 勾选了状态流时，状态流的问题一律快速失败，运行不会在没有状态流的情况下继续：
   - 点“启动实验”时先检查这次运行的 metadata，不合规就直接拒绝启动，不创建会话目录（见下文“流 metadata”）；
-  - 步骤 ② 创建状态流时出现任何错误，这次运行立即失败，不会打开范式窗口：`events.csv` 记录 `startup_failed`（`stage` 为 `lsl_state`），历史运行显示“失败”和原因，“LSL 状态流”卡片也会显示原因。
+  - 步骤 ② 创建状态流时出现任何错误，这次运行立即失败，不会打开范式窗口：`events.csv` 记录 `startup_failed`（`stage` 为 `lsl_state`），历史运行显示“出错”；原因显示在页面顶部的“实验失败”提示、“会话信息”的“错误”一行和“LSL 状态流”卡片上。
 - 等待期间按钮旁显示已等待的时长，不会超时；“中止”随时有效。在步骤 ②、③ 之前中止时，会话照常收尾：`summary.json` 里 `aborted_before` 记下停在哪一步，`events.csv` 记录 `aborted_before_paradigm`。
 - `events.csv` 依次记录 `session_locked`、`streams_opened`（含状态流名称，没有状态流时为空）、`paradigm_entered`，用来审计每一步的时刻。
 - 所有确认都在全屏窗口打开之前完成，单显示器也能操作面板。
@@ -273,7 +273,7 @@ while True:
 
 每次运行的流都有自己的 `source_id`（`bcimi-state-<session_id>`），LabRecorder 等记录软件因此把每次运行当作一个新流（带各自的 metadata），而不是上一次运行的重连。
 
-结束后不会再有任何数据；客户端在步骤 ② 之后 resolve 即可连上，实验结束时 `pull_sample` 会返回 `None`（流已结束）。建议在步骤 ② 和 ③ 之间确认 LabRecorder 已经连上状态流，再点“进入范式”。
+结束后不会再有任何数据；客户端在步骤 ② 之后 resolve 即可连上，实验结束时流随之结束：默认的 inlet 会在超时后返回 `None`，用 `recover=False` 打开的 inlet 会立即抛出 `LostError`（下方示例用的是后者）。建议在步骤 ② 和 ③ 之间确认 LabRecorder 已经连上状态流，再点“进入范式”。
 
 > ⚠️ **已知限制：最后一条样本（`final=true`）不保证送达。**
 >
@@ -337,17 +337,17 @@ uv run webgrid --lsl-state --lsl-state-stream MyRig --lsl-state-rate 20
 
 ```python
 import json, pylsl
-streams = pylsl.resolve_byprop("name", "BcimiState", timeout=10)  # 实验开始后
-inlet = pylsl.StreamInlet(streams[0]); inlet.open_stream()
+streams = pylsl.resolve_byprop("name", "BcimiState", timeout=10)  # 步骤 ②“开启 LSL”之后
+inlet = pylsl.StreamInlet(streams[0], recover=False); inlet.open_stream()  # 流结束时抛 LostError
 desc = inlet.info().desc()                                         # metadata（含 desc）
 session, condition = desc.child("session"), desc.child("condition")
 print(session.child_value("subject"), condition.child_value("selection"))
 while True:
     try:
         sample, ts = inlet.pull_sample(timeout=5)
-    except pylsl.LostError:  # 用 recover=False 打开的 inlet：流已结束
+    except pylsl.LostError:  # 流已结束（这次运行结束）
         break
-    if sample is None:      # 超时：实验结束，流已关闭
+    if sample is None:      # 5 s 内没有数据（状态流至少每 2 s 推送一次）：连接出了问题
         break
     state = json.loads(sample[0])
     print(ts, state["status"], state["phase"], state["block"], state["trial"], state["target"])
@@ -648,7 +648,7 @@ data/
 - 一个 block 内：目标 → 选中/超时 → trial 间休息（`--iti`，空网格）→ 下一个目标；没有额外停留，最后一个 trial 之后不再休息，直接结束 block。`events.csv` 记录 `iti_start`；反应时从目标真正出现（flip）开始计时，不含休息时间。
 - 按 Esc 中止时仍会写出已产生的数据，`summary.json` 中 `aborted` 为 `true`。
 - 同一秒内重复启动（或会话标签重复）会自动加 `-2`、`-3` 后缀，会话 ID 同步加后缀，与目录名一致，不覆盖已有数据。
-- `events.csv` 还记录启动过程：`window_opened`（实际窗口尺寸与屏幕）、`startup_failed`（打不开的组件：`window` / `input` / `reward`）。
+- `events.csv` 还记录启动过程：`window_opened`（实际窗口尺寸与屏幕）、`startup_failed`（打不开的组件：`window` / `input` / `reward`，以及步骤 ② 的状态流 `lsl_state`）。
 
 ## 参数保存、导入导出与重跑
 

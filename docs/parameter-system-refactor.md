@@ -535,7 +535,7 @@ WebUI 导入通过 `POST /api/config/import` 上传文件内容：
 
 - **一次完成，未走阶段 0/1 的过渡。** 破坏性变更与结构重构一起完成，没有实现临时的 `legacy_cli` 和金样文件；行为由重写后的测试覆盖（584 个测试）。
 - **监视钩子传入录制器。** `session_started(recorder)` 而不是 `data_dir`：面板需要录制器来写 `lsl_state_changed` 事件（该事件后来随运行中开关一起删除）。录制器的写入加了锁，因为面板线程与渲染循环会同时写 `events.csv`。
-- **事件时钟统一。** 录制器持有 `clock`，运行器在开窗前把它设为 PsychoPy 时钟；`window_opened`、`startup_failed` 与（已删除的）`lsl_state_changed` 都用它，与试次事件的 `monotonic_s` 处于同一时间基准。
+- **事件时钟统一。** 录制器持有 `clock`，运行器在开窗前把它设为 PsychoPy 时钟（后续变更：改为在锁定会话时、写第一个事件之前设置，见 `app/session.py` 的 `lock_session`，启动步骤的事件因此也在同一时钟上）；`window_opened`、`startup_failed` 与（已删除的）`lsl_state_changed` 都用它，与试次事件的 `monotonic_s` 处于同一时间基准。
 - **串口名不做静默去空格。** `serial_port` 类型拒绝首尾空白，保证快照中的端口就是后端打开的端口。
 - **会话文件的识别。** `session` 也是普通字段（会话标签），所以按是否存在 `[session]` / `[config]` 表来识别会话配置文件。
 - **重复启动。** 面板在已有排队请求时拒绝新的启动请求，避免连点两次排进两个会话。

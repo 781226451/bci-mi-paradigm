@@ -54,7 +54,7 @@ export interface StationState {
   await?: "streams" | "paradigm" | null;
   /** Server time when that wait began. */
   await_since?: number | null;
-  /** Step 2 has happened: the LSL streams of this run are open. */
+  /** Step 2 has passed: the run's state stream is open, or the run has none. */
   streams_open?: boolean | null;
   subject?: string | null;
   session_id?: string | null;

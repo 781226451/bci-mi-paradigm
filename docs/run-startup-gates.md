@@ -47,7 +47,7 @@
 | 跳过闸门 1 | `lsl_state` 关闭时，阶段 ② 没有要开的流：锁定后直接停在闸门 2，只显示“进入范式” |
 | LSL 配置不可在 ② 修改 | 开哪些流、流名、频率都按锁定的配置执行，否则会和 `session-config.toml` 不一致。要改就中止，回到表单重新启动 |
 | 状态流不能在运行中开关 | 只在阶段 ② 按锁定的配置打开（`lsl_state`），结束页出现时关闭；要改就中止后重新启动 |
-| 在闸门处中止 | “中止”按钮在两个闸门处都有效。会话照常收尾：写 `summary.json`（`aborted: true`，并用 `aborted_before` 记下停在哪一步）、写事件 `aborted_before_paradigm`、关闭已经打开的流。运行记录的状态为“已中止” |
+| 在闸门处中止 | “中止”按钮在两个闸门处都有效。会话照常收尾：写 `summary.json`（`aborted: true`，并用 `aborted_before` 记下停在哪一步）、写事件 `aborted_before_paradigm`、关闭已经打开的流。运行记录的状态为 `aborted`，历史运行显示“中止” |
 | 不用面板时 | CLI 或 `--no-dashboard` 使用 `NullMonitor`，两个闸门自动通过，三个阶段连续执行，行为和以前一样 |
 | `--run-now` | 面板模式下由命令行直接启动（`source="cli"`）。闸门自动通过，这正是 `--run-now`“不点按钮就开始”的本意 |
 | 不设超时 | 闸门可以一直等待，随时可以中止；面板上显示已等待的时长 |
@@ -97,7 +97,7 @@ def start_session(resolved, monitor=None, *, reward_catalog=None):
 
 ### 4.4 面板（`panel/state.py`、`panel/server.py`）
 
-- `session` 新增 `await` 字段，取值 `"streams" | "paradigm" | None`；新增阶段 `locked`、`ready`，以及点“进入范式”后、范式上报第一个阶段之前的 `entering`。
+- `session` 新增 `await` 字段，取值 `"streams" | "paradigm" | None`，以及开始等待的时刻 `await_since`（页面据此显示“已等待 N 秒”）；新增阶段 `locked`、`ready`，以及点“进入范式”后、范式上报第一个阶段之前的 `entering`。
 - `_view_locked`：写入 recorder、session_id、data_dir，`phase = "locked"`。这里不再打开状态流。
 - `_view_wait(step)`：
   - step 为 `"streams"` 且没有启用 `lsl_state` 时，直接通过；`source == "cli"` 时，直接通过。
@@ -117,7 +117,7 @@ def start_session(resolved, monitor=None, *, reward_catalog=None):
 - `stores/config.ts`：新增 `openStreams()` 和 `enterParadigm()`。
 - `LslCard.vue`：只显示状态流的状态（等待“开启 LSL”、正在创建、发布中及已推送条数和是否已有客户端连接、已关闭），没有开关。
 - `lib/format.ts`：新增阶段文字 `locked`（配置已锁定）、`ready`（等待进入范式；状态流确实在发布时显示“LSL 已就绪”）、`entering`（正在进入范式）。
-- `types.ts`：`LslStatus` 新增 `streams_open`、`opening`。
+- `types.ts`：`StationState` 新增 `await`、`await_since`、`streams_open`；`LslStatus` 新增 `streams_open`、`opening`。
 - 重新构建两个前端的 static。
 
 ## 5. 测试

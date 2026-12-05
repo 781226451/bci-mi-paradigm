@@ -31,6 +31,7 @@ Modules:
 ``state``       draft configuration, run queue, live snapshot, ``SessionView``
 ``server``      HTTP routes, SSE stream and the page asset
 ``lsl_state``   the LSL state stream publisher
+``stream_meta`` the state stream's metadata (``desc``) and its start-time check
 
 The render loop only ever touches in-memory state (lock + dict assignment);
 serialisation and socket writes happen in the server threads, so monitoring
