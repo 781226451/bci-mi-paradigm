@@ -49,11 +49,17 @@ const waitedText = computed(() => {
 });
 
 // A step button stays busy until the page sees the session move on (or the
-// request failed), so the second click of a double click lands on a busy
+// request was refused), so the second click of a double click lands on a busy
 // button rather than on a stale one (a misleading 409).  Never longer than
-// STEP_SETTLE_MS, should the live update not arrive.
+// STEP_SETTLE_MS, should the live update not arrive or the request hang.
+//
+// Each click has its own number: its fallback timer and its refusal only ever
+// release that click's busy state.  The live update can come before the
+// response, and the operator may then start the next step while the previous
+// request is still settling - a late result must not release the next one.
 const STEP_SETTLE_MS = 3000;
 let settleTimer: number | undefined;
+let stepId = 0;
 
 function releaseStep(): void {
   window.clearTimeout(settleTimer);
@@ -63,12 +69,14 @@ function releaseStep(): void {
 
 async function step(action: () => Promise<boolean>): Promise<void> {
   if (stepBusy.value) return;
+  const id = ++stepId;
+  releaseStep(); // no earlier click's timer may outlive it
   stepBusy.value = true;
-  if (!(await action())) {
-    releaseStep(); // refused: the step did not move, the error is shown
-    return;
-  }
-  settleTimer = window.setTimeout(releaseStep, STEP_SETTLE_MS);
+  settleTimer = window.setTimeout(() => {
+    if (id === stepId) releaseStep();
+  }, STEP_SETTLE_MS);
+  const allowed = await action();
+  if (!allowed && id === stepId) releaseStep(); // refused: the error is shown
 }
 
 watch(awaiting, () => {
