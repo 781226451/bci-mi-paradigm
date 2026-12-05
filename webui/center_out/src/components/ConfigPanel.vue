@@ -256,10 +256,14 @@ onMounted(() => {
         >
           进入范式
         </n-button>
+        <!-- Not closed by a click outside: the second click of a double click
+             on "进入范式" lands on the mask and would close it at once.
+             Esc and "取消" still close it. -->
         <n-modal
           v-model:show="confirmEnter"
           preset="dialog"
           type="warning"
+          :mask-closable="false"
           title="暂无客户端连接状态流"
           positive-text="仍要进入"
           negative-text="取消"

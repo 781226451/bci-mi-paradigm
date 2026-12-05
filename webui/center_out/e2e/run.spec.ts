@@ -241,3 +241,34 @@ test("中止 stays in place while the startup step buttons come and go", async (
   await request.post("/api/stop");
   await expect(page.getByRole("button", { name: "启动实验" })).toBeEnabled({ timeout: 30_000 });
 });
+
+test("a double click on 进入范式 with no LSL client keeps the confirmation open", async ({
+  page,
+  request,
+}) => {
+  await page.goto("/");
+  await toggle(page, "lsl_state", true);
+  await choose(page, "reward", "test");
+  await page.getByRole("button", { name: "启动实验" }).click();
+  await page.getByRole("button", { name: "开启 LSL" }).click();
+  const enter = page.getByRole("button", { name: "进入范式" });
+  await expect(enter).toBeVisible();
+
+  // The second click lands outside the dialog the first one opened: that must
+  // not close it (it used to flash and vanish), and nothing may enter.
+  const box = (await enter.boundingBox())!;
+  await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+  await page.waitForTimeout(150);
+  await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+  const confirm = page.getByText("暂无客户端连接状态流");
+  await page.waitForTimeout(400);
+  await expect(confirm).toBeVisible();
+  const state = async () => (await (await request.get("/api/state")).json()).state;
+  expect((await state()).await).toBe("paradigm");
+
+  // Esc still closes it, and the run keeps waiting at step 3.
+  await page.keyboard.press("Escape");
+  await expect(confirm).toBeHidden();
+  expect((await state()).await).toBe("paradigm");
+  await expect(enter).toBeVisible();
+});
