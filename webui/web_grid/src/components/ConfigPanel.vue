@@ -117,8 +117,13 @@ const exportOptions = [
 
 const statusText = computed(() => {
   if (form.starting) return "正在启动实验…";
-  if (awaiting.value === "streams") return "配置已锁定：确认后点“开启 LSL”";
+  // A read-only panel (control=false) cannot press the step buttons.
+  if (awaiting.value === "streams") {
+    return form.control ? "配置已锁定：确认后点“开启 LSL”" : "配置已锁定：等待操作员开启 LSL";
+  }
+  if (station.lsl?.opening) return "正在创建 LSL 状态流…";
   if (awaiting.value === "paradigm") {
+    if (!form.control) return "等待操作员进入范式";
     if (station.lsl?.live) return "LSL 已就绪：确认录制软件已连接后点“进入范式”";
     // Without the state stream, step 2 was skipped: nothing to check first.
     // (A stream that cannot be created fails the run, so it never waits here.)

@@ -304,7 +304,7 @@ uv run webgrid --lsl-state --lsl-state-stream MyRig --lsl-state-rate 20
 {
   "schema": "bcimi.state/2", "utc": "2026-11-07T17:12:31.245+08:00",
   "status": "running",              // idle | running | stopping
-  "phase": "run",                   // locked|ready|entering|intro|countdown|run|iti|rest|done
+  "phase": "run",                   // locked|ready|entering|intro|countdown|run|iti|rest|done（center-out 另有 wait_center）
   "session_id": "20261107-171124",  // 与 metadata 对齐用
   "block": 1, "trial": 3,
   "target": {"index": 3, "row": 5, "col": 6, "label": "r6c7", "button": 1},

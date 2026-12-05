@@ -157,7 +157,7 @@ LSL 状态流（`lsl_state`、`lsl_state_stream`、`lsl_state_rate`）不涉及�
 | CLI 参数 | 字段名按规则转换：`window_width` → `--window-width`；布尔字段 → `--x/--no-x`（如 `--fullscreen/--no-fullscreen`、`--hide-cursor/--no-hide-cursor`）。设备参数 → `--<族>-<设备>-<参数>`（如 `--input-joystick-port`、`--reward-serial-baud`），写入对应设备的参数节，与当前选中哪个设备无关。不提供别名，也没有特殊写法 |
 | 表单 JSON | 普通字段按 4.4 的布局生成；每个设备族生成一组设备对话框 schema，前端用同一个对话框组件渲染两个设备族 |
 | 作用域集合 | 由声明计算，不再手写 |
-| 单字段检查 | 类型、范围、正则和可选值由 `core/params.py` 统一执行；`validate_experiment` 只保留跨字段约束（如 `trial_timeout > dwell_time`、两个 LSL 流名不同） |
+| 单字段检查 | 类型、范围、正则和可选值由 `core/params.py` 统一执行；`validate_experiment` 只保留跨字段约束（如 `trial_timeout > dwell_time`、两个 LSL 流名不同；后者已随事件标记流 `lsl_stream` 一起删除） |
 
 ### 4.4 表单布局
 
@@ -527,7 +527,7 @@ WebUI 导入通过 `POST /api/config/import` 上传文件内容：
 | 快照的 `schema_version` 不一致、缺少字段或多出字段 | 报错并指出字段路径，未打开窗口或硬件 |
 | 当前 commit 与原会话不同 | 日志警告；加 `--require-same-code` 时拒绝启动 |
 | 重跑时开启面板 | 面板锁定：参数、设备设置和导入不可用，仍可启动和中止 |
-| 设备打开失败，或运行中开关 LSL 状态流 | 快照仍可读取；失败阶段、实际窗口尺寸和设置变化都记录在会话事件中 |
+| 设备打开失败，或运行中开关 LSL 状态流 | 快照仍可读取；失败阶段、实际窗口尺寸和设置变化都记录在会话事件中（后续变更：运行中开关状态流已删除；状态流在启动步骤 ② 打开，打不开时运行失败，记为 `startup_failed`，`stage=lsl_state`） |
 
 ## 12. 实施记录
 

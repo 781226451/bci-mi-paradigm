@@ -134,7 +134,7 @@ def check_state_metadata(
         validate_desc(state_metadata(paradigm, config, families, session_id="check"))
     except Exception as exc:  # noqa: BLE001 - any failure here blocks the run
         raise ConfigError(
-            f"LSL 状态流 metadata 无效，无法启动（{type(exc).__name__}: {exc}）；"
+            f"LSL 状态流 metadata 无效（{type(exc).__name__}: {exc}）；"
             "请修正范式或参数，或关闭“发布 LSL 状态流”",
             path="lsl_state",
         ) from exc

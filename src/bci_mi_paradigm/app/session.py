@@ -14,9 +14,11 @@ The order is fixed and shared by the command line and the web panel:
 
 **2. streams** - after ``monitor.wait_step("streams")``: the monitor opens
    the LSL state stream (the panel does, when ``lsl_state`` is set); event
-   ``streams_opened``.  Any failure while creating it fails the run here
-   (event ``startup_failed``, stage ``lsl_state``): a run that asked for the
-   stream never goes on without it.
+   ``streams_opened``.  With the panel, any failure while creating it fails
+   the run here (event ``startup_failed``, stage ``lsl_state``): a run that
+   asked for the stream never goes on without it.  Without the panel
+   (``--no-dashboard``, or the command-line fallback when it cannot start)
+   nothing publishes the state stream; ``lsl_state`` then only logs a warning.
 
 **3. paradigm** - after ``monitor.wait_step("paradigm")``: event
    ``paradigm_entered``, then the paradigm opens the window, input and reward
@@ -231,6 +233,11 @@ def start_session(
             opened = dict(monitor.streams_opened())
         # ``state`` is the stream name, or None when the run has no stream.
         recorder.event("streams_opened", recorder.now(), detail=opened or {"state": None})
+        if config.lsl_state and not opened.get("state"):
+            logger.warning(
+                "lsl_state is set, but no LSL state stream is published: only the "
+                "web panel publishes it (this run has no panel)"
+            )
 
         # --- step 3: the paradigm -----------------------------------------
         if not monitor.wait_step(PARADIGM):
@@ -265,6 +272,4 @@ def _log_start(
         "subject={} session={} {}", config.subject, session_id, paradigm.describe(config)
     )
     logger.info("{}", input_summary(config))
-    if config.lsl_state:
-        logger.info("LSL state stream: {} @ {} Hz", config.lsl_state_stream, config.lsl_state_rate)
     logger.info("saving to {}", data_dir)
