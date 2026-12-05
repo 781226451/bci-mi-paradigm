@@ -6,6 +6,14 @@ test.beforeEach(async ({ request }) => {
   await resetDraft(request);
 });
 
+test.afterEach(async ({ request }) => {
+  // A failed test must not leave its run going: the next one could not start.
+  await request.post("/api/stop");
+  await expect
+    .poll(async () => (await (await request.get("/api/state")).json()).status, { timeout: 60_000 })
+    .toBe("idle");
+});
+
 test.afterAll(async ({ request }) => {
   await resetDraft(request);
 });
@@ -130,7 +138,8 @@ test("the LSL state stream opens on 开启 LSL, before the paradigm, and an abor
   await expect(page.locator("[data-lsl=status]")).toContainText("空闲");
 });
 
-test("entering without an LSL client asks first, so a double click on 开启 LSL cannot enter", async ({
+for (const gapMs of [5, 150]) {
+  test(`a double click on 开启 LSL (${gapMs} ms apart) neither enters nor aborts; entering without a client asks first`, async ({
   page,
   request,
 }) => {
@@ -141,30 +150,105 @@ test("entering without an LSL client asks first, so a double click on 开启 LSL
   const open = page.getByRole("button", { name: "开启 LSL" });
   await expect(open).toBeVisible();
 
-  // A human-speed double click: the second click lands where "进入范式"
-  // appears a moment later.  No recorder can have connected that fast.
+  // A human-speed double click.  Depending on how fast the stream is created,
+  // the second click either lands on "进入范式", which has appeared in the
+  // same place (no recorder can have connected that fast, so it only asks),
+  // or on the still-loading "开启 LSL" or the gap between the two buttons,
+  // which ignore it.  Both are right; neither may enter or report an error.
   const box = (await open.boundingBox())!;
   await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
-  await page.waitForTimeout(150);
+  await page.waitForTimeout(gapMs);
   await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
 
-  const confirm = page.getByText("暂无客户端连接状态流");
-  await expect(confirm).toBeVisible();
   const state = async () => (await (await request.get("/api/state")).json()).state;
-  expect((await state()).await).toBe("paradigm"); // still waiting at step 3
+  const confirm = page.getByText("暂无客户端连接状态流");
+  const enter = page.getByRole("button", { name: "进入范式" });
+  await expect.poll(async () => (await state()).await).toBe("paradigm"); // step 2 passed once
+  await expect(enter).toBeVisible();
+  await page.waitForTimeout(300); // time for a dialog opened by the second click to show
+  expect((await state()).await).toBe("paradigm"); // still waiting at step 3: not entered
   await expect(page.locator(".n-alert", { hasText: "操作失败" })).toHaveCount(0);
+  if (!(await confirm.isVisible())) {
+    await enter.click(); // the second click was ignored: ask by hand
+  }
+  await expect(confirm).toBeVisible();
 
   // Cancelling keeps the run waiting; confirming enters.
   await page.getByRole("button", { name: "取消" }).click();
   await expect(confirm).toBeHidden();
-  const enter = page.getByRole("button", { name: "进入范式" });
   await expect(enter).toBeVisible();
+  expect((await state()).await).toBe("paradigm");
   await enter.click();
   await expect(confirm).toBeVisible();
   await page.getByRole("button", { name: "仍要进入" }).click();
   await expect(enter).toHaveCount(0);
   await expect.poll(async () => (await state()).await ?? null).toBeNull();
   expect((await state()).phase).not.toBe("ready");
+
+  await request.post("/api/stop");
+  await expect(page.getByRole("button", { name: "启动实验" })).toBeEnabled({ timeout: 30_000 });
+});
+}
+
+test("中止 stays in place while the startup step buttons come and go", async ({ page, request }) => {
+  await page.goto("/");
+  await toggle(page, "lsl_state", true);
+  await choose(page, "reward", "test");
+  await page.getByRole("button", { name: "启动实验" }).click();
+  const open = page.getByRole("button", { name: "开启 LSL" });
+  await expect(open).toBeVisible();
+
+  // Every offset "中止" takes within its toolbar row during the next 400 ms
+  // (sampled every 2 ms).  Relative to the row: the whole page may shift a few
+  // pixels when the scrollbar comes or goes (a dialog, new content), which
+  // moves the step buttons with it and cannot put "中止" under the cursor.
+  const watchStop = () =>
+    page.evaluate(
+      () =>
+        new Promise<number[]>((resolve) => {
+          const stop = document.querySelector("[data-action=stop]")!;
+          const seen = new Set<number>();
+          const start = performance.now();
+          const tick = () => {
+            const row = stop.parentElement!.getBoundingClientRect().left;
+            seen.add(Math.round(stop.getBoundingClientRect().left - row));
+            if (performance.now() - start < 400) setTimeout(tick, 2);
+            else resolve([...seen]);
+          };
+          tick();
+        }),
+    );
+  // Wait until it has settled: "启动实验" shrinks as its loading icon fades out
+  // after the start, which moves everything after it a few pixels.
+  const stopLeft = () =>
+    page.evaluate(() => {
+      const stop = document.querySelector("[data-action=stop]")!;
+      return Math.round(
+        stop.getBoundingClientRect().left - stop.parentElement!.getBoundingClientRect().left,
+      );
+    });
+  let left = await stopLeft();
+  for (let check = 0; check < 20; check += 1) {
+    await page.waitForTimeout(300); // two readings 300 ms apart must agree
+    const now = await stopLeft();
+    if (now === left) break;
+    left = now;
+  }
+
+  // Step 2: "开启 LSL" goes, "进入范式" comes a moment later.
+  let sampling = watchStop();
+  await open.click();
+  expect(await sampling).toEqual([left]);
+  const enter = page.getByRole("button", { name: "进入范式" });
+  await expect(enter).toBeVisible();
+
+  // Step 3: entering removes the step button for the rest of the run.
+  await enter.click();
+  await expect(page.getByText("暂无客户端连接状态流")).toBeVisible();
+  sampling = watchStop();
+  await page.getByRole("button", { name: "仍要进入" }).click();
+  expect(await sampling).toEqual([left]);
+  await expect(enter).toHaveCount(0);
 
   await request.post("/api/stop");
   await expect(page.getByRole("button", { name: "启动实验" })).toBeEnabled({ timeout: 30_000 });

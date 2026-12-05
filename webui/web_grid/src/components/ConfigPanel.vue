@@ -230,6 +230,12 @@ onMounted(() => {
         >
           启动实验
         </n-button>
+        <!-- The buttons that come and go stay last: when one disappears only
+             what follows it moves, so "中止" can never slide under the cursor
+             (the second click of a double click on a step button). -->
+        <n-button type="error" :disabled="!canStop" data-action="stop" @click="stopRun">
+          中止
+        </n-button>
         <n-button
           v-if="awaiting === 'streams'"
           type="primary"
@@ -262,7 +268,6 @@ onMounted(() => {
         >
           还没有任何 LSL 客户端（如 LabRecorder）连接本次的状态流。仍要进入范式吗？
         </n-modal>
-        <n-button type="error" :disabled="!canStop" @click="stopRun">中止</n-button>
         <span v-if="waitedText" class="waited" data-step="waited">{{ waitedText }}</span>
       </div>
     </template>
