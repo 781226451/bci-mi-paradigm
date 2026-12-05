@@ -506,6 +506,8 @@ uv run webgrid `
   --device-config configs/lsl_outputs.toml
 ```
 
+从旧版本复制来的本地设备文件如果还有 `lsl`、`lsl_stream` 两行，启动会报错，删掉即可（见“从旧版本升级”）。
+
 设备文件里，与设备选择无关的键（LSL 状态流）是平铺的；每个输入设备、奖励设备各占一个表：
 
 ```toml
@@ -687,7 +689,7 @@ uv run webgrid export --from <快照> --to exported/
 
 - 重跑时会改变被试所经历任务的参数（网格、试次、种子、输入方式、奖励强度……）被锁定，传入这类参数会直接报错；`--config` / `--device-config` 也不能和 `replay` 一起用。
 - 重跑默认生成新的会话 ID（不复用原会话的标签），新快照的 `[session.replay_of]` 记录原会话 ID、原快照路径与哈希、原会话的代码版本。
-- 快照必须由当前版本写出：`schema_version` 不同、缺少字段或多出字段都会报错。
+- 快照必须由当前版本写出：`schema_version` 不同、缺少字段或多出字段都会报错。旧版本的快照怎么重跑，见“从旧版本升级”。
 - 重跑时如果开启面板，面板处于锁定状态：显示快照参数，只能启动和中止。
 - 在面板上“导入”会话快照则是把它当作可编辑的模板，来源记为 `import`。
 
@@ -851,6 +853,26 @@ Vue 3 + TypeScript + Vite + Naive UI 编写，构建产物分别写入对应范�
 `/` 提供。开发/构建见 [webui/README.md](<webui/README.md>)。
 
 依赖方向：`core` 不依赖 PsychoPy，也不依赖任何具体范式；`presentation`、`velocity_inputs` 只依赖 `core`；`recording` 依赖 `core`；`reward` 只依赖 `core`；`paradigms/*` 可以使用共享层，但不能依赖 `app`/`panel`，范式之间也互不依赖；`app` 是唯一同时依赖所有子系统的组合根；`panel` 依赖 `core`/`reward`/`recording` 与范式注册表，不依赖 `app`。`core` 不导入输入源注册表和奖励设备目录，二者由 `app` 组合成 `DeviceFamilies` 后注入。
+
+## 从旧版本升级
+
+### LSL 事件标记流已删除
+
+LSL 事件标记流（`BcimiMarkers`）连同它的参数 `lsl`、`lsl_stream`（命令行 `--lsl`、`--lsl-stream`）一起删除了，没有做兼容处理。状态流的参数 `lsl_state`、`lsl_state_stream`、`lsl_state_rate` 不受影响。
+
+- **实验文件、设备文件、导出的文件、在面板上导入的文件**：只要还写着 `lsl` 或 `lsl_stream`，启动或导入就会直接报错，例如：
+
+  ```text
+  configuration error: lsl: unknown configuration key (from configs\lsl_outputs.toml)
+  ```
+
+  删掉这两行即可，其余不用改。最常见的是从旧版 `configs/lsl_outputs.example.toml` 复制来的本地 `configs/lsl_outputs.toml`（已 gitignore，不会随代码更新）。
+- **命令行**：`--lsl`、`--lsl-stream` 已不存在；`--lsl` 会被报为含糊的选项（`ambiguous option: --lsl could match --lsl-state, …`）。
+- **旧会话的快照**（`session-config.toml`）：不能用当前版本重跑，会报 `unknown field(s): …, lsl, lsl_stream`，也不会创建会话目录。不要手动删字段：旧快照可能还含其他已变化的字段，而且改过的快照已不再是原会话的记录。要重跑旧会话，请检出快照 `[session.code]` 里记录的 commit（`dirty = true` 时再应用会话目录里的 `code.diff`），用那个版本运行 `replay`。
+- **已录的数据与新数据的差别**：
+  - 会话目录里各 CSV 的列不变；`events.csv` 新增启动事件 `session_locked`、`streams_opened`、`paradigm_entered`（在启动步骤中止时为 `aborted_before_paradigm`，`summary.json` 带 `aborted_before`），见“快速开始”中的三步启动。
+  - 以前录的 XDF 里可能有 `BcimiMarkers` 流，新数据里不再有；逐个事件的时刻一直以 `events.csv` 为准。
+  - 状态流样本的格式也变了，见上文“从 `bcimi.state/1` 升级”。
 
 ## 注意事项
 
