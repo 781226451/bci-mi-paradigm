@@ -1,28 +1,20 @@
-"""The LSL state-stream outlet plus the liblsl log settings.
+"""The LSL state-stream outlet.
 
-liblsl prints verbose INFO lines to the console unless configured; the bundled
-``lsl_api.cfg`` keeps only errors.  LSLAPICFG must be set *before* ``pylsl`` is
-imported, which is why the bootstrap lives at the top of this module and every
-other module imports ``pylsl`` through here.
+liblsl's log settings (``lsl_api.cfg``, only errors reach the console) must be
+in place before ``pylsl`` is first imported; the package root
+(``bci_mi_paradigm/__init__.py``) sets ``LSLAPICFG`` before any submodule loads.
 """
 
 from __future__ import annotations
 
 import ctypes
 import json
-import os
 import re
 from collections.abc import Mapping
-from pathlib import Path
 from typing import Any
 
+import pylsl
 from loguru import logger
-
-_LSL_CFG = Path(__file__).resolve().parents[1] / "lsl_api.cfg"
-if _LSL_CFG.exists():
-    os.environ.setdefault("LSLAPICFG", str(_LSL_CFG))
-
-import pylsl  # must follow the LSLAPICFG default above
 
 # liblsl's C API, for destroying an outlet at a known moment.  pylsl has no
 # close(): its StreamOutlet calls lsl_destroy_outlet only from __del__.  Not

@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import json
+import os
+import subprocess
+import sys
 import time
 from typing import Any
 
@@ -148,3 +151,42 @@ def test_ctrl_c_while_start_waits_leaves_no_outlet_publishing() -> None:
     assert publisher.join(timeout=3)  # the thread closed it on its own
     assert created and outlet.closed_at is not None
     assert outlet.sent == 0  # never published
+
+
+# ---------------------------------------------------------------------------
+# liblsl's log settings are in place before pylsl loads, on every path
+# ---------------------------------------------------------------------------
+def _fresh_python(code: str, **env: str) -> subprocess.CompletedProcess[str]:
+    """Run ``code`` in a new interpreter without LSLAPICFG (unless given)."""
+    clean = {key: value for key, value in os.environ.items() if key != "LSLAPICFG"}
+    clean.update(env)
+    return subprocess.run(
+        [sys.executable, "-c", code], env=clean, capture_output=True, text=True, timeout=60
+    )
+
+
+def test_liblsl_stays_quiet_without_the_panel() -> None:
+    """The import path of a --no-dashboard run with the LSL velocity input.
+
+    It never imports recording.lsl (velocity_inputs may not), so the settings
+    must come from the package root.
+    """
+    result = _fresh_python(
+        "import os, sys\n"
+        "import bci_mi_paradigm.app.cli, bci_mi_paradigm.velocity_inputs.lsl\n"
+        "assert 'bci_mi_paradigm.recording.lsl' not in sys.modules\n"
+        "print(os.environ['LSLAPICFG'])\n"
+        "from pylsl import resolve_bypred\n"
+        "resolve_bypred(\"name='NoSuchStream'\", 1, 0.5)\n"
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip().endswith("lsl_api.cfg")
+    assert " INFO|" not in result.stderr  # without the settings liblsl prints netif lines
+
+
+def test_an_lslapicfg_from_the_environment_is_kept() -> None:
+    result = _fresh_python(
+        "import os, bci_mi_paradigm\nprint(os.environ['LSLAPICFG'])\n",
+        LSLAPICFG="C:/somewhere/else.cfg",
+    )
+    assert result.stdout.strip() == "C:/somewhere/else.cfg"

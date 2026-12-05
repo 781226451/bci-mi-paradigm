@@ -789,9 +789,9 @@ uv run webgrid preview docs/preview.png   # 视觉检查（渲染一帧，不记
 
 ```text
 src/bci_mi_paradigm/
-├── __init__.py          # 版本号等包元数据
+├── __init__.py          # 版本号；在任何子模块加载 pylsl 之前设置 LSLAPICFG
 ├── __main__.py          # python -m bci_mi_paradigm
-├── lsl_api.cfg          # 随包分发的 liblsl 日志配置
+├── lsl_api.cfg          # 随包分发的 liblsl 日志配置（只输出错误；环境里已有 LSLAPICFG 时不覆盖）
 ├── app/                 # 应用编排 / 组合根
 │   ├── cli.py           # 入口：bcimi / webgrid / centerout，子命令 run/replay/export/preview
 │   ├── cli_args.py      # 由参数声明生成命令行，并把参数转换为解析器的输入层
