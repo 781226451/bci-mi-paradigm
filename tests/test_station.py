@@ -1622,3 +1622,40 @@ def test_ctrl_c_right_after_the_publisher_started_closes_it(station, monkeypatch
     station.close()  # ...but close() still waits for its outlet
     outlet = RecordingOutlet.instances[0]
     assert outlet.closed and outlet.threads == {"bcimi-lsl-state"}
+
+
+# ---------------------------------------------------------------------------
+# the page follows the publisher's counts while a startup step waits
+# ---------------------------------------------------------------------------
+def test_the_page_sees_a_recorder_connect_while_step_3_waits(station, fake_lsl) -> None:
+    """Nothing else changes at the step-3 gate; the card must still update."""
+    run_id, view = _locked_run(station, lsl_state=True)
+    waiter = _Waiter(view, "streams")
+    _wait_for(lambda: station.snapshot()["state"].get("await") == "streams")
+    _post(station, "/api/run/streams")
+    assert waiter.join() is True
+    view.streams_opened()
+    waiter = _Waiter(view, "paradigm")
+    _wait_for(lambda: station.snapshot()["state"].get("await") == "paradigm")
+    publisher = fake_lsl.instances[0]
+
+    messages: list[bytes] = []
+    threading.Thread(target=station.stream, args=(messages.append,), daemon=True).start()
+
+    def lsl_seen() -> list[dict]:
+        return [json.loads(m[len(b"data: "):])["lsl"] for m in messages if m.startswith(b"data:")]
+
+    _wait_for(lambda: lsl_seen())
+    assert lsl_seen()[-1]["consumers"] == 0
+    publisher.consumers = 1  # LabRecorder connects; no state change, no log line
+    _wait_for(lambda: lsl_seen()[-1]["consumers"] == 1, timeout=2)
+    publisher.sent = 25  # 2.5 s of samples at 10 Hz
+    _wait_for(lambda: lsl_seen()[-1]["sent"] == 25, timeout=2)
+    count = len(messages)
+    publisher.sent = 26  # still within the same second of samples: no new message
+    time.sleep(0.6)
+    assert len(messages) == count
+
+    _post(station, "/api/stop")
+    assert waiter.join() is False
+    station._end_run(run_id, "aborted")

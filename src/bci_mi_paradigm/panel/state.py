@@ -658,6 +658,27 @@ class Station:
                 "error": self._lsl_error or (publisher.error if publisher else None),
             }
 
+    def _lsl_change_key(self) -> tuple[Any, ...]:
+        """What the LSL card shows that the publisher thread changes without
+        notifying anyone; the caller holds the lock.
+
+        The SSE streams compare it every LOG_POLL, so the page sees a
+        recorder connect while a startup step waits (nothing else changes
+        then).  While publishing, the sent count only counts in whole seconds
+        of samples - about one message a second, not one per sample; once the
+        stream is closed it is exact, for the final count.
+        """
+        publisher, last = self._lsl_publisher, self._lsl_last
+        if last is None:
+            return (None,)
+        sent = last.sent if publisher is None else last.sent // max(1, int(last.rate))
+        return (
+            id(last),
+            sent,
+            publisher.consumers if publisher is not None else 0,
+            publisher.error if publisher is not None else None,
+        )
+
     def lsl_snapshot(
         self, *, final: bool = False, run_id: int | None = None
     ) -> dict[str, Any] | None:
@@ -1012,16 +1033,20 @@ class Station:
         version = -1
         trials_sent = 0
         log_seq = 0
+        lsl_key: tuple[Any, ...] | None = None
         first = True
         while True:
             with self._cond:
                 # Wake for a state change (notified) or, every LOG_POLL, for
-                # new log lines (not notified); a keepalive after KEEPALIVE.
+                # what changes without a notification: new log lines and the
+                # publisher's counts (a recorder connecting while a startup
+                # step waits); a keepalive after KEEPALIVE.
                 deadline = time.monotonic() + self.KEEPALIVE
                 while not (
                     self._closed
                     or self._version != version
                     or self._newest_log() != log_seq
+                    or self._lsl_change_key() != lsl_key
                 ):
                     remaining = deadline - time.monotonic()
                     if remaining <= 0:
@@ -1031,11 +1056,13 @@ class Station:
                     return
                 payload = None
                 lines, newest = self._logs_since(log_seq)
-                if self._version != version or newest != log_seq:
+                key = self._lsl_change_key()
+                if self._version != version or newest != log_seq or key != lsl_key:
                     version = self._version
                     payload = self._payload(trials_sent, lines, reset=first)
                     trials_sent = len(self._trials)
                     log_seq = newest
+                    lsl_key = key
                     first = False
             if payload is None:
                 write(b": keepalive\n\n")
