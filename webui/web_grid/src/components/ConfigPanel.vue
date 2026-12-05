@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { NAlert, NButton, NCard, NDropdown } from "naive-ui";
-import { computed, onBeforeUnmount, onMounted, ref } from "vue";
+import { NAlert, NButton, NCard, NDropdown, NModal } from "naive-ui";
+import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 
 import SchemaForm from "@/components/SchemaForm.vue";
 import {
@@ -48,14 +48,56 @@ const waitedText = computed(() => {
   return minutes ? `已等待 ${minutes} 分 ${seconds % 60} 秒` : `已等待 ${seconds} 秒`;
 });
 
-async function step(action: () => Promise<void>): Promise<void> {
-  stepBusy.value = true;
-  try {
-    await action();
-  } finally {
-    stepBusy.value = false;
-  }
+// A step button stays busy until the page sees the session move on (or the
+// request failed), so the second click of a double click lands on a busy
+// button rather than on a stale one (a misleading 409).  Never longer than
+// STEP_SETTLE_MS, should the live update not arrive.
+const STEP_SETTLE_MS = 3000;
+let settleTimer: number | undefined;
+
+function releaseStep(): void {
+  window.clearTimeout(settleTimer);
+  settleTimer = undefined;
+  stepBusy.value = false;
 }
+
+async function step(action: () => Promise<boolean>): Promise<void> {
+  if (stepBusy.value) return;
+  stepBusy.value = true;
+  if (!(await action())) {
+    releaseStep(); // refused: the step did not move, the error is shown
+    return;
+  }
+  settleTimer = window.setTimeout(releaseStep, STEP_SETTLE_MS);
+}
+
+watch(awaiting, () => {
+  if (stepBusy.value) releaseStep();
+});
+onBeforeUnmount(() => window.clearTimeout(settleTimer));
+
+// Step 3 is there to check that a recorder (e.g. LabRecorder) is connected to
+// the state stream.  Entering while no client is connected asks first: that
+// catches a forgotten check, and a double click on “开启 LSL” whose second
+// click lands on “进入范式” (no recorder can have connected that fast).
+const confirmEnter = ref(false);
+
+function onEnter(): void {
+  if (station.lsl?.live && !station.lsl.consumers) {
+    confirmEnter.value = true;
+    return;
+  }
+  void step(enterParadigm);
+}
+
+function enterAnyway(): void {
+  confirmEnter.value = false;
+  void step(enterParadigm);
+}
+
+watch(awaiting, (value) => {
+  if (value !== "paradigm") confirmEnter.value = false; // entered elsewhere or aborted
+});
 
 const fileInput = ref<HTMLInputElement | null>(null);
 
@@ -191,10 +233,22 @@ onMounted(() => {
           data-step="paradigm"
           :disabled="!canStep"
           :loading="stepBusy"
-          @click="step(enterParadigm)"
+          @click="onEnter"
         >
           进入范式
         </n-button>
+        <n-modal
+          v-model:show="confirmEnter"
+          preset="dialog"
+          type="warning"
+          title="暂无客户端连接状态流"
+          positive-text="仍要进入"
+          negative-text="取消"
+          data-confirm="enter"
+          @positive-click="enterAnyway"
+        >
+          还没有任何 LSL 客户端（如 LabRecorder）连接本次的状态流。仍要进入范式吗？
+        </n-modal>
         <n-button type="error" :disabled="!canStop" @click="stopRun">中止</n-button>
         <span v-if="waitedText" class="waited" data-step="waited">{{ waitedText }}</span>
       </div>

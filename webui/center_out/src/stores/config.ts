@@ -613,22 +613,25 @@ export function awaitingStep(): "streams" | "paradigm" | null {
   return station.status === "running" ? (station.state.await ?? null) : null;
 }
 
-async function allowStep(url: string): Promise<void> {
+/** True when the server allowed the step (an error is shown otherwise). */
+async function allowStep(url: string): Promise<boolean> {
   // Success needs no message: the live state moves on and the button changes.
   clearError();
   try {
     await postJson<{ ok: boolean }>(url, {});
+    return true;
   } catch (err) {
     fail("操作失败：", err);
+    return false;
   }
 }
 
-export async function openStreams(): Promise<void> {
-  await allowStep("/api/run/streams");
+export async function openStreams(): Promise<boolean> {
+  return allowStep("/api/run/streams");
 }
 
-export async function enterParadigm(): Promise<void> {
-  await allowStep("/api/run/enter");
+export async function enterParadigm(): Promise<boolean> {
+  return allowStep("/api/run/enter");
 }
 
 export async function stopRun(): Promise<void> {

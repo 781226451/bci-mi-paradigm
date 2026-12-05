@@ -117,3 +117,43 @@ test("the LSL state stream opens on 开启 LSL, before the paradigm, and an abor
   await expect(history.locator("table tbody tr").first()).toContainText("中止");
   await expect(page.locator("[data-lsl=status]")).toContainText("空闲");
 });
+
+test("entering without an LSL client asks first, so a double click on 开启 LSL cannot enter", async ({
+  page,
+  request,
+}) => {
+  await page.goto("/");
+  await toggle(page, "lsl_state", true);
+  await choose(page, "reward", "test");
+  await page.getByRole("button", { name: "启动实验" }).click();
+  const open = page.getByRole("button", { name: "开启 LSL" });
+  await expect(open).toBeVisible();
+
+  // A human-speed double click: the second click lands where "进入范式"
+  // appears a moment later.  No recorder can have connected that fast.
+  const box = (await open.boundingBox())!;
+  await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+  await page.waitForTimeout(150);
+  await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+
+  const confirm = page.getByText("暂无客户端连接状态流");
+  await expect(confirm).toBeVisible();
+  const state = async () => (await (await request.get("/api/state")).json()).state;
+  expect((await state()).await).toBe("paradigm"); // still waiting at step 3
+  await expect(page.locator(".n-alert", { hasText: "操作失败" })).toHaveCount(0);
+
+  // Cancelling keeps the run waiting; confirming enters.
+  await page.getByRole("button", { name: "取消" }).click();
+  await expect(confirm).toBeHidden();
+  const enter = page.getByRole("button", { name: "进入范式" });
+  await expect(enter).toBeVisible();
+  await enter.click();
+  await expect(confirm).toBeVisible();
+  await page.getByRole("button", { name: "仍要进入" }).click();
+  await expect(enter).toHaveCount(0);
+  await expect.poll(async () => (await state()).await ?? null).toBeNull();
+  expect((await state()).phase).not.toBe("ready");
+
+  await request.post("/api/stop");
+  await expect(page.getByRole("button", { name: "启动实验" })).toBeEnabled({ timeout: 30_000 });
+});

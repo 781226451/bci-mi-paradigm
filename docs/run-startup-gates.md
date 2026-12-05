@@ -112,6 +112,8 @@ def start_session(resolved, monitor=None, *, reward_catalog=None):
 ### 4.5 前端（`webui/web_grid` 和 `webui/center_out`，共用文件两边同步修改）
 
 - `ConfigPanel.vue`：“启动实验”旁边根据 `state.await` 显示“开启 LSL”或“进入范式”主按钮，状态文字随阶段变化。
+  - 两个按钮在同一位置互相替换：点过后保持忙碌，直到 `await` 变化（请求出错时立即恢复，最多 3 秒）。
+  - “进入范式”在状态流已发布但 `lsl.consumers` 为 0 时先弹确认框，点“仍要进入”才放行。这同时挡住了双击“开启 LSL”时落在“进入范式”上的第二下（刚开流时不可能已有客户端连接）和忘了确认录制软件的情况；录制软件已连上时直接进入。
 - `stores/config.ts`：新增 `openStreams()` 和 `enterParadigm()`。
 - `LslCard.vue`：只显示状态流的状态（等待“开启 LSL”、正在创建、发布中及已推送条数和是否已有客户端连接、已关闭），没有开关。
 - `lib/format.ts`：新增阶段文字 `locked`（配置已锁定）、`ready`（等待进入范式；状态流确实在发布时显示“LSL 已就绪”）、`entering`（正在进入范式）。
