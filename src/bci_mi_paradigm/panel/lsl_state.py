@@ -84,22 +84,27 @@ class LslStatePublisher:
         Raises whatever kept the outlet from being created (the thread could
         not start, liblsl failed, the metadata was refused), or
         ``TimeoutError`` when creating it takes longer than ``open_timeout``;
-        in every case no outlet is left behind.
+        in every case - also when interrupted (Ctrl+C) - no outlet is left
+        publishing.
         """
         try:
             self._thread.start()
         except BaseException:
             self._closed.set()  # nothing was created: nothing to wait for
             raise
-        if not self._opened.wait(self._open_timeout):
-            # Abandoned: should the outlet still appear, the thread closes it
-            # at once instead of publishing.
+        try:
+            if not self._opened.wait(self._open_timeout):
+                raise TimeoutError(
+                    f"the LSL state outlet was not created within {self._open_timeout:g} s"
+                )
+            if self._open_error is not None:
+                raise self._open_error
+        except BaseException:
+            # Timed out, failed, or interrupted while waiting (Ctrl+C):
+            # nobody will own this publisher, so its thread closes the outlet
+            # - now, or as soon as it appears - instead of publishing.
             self._closing.set()
-            raise TimeoutError(
-                f"the LSL state outlet was not created within {self._open_timeout:g} s"
-            )
-        if self._open_error is not None:
-            raise self._open_error
+            raise
 
     def close(self, final: Mapping[str, Any] | None = None) -> None:
         """Ask the publisher to push ``final`` (if given) and close; returns at once."""

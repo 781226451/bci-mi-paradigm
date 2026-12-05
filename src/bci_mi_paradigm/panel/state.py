@@ -575,18 +575,35 @@ class Station:
             config = self._current["resolved"].config
             name, hz = config.lsl_state_stream, config.lsl_state_rate
             session_id = str(self._session.get("session_id") or "")
+        publisher: LslStatePublisher | None = None
+        owned = False
         try:
-            metadata = state_metadata(
-                self.paradigm, config, self.families, session_id=session_id
-            )
-            publisher = LslStatePublisher(
-                lambda: self.lsl_snapshot(run_id=run_id),
-                name,
-                hz,
-                metadata=metadata,
-                source_id=state_source_id(session_id),
-            )
-            publisher.start()
+            try:
+                metadata = state_metadata(
+                    self.paradigm, config, self.families, session_id=session_id
+                )
+                publisher = LslStatePublisher(
+                    lambda: self.lsl_snapshot(run_id=run_id),
+                    name,
+                    hz,
+                    metadata=metadata,
+                    source_id=state_source_id(session_id),
+                )
+                publisher.start()
+                with self._cond:
+                    self._lsl_publisher = publisher
+                    owned = True
+                    self._lsl_last = publisher
+                    self._lsl_error = None
+                    self._bump()
+            finally:
+                if publisher is not None and not owned:
+                    # Failed or interrupted (Ctrl+C) before the station took
+                    # it over: close it here, and keep it as the run's last
+                    # publisher so Station.close() still waits for its outlet.
+                    publisher.close()
+                    with self._cond:
+                        self._lsl_last = publisher
         except Exception as exc:
             # The metadata was checked when the run was requested
             # (_check_stream_metadata); whatever failed here, the run stops.
@@ -598,11 +615,6 @@ class Station:
             raise RuntimeError(
                 f"LSL 状态流创建失败（{type(exc).__name__}: {exc}），本次运行已终止"
             ) from exc
-        with self._cond:
-            self._lsl_publisher = publisher
-            self._lsl_last = publisher
-            self._lsl_error = None
-            self._bump()
         logger.info("LSL state stream {!r} opened for this run ({} Hz)", name, hz)
 
     def _close_lsl_state(self, *, final_sample: bool = False) -> LslStatePublisher | None:

@@ -125,3 +125,26 @@ def test_the_outlet_lingers_after_the_final_sample_only_for_an_inlet(
     gap = outlet.closed_at - outlet.final_at
     # Windows timers are coarse: a 0.3 s sleep can measure a few ms short.
     assert (gap >= 0.25) if lingers else (gap < 0.1)
+
+
+def test_ctrl_c_while_start_waits_leaves_no_outlet_publishing() -> None:
+    """Ctrl+C at step 2: start() is interrupted while the thread creates the outlet."""
+    outlet = _TimedOutlet(consumers=1)
+    created = []
+
+    def slow(*args: Any, **kwargs: Any) -> _TimedOutlet:
+        time.sleep(0.2)  # still being created when Ctrl+C arrives
+        created.append(outlet)
+        return outlet
+
+    publisher = LslStatePublisher(lambda: {"final": False}, "T", 50.0, outlet_factory=slow)
+
+    def interrupted(timeout=None) -> bool:
+        raise KeyboardInterrupt
+
+    publisher._opened.wait = interrupted  # type: ignore[method-assign]
+    with pytest.raises(KeyboardInterrupt):
+        publisher.start()
+    assert publisher.join(timeout=3)  # the thread closed it on its own
+    assert created and outlet.closed_at is not None
+    assert outlet.sent == 0  # never published

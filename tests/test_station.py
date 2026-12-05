@@ -1592,3 +1592,33 @@ def test_no_opening_state_without_a_state_stream(station) -> None:
     view.streams_opened()
     assert station.lsl_status()["opening"] is False
     station._end_run(run_id, "finished")
+
+
+def test_ctrl_c_right_after_the_publisher_started_closes_it(station, monkeypatch) -> None:
+    """Interrupted between start() and the station taking the publisher over."""
+    import functools
+
+    from bci_mi_paradigm.panel.lsl_state import LslStatePublisher
+
+    RecordingOutlet.instances = []
+
+    class InterruptedAfterStart(LslStatePublisher):
+        def start(self) -> None:
+            super().start()
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr(
+        "bci_mi_paradigm.panel.state.LslStatePublisher",
+        functools.partial(InterruptedAfterStart, outlet_factory=RecordingOutlet),
+    )
+    resolved = station.resolve_edits({"values": {"lsl_state": True}})
+    run_id = begin_run(station, resolved, "test")
+    view = SessionView(station, run_id)
+    view.session_locked(FakeRecorder())
+    with pytest.raises(KeyboardInterrupt):
+        view.streams_opened()
+    assert station._lsl_publisher is None  # never taken over...
+    station._end_run(run_id, "stopped")  # what serve() does on Ctrl+C
+    station.close()  # ...but close() still waits for its outlet
+    outlet = RecordingOutlet.instances[0]
+    assert outlet.closed and outlet.threads == {"bcimi-lsl-state"}
