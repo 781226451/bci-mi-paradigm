@@ -697,9 +697,10 @@ class Station:
                 return None
             session = dict(self._session)
             target = session.get("target") or None
+            # No wall-clock time in the sample: each LSL sample carries its own
+            # timestamp (monotonic, synchronised across machines by recorders).
             return {
                 "schema": STATE_SCHEMA,
-                "utc": datetime.now(UTC).isoformat(timespec="milliseconds"),
                 "status": self._status,  # idle | running | stopping
                 "phase": session.get("phase"),
                 "session_id": session.get("session_id"),

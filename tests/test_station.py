@@ -1029,8 +1029,9 @@ def test_lsl_snapshot_tracks_the_run(station) -> None:
     assert doc["target"]["label"] == "r2c5"
     assert (doc["hits"], doc["timeouts"], doc["misclicks"]) == (1, 1, 2)
     assert doc["session_id"] == "abc"
-    # The run's fixed facts live in the stream metadata, not in every sample.
-    for key in ("paradigm", "subject", "blocks", "trials_per_block", "event_markers"):
+    # The run's fixed facts live in the stream metadata, not in every sample;
+    # the sample's time is its LSL timestamp, so no wall-clock "utc" either.
+    for key in ("paradigm", "subject", "blocks", "trials_per_block", "event_markers", "utc"):
         assert key not in doc
     station._end_run(station._current["id"], "aborted")
     assert station.lsl_snapshot()["status"] == "idle"

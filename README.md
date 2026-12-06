@@ -302,7 +302,7 @@ uv run webgrid --lsl-state --lsl-state-stream MyRig --lsl-state-rate 20
 
 ```json
 {
-  "schema": "bcimi.state/2", "utc": "2026-11-07T17:12:31.245+08:00",
+  "schema": "bcimi.state/2",
   "status": "running",              // idle | running | stopping
   "phase": "run",                   // locked|ready|entering|intro|countdown|run|iti|rest|done（center-out 另有 wait_center）
   "session_id": "20261107-171124",  // 与 metadata 对齐用
@@ -314,6 +314,8 @@ uv run webgrid --lsl-state --lsl-state-stream MyRig --lsl-state-rate 20
   "final": false                    // true = 最后一条，随后流关闭
 }
 ```
+
+样本里不带时间字段：每个样本的时刻用 LSL 自带的时间戳（`pull_sample()` 返回的第二个值，LabRecorder 也会写进 XDF）。它取自单调时钟，按推送顺序递增，LabRecorder 还会把它和 EEG 等其他流对齐到同一时间轴；需要墙上时钟时，看会话目录里 `events.csv` 的 `utc` 列。
 
 #### 流 metadata（`desc`）
 
@@ -338,7 +340,7 @@ uv run webgrid --lsl-state --lsl-state-stream MyRig --lsl-state-rate 20
 - 快速失败：勾选了“发布 LSL 状态流”时，启动请求（“启动实验”或 `--run-now`）会先生成并检查这次运行的 metadata（`validate_desc`）。不合规，或范式的 `stream_extras` 本身出错，就直接拒绝启动，不创建会话目录；错误写明出错位置（如 `paradigm.order: not a scalar desc value (list)`），显示在表单的“发布 LSL 状态流”上，命令行则报错退出。修正范式或参数，或者关掉状态流，才能启动。
 - `<paradigm>` 是范式自己补充的派生信息（范式实现可选方法 `stream_extras(config)`，返回一层“名字 → 标量”；名字须以字母或 `_` 开头，只含字母、数字、`_`、`.`、`-`）。web-grid 的 `target.row`/`col` 从 0 开始计数（`grid_index_base`）。
 
-从 `bcimi.state/1` 升级：样本中的 `paradigm`、`subject` 移到 `session/*`，`blocks`、`trials_per_block` 对应 `condition/blocks`、`condition/trials`。v1 样本中的 `subject` 实际一直为 `null`，现在 metadata 从运行配置中取到了真实值。
+从 `bcimi.state/1` 升级：样本中的 `paradigm`、`subject` 移到 `session/*`，`blocks`、`trials_per_block` 对应 `condition/blocks`、`condition/trials`；`utc` 已删除，样本时刻改用 LSL 时间戳。v1 样本中的 `subject` 实际一直为 `null`，现在 metadata 从运行配置中取到了真实值。
 
 客户端示例（Python / pylsl）：
 
