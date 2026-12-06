@@ -190,3 +190,51 @@ def test_an_lslapicfg_from_the_environment_is_kept() -> None:
         LSLAPICFG="C:/somewhere/else.cfg",
     )
     assert result.stdout.strip() == "C:/somewhere/else.cfg"
+
+
+# ---------------------------------------------------------------------------
+# nothing newer than the final sample is pushed before it
+# ---------------------------------------------------------------------------
+class _ListOutlet:
+    def __init__(self) -> None:
+        self.sent = 0
+        self.pushed: list[dict] = []
+
+    def push(self, payload) -> None:
+        self.pushed.append(payload)
+        self.sent += 1
+
+    def consumers(self) -> int:
+        return 0
+
+    def close(self) -> None:
+        pass
+
+
+def test_a_sample_built_after_the_close_request_is_not_pushed() -> None:
+    """The race at the end screen, made deterministic.
+
+    The closing thread builds the final sample and asks to close while the
+    publisher is building its own, later sample.  That later sample must not
+    be pushed before the final one.
+    """
+    outlet = _ListOutlet()
+    calls = 0
+    publisher: LslStatePublisher | None = None
+
+    def snapshot() -> dict:
+        nonlocal calls
+        calls += 1
+        if calls == 3:
+            assert publisher is not None
+            publisher.close({"seq": "final", "final": True})  # built first...
+            return {"seq": "built after the final", "final": False}  # ...this one later
+        return {"seq": calls, "final": False}
+
+    publisher = LslStatePublisher(
+        snapshot, "T", 100.0, outlet_factory=lambda *args, **kwargs: outlet
+    )
+    publisher.start()
+    assert publisher.join(timeout=3)
+    assert [doc["seq"] for doc in outlet.pushed] == [1, 2, "final"]
+    assert publisher.sent == 3

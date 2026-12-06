@@ -622,6 +622,12 @@ class Station:
 
         The final sample is taken here, under the lock, so it describes the
         moment of the request; the publisher thread pushes it and closes.
+
+        The close request is made in the same locked section: a sample the
+        publisher builds after this one (it needs the lock too) then always
+        sees the request and is dropped, so nothing newer than the final
+        sample is pushed before it.  ``close()`` only sets an event - it
+        never blocks and takes no other lock, so this cannot deadlock.
         """
         with self._cond:
             publisher = self._lsl_publisher
@@ -629,9 +635,9 @@ class Station:
                 return
             self._lsl_publisher = None
             final = self.lsl_snapshot(final=True) if final_sample else None
+            publisher.close(final)
             self._bump()
-        publisher.close(final)
-        logger.info("LSL state stream {!r} closed", publisher.stream_name)
+        logger.info("LSL state stream {!r} closing", publisher.stream_name)
 
     def lsl_status(self) -> dict[str, Any]:
         with self._cond:

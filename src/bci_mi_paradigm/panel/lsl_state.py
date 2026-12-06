@@ -152,6 +152,14 @@ class LslStatePublisher:
     def _tick(self, outlet: Any) -> None:
         try:
             document = self._snapshot()
+            if self._closing.is_set():
+                # Closing was asked for while (or before) this sample was
+                # built: the final sample describes that moment, and this one
+                # may be newer - pushing it first would put it before the
+                # final sample out of order.  The station makes the request
+                # under the lock the snapshot needs, so a sample built after
+                # the final one always sees it.
+                return
             if document is not None:  # None: the run this outlet belongs to is over
                 outlet.push(document)
                 self.sent = outlet.sent

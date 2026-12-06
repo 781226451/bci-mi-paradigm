@@ -1660,3 +1660,26 @@ def test_the_page_sees_a_recorder_connect_while_step_3_waits(station, fake_lsl) 
     _post(station, "/api/stop")
     assert waiter.join() is False
     station._end_run(run_id, "aborted")
+
+
+def test_the_end_screen_asks_the_publisher_to_close_under_the_lock(station, fake_lsl) -> None:
+    """The close request is made while the final sample is built under the lock.
+
+    A sample the publisher builds afterwards needs the lock too, so it always
+    sees the request (and is dropped) - nothing newer precedes the final one.
+    """
+    resolved = station.resolve_edits({"values": {"lsl_state": True}})
+    run_id = _fake_run(station, resolved)
+    publisher = fake_lsl.instances[0]
+    closed_under_lock: list[bool] = []
+    original_close = publisher.close
+
+    def close(final=None) -> None:
+        closed_under_lock.append(station._cond._is_owned())
+        original_close(final)
+
+    publisher.close = close
+    station._view_update(run_id, phase="done")  # the end screen appears
+    assert closed_under_lock == [True]
+    assert publisher.final is not None and publisher.final["final"] is True
+    station._end_run(run_id, "finished")
