@@ -754,6 +754,11 @@ class Station:
         with self._cond:
             if not self._owns(run_id):
                 return False
+            if self._stop.is_set():
+                # Aborted already (e.g. "中止" while step 2 was creating the
+                # stream): do not announce a wait that cannot happen - no
+                # phase change, no "await", no "waiting for the experimenter".
+                return False
             current = self._current
             config = current["resolved"].config
             self._session["phase"] = "locked" if step == STREAMS else "ready"

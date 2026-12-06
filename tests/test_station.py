@@ -1683,3 +1683,33 @@ def test_the_end_screen_asks_the_publisher_to_close_under_the_lock(station, fake
     assert closed_under_lock == [True]
     assert publisher.final is not None and publisher.final["final"] is True
     station._end_run(run_id, "finished")
+
+
+def test_a_step_after_an_abort_is_not_announced(station, monkeypatch) -> None:
+    """中止 while step 2 creates the stream: step 3 must not be announced.
+
+    The session still calls wait_step("paradigm") once the stream is open; it
+    must return False without setting "await", changing the phase or logging
+    "waiting for the experimenter".
+    """
+    release = _gated_publishers(monkeypatch)  # outlet creation waits for release
+    run_id, view = _locked_run(station, lsl_state=True)
+    waiter = _Waiter(view, "streams")
+    _wait_for(lambda: station.snapshot()["state"].get("await") == "streams")
+    _post(station, "/api/run/streams")
+    assert waiter.join() is True
+    opener = threading.Thread(target=view.streams_opened, daemon=True)
+    opener.start()
+    _wait_for(lambda: station.lsl_status()["opening"])
+    assert station.request_stop() is True  # 中止 while the stream is being created
+    release.set()
+    opener.join(5)
+
+    before = station.snapshot()["state"]["phase"]
+    assert view.wait_step("paradigm") is False
+    state = station.snapshot()["state"]
+    assert state.get("await") is None and state["phase"] == before
+    assert not any(
+        "waiting for the experimenter: paradigm" in line for line in station.snapshot()["logs"]
+    )
+    station._end_run(run_id, "aborted")
