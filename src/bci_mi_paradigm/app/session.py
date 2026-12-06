@@ -24,10 +24,12 @@ The order is fixed and shared by the command line and the web panel:
    ``paradigm_entered``, then the paradigm opens the window, input and reward
    backend (``window_opened`` / ``startup_failed`` events) and runs.
 
-The web panel holds the session at both waits until the experimenter allows
-the step; without a panel they pass at once.  Aborting at a wait still closes
-the session properly (``summary.json`` with ``aborted_before``).  Any failure
-after step 1c leaves the snapshot in place.
+The web panel holds the session at each wait until the experimenter allows
+the step, unless there is nothing to confirm: step 2 passes at once when the
+run has no state stream (``lsl_state`` off), and both pass at once for a
+``--run-now`` start; without a panel they always pass at once.  Aborting at a
+wait still closes the session properly (``summary.json`` with
+``aborted_before``).  Any failure after step 1c leaves the snapshot in place.
 """
 
 from __future__ import annotations

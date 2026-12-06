@@ -1,8 +1,9 @@
 """Panel state: the draft configuration, the run queue and the live snapshot.
 
 The HTTP server (see :mod:`.server`) only reads and writes this object; the
-render loop talks to it through :class:`SessionView`.  Everything is guarded
-by one condition variable, so the render loop never blocks on the network.
+render loop talks to it through :class:`SessionView`.  Its state is guarded
+by one condition variable (the page log by its own small lock, see
+:meth:`Station.log`), so the render loop never blocks on the network.
 
 Configuration lives on the server as a *draft* (a
 :class:`~bci_mi_paradigm.core.config_resolve.ResolvedConfig`):

@@ -844,7 +844,7 @@ src/bci_mi_paradigm/
 │   └── ...              # base/registry/integrator/mouse/demo/joystick/hall_protocol/lsl
 ├── recording/           # 数据与事件输出（与范式解耦）
 │   ├── recorder.py      # CSV/JSON 写入与启动事件，试次列由范式提供
-│   └── lsl.py           # LSL 状态流出口与 metadata 写入、liblsl 配置
+│   └── lsl.py           # LSL 状态流出口：建 StreamInfo、写 desc（validate_desc/create_desc）、显式关闭 outlet
 ├── reward/              # 奖励子系统：三个角色，互不越界
 │   ├── policy.py        # 何时给：per_hit / ratio / none（返回 RewardDecision）
 │   ├── sink.py          # 怎么送：serial / test / off（单位、编码、传输）
@@ -854,7 +854,8 @@ src/bci_mi_paradigm/
     ├── schema.py        # 由参数声明生成表单分组与设备对话框
     ├── state.py         # 服务端草稿、运行队列、实时快照、SessionView
     ├── server.py        # HTTP 路由、SSE、服务当前范式的前端（`/`、`/assets/*`）
-    └── lsl_state.py     # LSL 状态流推送线程
+    ├── lsl_state.py     # LSL 状态流发布线程：独占 outlet（创建、推送、最后一条样本、关闭）
+    └── stream_meta.py   # 状态流 metadata（desc）的生成与启动前检查
 ```
 
 前端：每个范式有自己的前端工程，页面不共享。`webui/web_grid/` 与 `webui/center_out/` 都用

@@ -186,25 +186,35 @@ test("中止 stays in place while the startup step buttons come and go", async (
   const open = page.getByRole("button", { name: "开启 LSL" });
   await expect(open).toBeVisible();
 
-  // Every offset "中止" takes within its toolbar row during the next 400 ms
-  // (sampled every 2 ms).  Relative to the row: the whole page may shift a few
-  // pixels when the scrollbar comes or goes (a dialog, new content), which
-  // moves the step buttons with it and cannot put "中止" under the cursor.
-  const watchStop = () =>
+  // Every offset "中止" takes within its toolbar row (sampled every 2 ms) until
+  // the step change is over: "进入范式" has appeared (step 2) or gone (step 3),
+  // plus 300 ms, at most 5 s - the whole transition, however long it takes.
+  // Relative to the row: the whole page may shift a few pixels when the
+  // scrollbar comes or goes (a dialog, new content), which moves the step
+  // buttons with it and cannot put "中止" under the cursor.
+  const watchStop = (until: "enter shown" | "enter gone") =>
     page.evaluate(
-      () =>
+      (mode) =>
         new Promise<number[]>((resolve) => {
           const stop = document.querySelector("[data-action=stop]")!;
           const seen = new Set<number>();
           const start = performance.now();
+          let doneAt: number | null = null;
           const tick = () => {
             const row = stop.parentElement!.getBoundingClientRect().left;
             seen.add(Math.round(stop.getBoundingClientRect().left - row));
-            if (performance.now() - start < 400) setTimeout(tick, 2);
-            else resolve([...seen]);
+            const now = performance.now();
+            const shown = document.querySelector("[data-step=paradigm]") !== null;
+            if (doneAt === null && (mode === "enter shown" ? shown : !shown)) doneAt = now;
+            if ((doneAt !== null && now - doneAt >= 300) || now - start >= 5000) {
+              resolve([...seen]);
+            } else {
+              setTimeout(tick, 2);
+            }
           };
           tick();
         }),
+      until,
     );
   // Wait until it has settled: "启动实验" shrinks as its loading icon fades out
   // after the start, which moves everything after it a few pixels.
@@ -224,7 +234,7 @@ test("中止 stays in place while the startup step buttons come and go", async (
   }
 
   // Step 2: "开启 LSL" goes, "进入范式" comes a moment later.
-  let sampling = watchStop();
+  let sampling = watchStop("enter shown");
   await open.click();
   expect(await sampling).toEqual([left]);
   const enter = page.getByRole("button", { name: "进入范式" });
@@ -233,7 +243,7 @@ test("中止 stays in place while the startup step buttons come and go", async (
   // Step 3: entering removes the step button for the rest of the run.
   await enter.click();
   await expect(page.getByText("暂无客户端连接状态流")).toBeVisible();
-  sampling = watchStop();
+  sampling = watchStop("enter gone");
   await page.getByRole("button", { name: "仍要进入" }).click();
   expect(await sampling).toEqual([left]);
   await expect(enter).toHaveCount(0);
