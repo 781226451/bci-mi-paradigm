@@ -86,6 +86,8 @@ uv run webgrid --input lsl --input-lsl-stream BcimiVelocity
 - 所有确认都在全屏窗口打开之前完成，单显示器也能操作面板。
 - `--run-now` 由命令行直接启动，以及不带面板的运行（`--no-dashboard`），三步自动连续执行。
 
+**单面板操作与已知限制。** 请由一名操作员在同一个浏览器标签页中依次控制各轮实验。“开启 LSL”和“进入范式”的确认请求只携带步骤信息。若上一轮的请求延迟到下一轮恰好等待同一步骤时才到达，下一轮可能被提前放行。点击后请等面板显示步骤已变化；如果连接中断或状态长时间没有更新，请先刷新当前标签页，核对运行状态后再操作。中止后请等面板回到空闲状态，再启动下一轮。
+
 设计细节见 [docs/run-startup-gates.md](docs/run-startup-gates.md)。
 
 数据默认写入 `data/<subject>/ses-<timestamp>/`。
