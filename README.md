@@ -350,7 +350,8 @@ uv run webgrid --lsl-state --lsl-state-stream MyRig --lsl-state-rate 20
 import json, pylsl
 streams = pylsl.resolve_byprop("name", "BcimiState", timeout=10)  # 步骤 ②“开启 LSL”之后
 inlet = pylsl.StreamInlet(streams[0], recover=False); inlet.open_stream()  # 流结束时抛 LostError
-desc = inlet.info().desc()                                         # metadata（含 desc）
+info = inlet.info()  # 读取 XML 节点期间保留拥有该文档的 StreamInfo
+desc = info.desc()
 session, condition = desc.child("session"), desc.child("condition")
 print(session.child_value("subject"), condition.child_value("selection"))
 while True:
