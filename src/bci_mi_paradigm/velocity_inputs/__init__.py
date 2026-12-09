@@ -8,20 +8,20 @@ the render loop.
 Every source reports movement through :class:`~.base.VelocityFrame`: velocity
 sources fill ``samples`` with ``(timestamp, vx, vy)`` in normalised window
 units per second and the cursor is derived by
-:class:`~.integrator.VelocityIntegrator`; an absolute device (the mouse) fills
-``position`` in the same normalised units and the facade applies it directly.
-Optional button edges are returned in :attr:`~.base.VelocityFrame.clicks`, so
-the paradigm keeps both click and dwell selection.  The strategies differ only
+:class:`~.integrator.VelocityIntegrator`. Absolute sources fill ``position`` in
+the same normalised units. The integrator resolves the timestamped button
+edges in :attr:`~.base.VelocityFrame.clicks` against the cursor trajectory.
+The strategies differ only
 in how they obtain movement: the mouse reports the OS pointer position
 directly, the serial joystick maps stick deflection to a velocity command, the
 demo autopilot steers towards the target, and the LSL strategy reads the
-velocity published by an external decoder.
+control signal published by an external decoder.
 
 Modules
 -------
 ``base``           interface, samples/frames, capabilities, optional protocols
 ``registry``       self-registration decorator + name -> strategy factory
-``integrator``     velocity samples -> normalised cursor/pixel position
+``integrator``     cursor trajectory and resolved button presses
 ``mouse``          absolute OS pointer position + buttons
 ``demo``           deterministic autopilot for examples and smoke tests
 ``joystick``       serial hall-effect joystick (RS232/RS422/RS485)
@@ -32,6 +32,7 @@ Modules
 from __future__ import annotations
 
 from .base import (
+    ButtonPress,
     ButtonStateProvider,
     DeviceContext,
     InitialPositionProvider,
@@ -90,6 +91,7 @@ __all__ = [
     "RAW_HALF_RANGE",
     "RAW_MAX",
     "RAW_MIN",
+    "ButtonPress",
     "ButtonStateProvider",
     "DemoVelocityOptions",
     "DemoVelocitySource",

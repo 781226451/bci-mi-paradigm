@@ -14,10 +14,10 @@ import math
 from dataclasses import dataclass
 
 from .base import (
+    ButtonPress,
     InitialPositionProvider,
     VelocityCapabilities,
     VelocityFrame,
-    VelocitySample,
     VelocitySourceStatus,
 )
 from ..core.params import CONDITION, Form, Param
@@ -123,20 +123,16 @@ class DemoVelocitySource(InitialPositionProvider):
         dy = self._target[1] - self.y
         distance = math.hypot(dx, dy)
         step = max(0.0, self.options.speed * dt)
-        clicks: tuple[int, ...] = ()
+        clicks: tuple[ButtonPress, ...] = ()
         if distance <= max(step, 1e-9):
             self.x, self.y = self._target
-            vx = dx / dt
-            vy = dy / dt
             if not self._clicked:
                 self._clicked = True
-                clicks = (self._button,)
+                clicks = (ButtonPress(now, self._button),)
         else:
-            vx = dx / distance * self.options.speed
-            vy = dy / distance * self.options.speed
-            self.x += vx * dt
-            self.y += vy * dt
-        return VelocityFrame((VelocitySample(now, vx, vy),), clicks)
+            self.x += dx / distance * step
+            self.y += dy / distance * step
+        return VelocityFrame(position=(self.x, self.y), clicks=clicks)
 
     # ------------------------------------------------------------------
     def initial_position_norm(self) -> tuple[float, float]:

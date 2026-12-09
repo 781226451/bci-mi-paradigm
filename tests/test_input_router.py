@@ -7,10 +7,13 @@ from collections.abc import Callable
 import pytest
 
 from conftest import make_config
+from bci_mi_paradigm.core.clicks import UnresolvedClick
+from bci_mi_paradigm.core.protocols import CursorClick
 from bci_mi_paradigm.paradigms.web_grid.config import WebGridConfig
 from bci_mi_paradigm.paradigms.web_grid.geometry import Cell, Layout
 from bci_mi_paradigm.paradigms.web_grid.session import Target
 from bci_mi_paradigm.velocity_inputs import (
+    ButtonPress,
     VelocityCapabilities,
     VelocityFrame,
     VelocitySample,
@@ -77,8 +80,8 @@ def make_reader(
 def test_facade_integrates_samples_and_returns_clicks() -> None:
     source = FakeSource(
         [
-            VelocityFrame(),
-            VelocityFrame((VelocitySample(1.1, 1.0, 0.0),), clicks=(2,)),
+            VelocityFrame((VelocitySample(1.0, 1.0, 0.0),)),
+            VelocityFrame(clicks=(ButtonPress(1.1, 2),)),
         ]
     )
     reader = make_reader(source)
@@ -87,9 +90,77 @@ def test_facade_integrates_samples_and_returns_clicks() -> None:
     assert reader.read(1.0, None) == (0.0, 0.0, [])
     x, y, clicks = reader.read(1.1, None)
     assert (x, y) == pytest.approx((40.0, 0.0))
-    assert clicks == [2]
+    assert len(clicks) == 1
+    assert (clicks[0].timestamp, clicks[0].button) == (1.1, 2)
+    assert (clicks[0].x_px, clicks[0].y_px) == pytest.approx((40.0, 0.0))
     reader.close()
     assert source.closed is True
+
+
+@pytest.mark.parametrize("batch", [False, True])
+def test_clicks_use_event_positions_across_velocity_changes(batch: bool) -> None:
+    first = VelocityFrame((VelocitySample(1.0, 0.0, 0.0),))
+    moving = VelocityFrame(
+        samples=(VelocitySample(1.075, 1.0, 0.0),),
+        clicks=(ButtonPress(1.05, 1),),
+    )
+    reversing = VelocityFrame(
+        samples=(VelocitySample(1.15, -1.0, 0.0),),
+        clicks=(ButtonPress(1.15, 1),),
+    )
+    if batch:
+        combined = VelocityFrame(moving.samples + reversing.samples, moving.clicks + reversing.clicks)
+        reads = [(1.2, combined)]
+    else:
+        reads = [(1.1, moving), (1.2, reversing)]
+
+    reader = make_reader(FakeSource([first, *(frame for _, frame in reads)]))
+    reader.read(1.0, None)
+    clicks = []
+    for now, _ in reads:
+        clicks.extend(reader.read(now, None)[2])
+
+    assert [click.timestamp for click in clicks] == [1.05, 1.15]
+    assert [click.x_px for click in clicks] == pytest.approx([0.0, 30.0])
+    assert reader.cursor_px == pytest.approx((10.0, 0.0))
+
+
+def test_long_frame_marks_click_position_unavailable() -> None:
+    source = FakeSource(
+        [
+            VelocityFrame(samples=(VelocitySample(1.0, 1.0, 0.0),)),
+            VelocityFrame(clicks=(ButtonPress(1.3, 1), ButtonPress(1.55, 1))),
+        ]
+    )
+    reader = make_reader(source)
+    reader.read(1.0, None)
+    x, y, clicks = reader.read(1.6, None)
+
+    # Both positions depend on a skipped interval. Motion still has its catch-up bound.
+    assert clicks == [
+        UnresolvedClick(1.3, 1, "integration_gap", 1.6, 1.0),
+        UnresolvedClick(1.55, 1, "integration_gap", 1.6, 1.0),
+    ]
+    assert (x, y) == pytest.approx((100.0, 0.0))
+
+
+def test_press_read_after_the_frame_snapshot_is_resolved_next_frame() -> None:
+    source = FakeSource(
+        [
+            VelocityFrame(),
+            VelocityFrame(
+                samples=(VelocitySample(1.11, 1.0, 0.0),),
+                clicks=(ButtonPress(1.11, 1, read_at=1.12),),
+            ),
+        ]
+    )
+    reader = make_reader(source)
+    reader.read(1.0, None)
+    assert reader.read(1.1, None)[2] == []
+    x, y, clicks = reader.read(1.2, None)
+    assert clicks == [CursorClick(1.11, 1, 0.0, 0.0, read_at=1.12)]
+    assert (x, y) == pytest.approx((36.0, 0.0))
+    assert reader.read(1.3, None)[2] == []
 
 
 def test_facade_applies_an_absolute_position_frame() -> None:
@@ -134,13 +205,13 @@ def test_clamp_px_limits_integrated_velocity_to_the_board() -> None:
         [
             VelocityFrame(),  # start the integrator clock at t=1.0
             VelocityFrame(position=(0.6, 0.0)),
-            VelocityFrame((VelocitySample(1.3, 1.0, 0.0),)),
+            VelocityFrame((VelocitySample(1.1, 1.0, 0.0),)),
         ]
     )
     reader = make_reader(source, clamp_px=LAYOUT.clamp_to_board_px)
     reader.read(1.0, None)
     assert reader.read(1.1, None)[0] == pytest.approx(240.0)
-    x, _, _ = reader.read(1.2, None)  # 0.3 s at full speed would leave the board
+    x, _, _ = reader.read(1.3, None)  # 0.2 s at full speed would leave the board
     assert x == pytest.approx(LAYOUT.right)
 
 
@@ -158,9 +229,9 @@ def test_facade_poll_cursor_applies_an_absolute_position_frame() -> None:
 
 
 def test_facade_keeps_clicks_from_an_absolute_position_frame() -> None:
-    source = FakeSource([VelocityFrame(position=(0.0, 0.0), clicks=(2,))])
+    source = FakeSource([VelocityFrame(position=(0.0, 0.0), clicks=(ButtonPress(1.0, 2),))])
     reader = make_reader(source)
-    assert reader.read(1.0, None) == (0.0, 0.0, [2])
+    assert reader.read(1.0, None) == (0.0, 0.0, [CursorClick(1.0, 2, 0.0, 0.0)])
 
 
 def test_facade_reverses_immediately_after_clamping_an_absolute_frame() -> None:
@@ -202,7 +273,7 @@ def test_facade_center_cursor_ignores_initial_position() -> None:
 
 
 def test_facade_start_and_reset_hooks() -> None:
-    source = FakeSource([VelocityFrame(clicks=(1,))])
+    source = FakeSource([VelocityFrame(clicks=(ButtonPress(1.1, 1),))])
     reader = make_reader(source)
     assert reader.start_requested(1.0, ["space"]) is True
     assert reader.start_requested(1.1, []) is True  # queued click
@@ -226,13 +297,13 @@ def test_demo_strategy_through_the_facade() -> None:
             start_px=(0.0, 0.0),
             centre_px=centre,
         )
-        clicks: list[int] = []
+        clicks: list[CursorClick] = []
         for step in range(1, 100):
             x, y, frame_clicks = reader.read(step / 60, target)
             clicks.extend(frame_clicks)
             if clicks:
                 break
-        assert clicks == [1]
+        assert clicks == [CursorClick(step / 60, 1, *centre)]
         assert (x, y) == pytest.approx(centre)
     finally:
         reader.close()
@@ -241,7 +312,7 @@ def test_demo_strategy_through_the_facade() -> None:
 # --- holding the cursor before a block --------------------------------------
 def test_hold_center_drops_velocity_and_advances_the_clock() -> None:
     moving = VelocityFrame(samples=(VelocitySample(1.0, 1.0, 1.0),))
-    source = FakeSource([moving, VelocityFrame(samples=(VelocitySample(1.1, 1.0, 1.0),))])
+    source = FakeSource([moving, VelocityFrame(samples=(VelocitySample(1.1, 1.0, 0.0),))])
     reader = make_reader(source)
     reader.center_cursor()
     assert reader.hold_center(1.0) == (0.0, 0.0)
@@ -254,7 +325,7 @@ def test_hold_center_drops_velocity_and_advances_the_clock() -> None:
 
 
 def test_hold_center_drops_clicks() -> None:
-    source = FakeSource([VelocityFrame(clicks=(1,))])
+    source = FakeSource([VelocityFrame(clicks=(ButtonPress(1.0, 1),))])
     reader = make_reader(source)
     reader.hold_center(1.0)
     assert reader.read(1.1, None)[2] == []

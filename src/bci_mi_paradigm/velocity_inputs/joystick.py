@@ -9,8 +9,8 @@ the LSL strategies:
 
 * the device sends frames periodically (configured at order time); the source
   interprets the stick deflection as a BCI2000-style velocity command
-  (``deflection / feedback_duration``) and emits one velocity sample per
-  rendered frame from the latest device state;
+  (``deflection / feedback_duration``) and emits the queued commands with
+  their receipt times;
 * the trigger bit (Button bit 5) is reported as click 1, so the paradigm can
   use click selection or dwell selection;
 * the Z axis is decoded but unused by the 2-D paradigm.
@@ -31,6 +31,7 @@ from loguru import logger
 
 from ..core.params import CONDITION, HOST, ConfigError, Form, Param
 from .base import (
+    ButtonPress,
     DeviceContext,
     VelocityCapabilities,
     VelocityFrame,
@@ -177,7 +178,6 @@ class SerialJoystickVelocitySource:
 
         # trigger edges (Button bit 5), reported as click 1
         self._prev_button = False
-        self._pending_clicks: list[int] = []
 
         # counters / diagnostics
         self._opened = False
@@ -240,7 +240,6 @@ class SerialJoystickVelocitySource:
         self._has_state = False
         self._vx = self._vy = 0.0
         self._prev_button = False
-        self._pending_clicks.clear()
         self._stop.clear()
         self._opened = True
         self._connected = True
@@ -269,7 +268,6 @@ class SerialJoystickVelocitySource:
         self._connected = False
         self._has_state = False
         self._opened_at = None
-        self._pending_clicks.clear()
 
     def reset(self) -> None:
         """Apply queued frames to the device state and forget the rest.
@@ -287,7 +285,6 @@ class SerialJoystickVelocitySource:
                 None if self._clock_offset is None else perf_time + self._clock_offset
             )
             self._apply_frame(frame, timestamp)
-        self._pending_clicks.clear()
 
     # ------------------------------------------------------------------
     # device I/O (background thread) and per-frame drain
@@ -331,41 +328,47 @@ class SerialJoystickVelocitySource:
             time.sleep(0.001)
 
     def read(self, now: float) -> VelocityFrame:
-        """Drain new frames and return one velocity sample for this frame."""
+        """Return each received command and any trigger presses in the batch."""
         if not self._opened or self._queue is None:
             return VelocityFrame()
         perf_now = time.perf_counter()
         if self._clock_offset is None:
             self._clock_offset = now - perf_now
+        # Leave packets received after the runner's frame timestamp for the
+        # next read, so their movement and trigger take effect together.
+        pending: list[tuple[float, HallFrame]] = []
         with self._lock:
-            pending = list(self._queue)
-            self._queue.clear()
+            while self._queue and self._queue[0][0] + self._clock_offset <= now:
+                pending.append(self._queue.popleft())
+        read_at = max(now, time.perf_counter() + self._clock_offset)
+        samples: list[VelocitySample] = []
+        clicks: list[ButtonPress] = []
         for perf_time, frame in pending:
-            self._apply_frame(frame, perf_time + self._clock_offset)
-        self._last_read_now = now
+            timestamp = perf_time + self._clock_offset
+            self._append_watchdog_stop(samples, timestamp)
+            if self._apply_frame(frame, timestamp):
+                clicks.append(ButtonPress(timestamp, 1, read_at))
+            samples.append(VelocitySample(timestamp, self._vx, self._vy))
 
-        clicks = tuple(self._pending_clicks)
-        self._pending_clicks.clear()
-        samples: tuple[VelocitySample, ...] = ()
-        if self._has_state and self._connected:
-            if self._stale(now):
-                samples = (VelocitySample(now, 0.0, 0.0),)
-            else:
-                samples = (VelocitySample(now, self._vx, self._vy),)
-        return VelocityFrame(samples=samples, clicks=clicks)
+        if not self._connected:
+            # A latched command in the integrator must also be cleared.
+            start = now if self._last_read_now is None else self._last_read_now
+            samples = [VelocitySample(start, 0.0, 0.0)]
+        else:
+            self._append_watchdog_stop(samples, now)
+            if not samples and self._has_state:
+                samples.append(VelocitySample(now, self._vx, self._vy))
+        self._last_read_now = now
+        return VelocityFrame(samples=tuple(samples), clicks=tuple(clicks))
 
     # ------------------------------------------------------------------
-    def _stale(self, now: float) -> bool:
-        """True when the periodic device stopped sending frames (watchdog)."""
-        if not self._connected:
-            return False
+    def _append_watchdog_stop(self, samples: list[VelocitySample], until: float) -> None:
         if self._last_rx is not None:
-            return (now - self._last_rx) > self.options.stale_after
-        if self._opened_at is not None:
-            return (time.perf_counter() - self._opened_at) > self.options.stale_after
-        return False
+            deadline = self._last_rx + self.options.stale_after
+            if deadline < until:
+                samples.append(VelocitySample(deadline, 0.0, 0.0))
 
-    def _apply_frame(self, frame: HallFrame, timestamp: float | None) -> None:
+    def _apply_frame(self, frame: HallFrame, timestamp: float | None) -> bool:
         dx = axis_to_unit(frame.xx)
         dy = axis_to_unit(frame.yy)
         if self.options.invert_x:
@@ -382,9 +385,9 @@ class SerialJoystickVelocitySource:
             self._last_rx = timestamp
 
         pressed = bool(frame.button & BUTTON_MASK)
-        if pressed and not self._prev_button:
-            self._pending_clicks.append(1)
+        rising_edge = pressed and not self._prev_button
         self._prev_button = pressed
+        return rising_edge
 
     def _fail(self, exc: BaseException) -> None:
         self._connected = False

@@ -10,9 +10,12 @@ from __future__ import annotations
 
 import math
 import random
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from enum import Enum
 
+from ...core.clicks import DiscardedClick, InputClick, classify_click, discard_inactive_clicks
+from ...core.protocols import CursorClick
 from .config import WebGridConfig
 from .geometry import Cell, Layout, TargetBag
 from .scoring import SessionStats
@@ -71,6 +74,7 @@ class TrialResult:
 class FrameOutcome:
     clicks: list[ClickEvent] = field(default_factory=list)
     trial: TrialResult | None = None
+    discarded_clicks: list[DiscardedClick] = field(default_factory=list)
 
 
 class SessionEngine:
@@ -157,58 +161,67 @@ class SessionEngine:
         now: float,
         x_px: float,
         y_px: float,
-        clicks: list[int] | tuple[int, ...] = (),
+        clicks: Sequence[InputClick | int] = (),
     ) -> FrameOutcome:
         outcome = FrameOutcome()
         if self.phase is not Phase.RUNNING or self.target is None:
+            if self.phase is Phase.ITI:
+                outcome.discarded_clicks = discard_inactive_clicks(clicks, now)
             return outcome
 
         x_px = _clamp(x_px, -self.layout.window_w / 2, self.layout.window_w / 2)
         y_px = _clamp(y_px, -self.layout.window_h / 2, self.layout.window_h / 2)
-        elapsed = 0.0 if self._last_update is None else now - self._last_update
-        self._active_s += max(0.0, elapsed)
-        dt = _clamp(elapsed, 0.0, 0.25)
-        if self._prev_px is not None:
-            step = math.dist((x_px, y_px), self._prev_px)
-            # Ignore implausible teleports (for example a device reset).
-            if step <= 0.5 * math.hypot(self.layout.window_w, self.layout.window_h):
-                self._path_px += step
-        self._prev_px = (x_px, y_px)
-        self._current_px = (x_px, y_px)
-        self._last_update = now
+        onset = self.target.onset
+        deadline = None
+        if self.config.trial_timeout > 0:
+            deadline = onset + self.config.trial_timeout
+        if self.config.max_seconds > 0 and self.session_start is not None:
+            session_deadline = self.session_start + self.config.max_seconds
+            deadline = session_deadline if deadline is None else min(deadline, session_deadline)
 
-        cell = self.layout.cell_at_px(x_px, y_px)
-        on_target = cell == self.target.cell
-        valid_buttons = [b for b in clicks if int(b) == 1]
+        selecting = self.config.selection == "click"
+        for click in clicks:
+            event = CursorClick(now, click, x_px, y_px) if isinstance(click, int) else click
+            if event.button != REQUIRED_BUTTON:
+                continue
+            press = classify_click(
+                event,
+                now,
+                eligible_from=onset if outcome.trial is None else None,
+                eligible_until=deadline if outcome.trial is None else None,
+            )
+            if isinstance(press, DiscardedClick):
+                outcome.discarded_clicks.append(press)
+                continue
+            cell = self.layout.cell_at_px(press.x_px, press.y_px)
+            correct = (
+                selecting and cell == self.target.cell
+                and press.button == self.target.required_button
+            )
+            outcome.clicks.append(
+                ClickEvent(press.timestamp, press.x_px, press.y_px, press.button, correct, cell)
+            )
+            if selecting:
+                self._track_cursor(press.timestamp, press.x_px, press.y_px)
+                if correct:
+                    outcome.trial = self._finish(
+                        press.timestamp, "hit", "click", button=press.button, dwell=False
+                    )
+                else:
+                    self.stats.add_misclick()
+                    self._trial_misclicks += 1
 
-        # Dwell selection is evaluated before clicks: in dwell mode clicks are
-        # not a selection channel, but they are still recorded for QC.
-        if self.config.selection == "dwell":
-            for button in valid_buttons:
-                outcome.clicks.append(
-                    ClickEvent(now, x_px, y_px, int(button), False, cell)
-                )
-            self._dwell_s = self._dwell_s + dt if on_target else 0.0
+        if outcome.trial is not None:
+            return outcome
+        dt = self._track_cursor(now, x_px, y_px)
+        if not selecting:
+            cell = self.layout.cell_at_px(x_px, y_px)
+            self._dwell_s = self._dwell_s + dt if cell == self.target.cell else 0.0
             if self._dwell_s >= self.config.dwell_time:
                 trial = self._finish(now, "hit", "dwell", button=None, dwell=True)
                 outcome.trial = trial
                 outcome.clicks.append(ClickEvent(now, x_px, y_px, None, True, cell))
                 return outcome
-        else:
-            for button in valid_buttons:
-                button = int(button)
-                correct = on_target and button == self.target.required_button
-                outcome.clicks.append(
-                    ClickEvent(now, x_px, y_px, button, correct, cell)
-                )
-                if correct:
-                    outcome.trial = self._finish(
-                        now, "hit", "click", button=button, dwell=False
-                    )
-                    return outcome
-                self.stats.add_misclick()
-                self._trial_misclicks += 1
-
         if (
             self.config.trial_timeout > 0
             and now - self.target.onset >= self.config.trial_timeout
@@ -227,6 +240,19 @@ class SessionEngine:
                 now, "timeout", "session_limit", button=None, dwell=False
             )
         return outcome
+
+    def _track_cursor(self, now: float, x_px: float, y_px: float) -> float:
+        elapsed = 0.0 if self._last_update is None else now - self._last_update
+        self._active_s += max(0.0, elapsed)
+        if self._prev_px is not None:
+            step = math.dist((x_px, y_px), self._prev_px)
+            # Ignore implausible teleports (for example a device reset).
+            if step <= 0.5 * math.hypot(self.layout.window_w, self.layout.window_h):
+                self._path_px += step
+        self._prev_px = (x_px, y_px)
+        self._current_px = (x_px, y_px)
+        self._last_update = now
+        return _clamp(elapsed, 0.0, 0.25)
 
     def _finish(
         self, now: float, outcome: str, reason: str, *, button: int | None, dwell: bool

@@ -2,13 +2,13 @@
 
 A *paradigm* owns its geometry, trial logic, scoring and rendering.  The shared
 layers (input, recording, reward, panel) must talk to it without importing a
-concrete paradigm, so the few objects they exchange are described here as
-protocols.  A paradigm implements them structurally; no registration or
-subclassing is required.
+concrete paradigm. This module describes the objects they exchange. A paradigm
+implements the protocols structurally, without registration or subclassing.
 """
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import Protocol, runtime_checkable
 
 
@@ -37,6 +37,17 @@ class CursorTarget(Protocol):
 
     centre_px: tuple[float, float]
     required_button: int
+
+
+@dataclass(frozen=True, slots=True)
+class CursorClick:
+    """A press resolved against the cursor trajectory in window pixels."""
+
+    timestamp: float
+    button: int
+    x_px: float
+    y_px: float
+    read_at: float | None = None
 
 
 @runtime_checkable

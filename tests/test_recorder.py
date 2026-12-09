@@ -6,9 +6,10 @@ from pathlib import Path
 
 import pytest
 
-from bci_mi_paradigm.paradigms.web_grid.geometry import Cell
-from bci_mi_paradigm.paradigms.web_grid.reporting import trial_row
-from bci_mi_paradigm.paradigms.web_grid.session import TrialResult
+from bci_mi_paradigm.core.clicks import DiscardedClick, UnresolvedClick
+from bci_mi_paradigm.paradigms.web_grid.geometry import Cell, Layout
+from bci_mi_paradigm.paradigms.web_grid.reporting import Reporter, trial_row
+from bci_mi_paradigm.paradigms.web_grid.session import SessionEngine, TrialResult
 from bci_mi_paradigm.paradigms.web_grid.settings import TRIAL_FIELDS
 from bci_mi_paradigm.recording.recorder import SessionRecorder, startup_stage
 from conftest import make_config
@@ -73,6 +74,64 @@ def test_recorder_writes_events_trials_and_summary(tmp_path: Path) -> None:
     assert "config" not in data
     assert data["config_file"] == "session-config.toml"
     assert data["config_sha256"] == "abc"
+
+
+def test_discarded_click_logs_original_time_and_block_counts(tmp_path: Path) -> None:
+    config = make_config(input="lsl", reward="off")
+    layout = Layout.create(800, 600, config.rows, config.cols)
+    with make_recorder(tmp_path) as recorder:
+        reporter = Reporter(config, layout, recorder=recorder)
+        try:
+            engine = SessionEngine(config, layout)
+            target = engine.begin(1.0)
+            presses = [
+                UnresolvedClick(0.98, 1, "late_without_position", 1.04, 1.02),
+                UnresolvedClick(1.01, 1, "late_without_position", 1.04, 1.02),
+            ]
+            outcome = engine.update(1.04, *target.centre_px, presses)
+            assert not outcome.clicks and outcome.trial is None
+            for click in outcome.discarded_clicks:
+                reporter.discarded_click(click, target=target)
+            gap_press = UnresolvedClick(1.33, 1, "integration_gap", 1.4, 1.04)
+            gap_outcome = engine.update(1.4, *target.centre_px, [gap_press])
+            assert not gap_outcome.clicks and gap_outcome.trial is None
+            reporter.discarded_click(gap_outcome.discarded_clicks[0], target=target)
+            reporter.block_end(1.41, 1, engine.summary(1.41), aborted=False)
+
+            discarded, late, gap, summary = _events(recorder)
+            assert all(row["event"] == "click_discarded" for row in (discarded, late, gap))
+            assert discarded["monotonic_s"] == "1.040000"
+            assert discarded["button"] == "1"
+            assert discarded["target_index"] == discarded["x_norm"] == discarded["y_norm"] == ""
+            detail = json.loads(discarded["detail"])
+            assert detail["source"] == "lsl"
+            assert detail["reason"] == "outside_trial_window"
+            assert detail["occurred_at_s"] == 0.98
+            assert detail["read_at_s"] == 1.04 and detail["read_delay_ms"] == 60
+            assert detail["last_processed_at_s"] == 1.02
+            assert detail["target_at_read"] == target.index and detail["eligible_from_s"] == 1.0
+            assert json.loads(late["detail"])["reason"] == "late_without_position"
+            assert json.loads(gap["detail"])["reason"] == "integration_gap"
+            data = json.loads(summary["detail"])
+            assert data["discarded_clicks"] == {
+                "outside_trial_window": 1,
+                "late_without_position": 1,
+                "integration_gap": 1,
+            }
+            assert data["hits"] == data["misclicks"] == 0
+            assert recorder.discarded_click_counts(2) == {}
+
+            invalid = UnresolvedClick(None, 1, "invalid_timestamp", 1.42, 1.41)
+            recorder.block = 2
+            reporter.discarded_click(
+                DiscardedClick(invalid, "invalid_timestamp", 1.42, None, None),
+                target=None,
+            )
+            assert recorder.discarded_click_counts(2) == {"invalid_timestamp": 1}
+            invalid_detail = json.loads(_events(recorder)[-1]["detail"])
+            assert invalid_detail["occurred_at_s"] is invalid_detail["read_delay_ms"] is None
+        finally:
+            reporter.close()
 
 
 def test_startup_events_record_the_window_and_the_failed_stage(tmp_path: Path) -> None:

@@ -2,8 +2,11 @@ from __future__ import annotations
 
 import pytest
 
+from bci_mi_paradigm.paradigms.web_grid.config import WebGridConfig
 from bci_mi_paradigm.paradigms.web_grid.geometry import Layout
+from bci_mi_paradigm.paradigms.web_grid.session import SessionEngine
 from bci_mi_paradigm.velocity_inputs import (
+    ButtonPress,
     DeviceContext,
     InitialPositionProvider,
     LslVelocityOptions,
@@ -21,6 +24,7 @@ from bci_mi_paradigm.velocity_inputs import (
     get_velocity_source_class,
     register_velocity_source,
 )
+from bci_mi_paradigm.velocity_inputs.router import InputReader
 
 
 class FakeMouse:
@@ -43,14 +47,21 @@ class FakeMouse:
 class FakeInlet:
     """Stand-in for ``pylsl.StreamInlet``."""
 
-    def __init__(self, samples: list[list[float]] | None = None) -> None:
+    def __init__(
+        self,
+        samples: list[list[float]] | None = None,
+        *,
+        timestamps: list[float] | None = None,
+    ) -> None:
         self.samples = list(samples or [])
+        self.timestamps = list(timestamps or [])
         self.closed = False
 
     def pull_sample(self, timeout: float = 0.0) -> tuple[list[float], float]:
         if not self.samples:
             return [], 0.0
-        return self.samples.pop(0), 0.0
+        timestamp = self.timestamps.pop(0) if self.timestamps else 0.0
+        return self.samples.pop(0), timestamp
 
     def close_stream(self) -> None:
         self.closed = True
@@ -209,21 +220,98 @@ def test_lsl_strategy_reads_controls_and_button_edges() -> None:
             [0.0, 0.5, -0.25, 0.0],
             [0.0, 0.5, -0.25, 2.0],
             [0.0, 0.5, -0.25, 2.0],
-        ]
+        ],
+        timestamps=[1.0, 1.0, 1.0],
     )
     lsl = LslVelocitySource(inlet=inlet)
     lsl.open()
     frame = lsl.read(now=1.0)
-    assert len(frame.samples) == 1
+    assert len(frame.samples) == 3
     # control / feedback_duration (default 2 s)
     assert (frame.samples[0].vx, frame.samples[0].vy) == (0.25, -0.125)
     assert frame.samples[0].timestamp == 1.0
-    assert frame.clicks == (2,)
+    assert frame.clicks == (ButtonPress(1.0, 2),)
 
     # Holding the button does not repeat the click.
     assert lsl.read(now=1.1).clicks == ()
     lsl.close()
     assert inlet.closed is True
+
+
+def test_lsl_uses_inlet_times_for_each_command_and_press() -> None:
+    inlet = FakeInlet(
+        [[0.0, 0.0, 0.0, 1.0], [0.0, 1.0, 0.0, 0.0], [0.0, 1.0, 0.0, 1.0]],
+        timestamps=[100.02, 100.04, 100.14],
+    )
+    lsl = LslVelocitySource(inlet=inlet, clock=lambda: 100.2)
+    lsl.open()
+    frame = lsl.read(now=1.2)
+    assert [sample.timestamp for sample in frame.samples] == pytest.approx([1.02, 1.04, 1.14])
+    assert [sample.vx for sample in frame.samples] == [0.0, 0.5, 0.5]
+    assert [press.timestamp for press in frame.clicks] == pytest.approx([1.02, 1.14])
+    assert [press.button for press in frame.clicks] == [1, 1]
+
+
+def test_lsl_preserves_presses_read_between_frame_times() -> None:
+    runner_times = iter([1.0, 1.012])
+    context = DeviceContext(layout=make_context().layout, clock=lambda: next(runner_times))
+    inlet = FakeInlet([[0.0, 0.5, 0.0, 1.0]], timestamps=[100.011])
+    lsl = LslVelocitySource(context=context, inlet=inlet, clock=lambda: 100.0)
+    lsl.open()
+    try:
+        frame = lsl.read(1.01)
+        assert frame.samples[0].timestamp == pytest.approx(1.011)
+        assert frame.clicks[0].timestamp == pytest.approx(1.011)
+        assert frame.clicks[0].read_at == 1.012
+    finally:
+        lsl.close()
+
+
+@pytest.mark.parametrize(
+    ("stamp", "reason"),
+    [
+        (99.98, "outside_trial_window"),
+        (100.01, "late_without_position"),
+        (float("nan"), "invalid_timestamp"),
+    ],
+)
+def test_lsl_discard_does_not_score_and_next_press_still_works(stamp: float, reason: str) -> None:
+    layout = Layout.create(800, 600, 4, 4)
+    config = WebGridConfig(rows=4, cols=4)
+    inlet = FakeInlet()
+    source = LslVelocitySource(inlet=inlet, clock=lambda: 100.0)
+    engine = SessionEngine(config, layout)
+    target = engine.begin(1.0)
+    reader = InputReader(None, layout, config, source=source)
+    try:
+        reader.cursor_px = target.centre_px
+        reader.read(1.0, target)  # align the clocks before the delayed sample arrives
+        engine.update(1.02, *reader.read(1.02, target))
+        inlet.samples.append([0.0, 0.0, 0.0, 1.0])
+        inlet.timestamps.append(stamp)
+        outcome = engine.update(1.04, *reader.read(1.04, target))
+
+        assert outcome.trial is None and outcome.clicks == []
+        assert engine.stats.hits == engine.stats.misclicks == 0
+        assert [discard.reason for discard in outcome.discarded_clicks] == [reason]
+        press = outcome.discarded_clicks[0].press
+        if reason == "invalid_timestamp":
+            assert press.timestamp is None
+        else:
+            assert press.timestamp == pytest.approx(stamp - 99.0)
+
+        # A held button must not repeat the discard. Release/repress still works.
+        inlet.samples.append([0.0, 0.0, 0.0, 1.0])
+        inlet.timestamps.append(100.05)
+        held = engine.update(1.055, *reader.read(1.055, target))
+        assert held.clicks == held.discarded_clicks == []
+        inlet.samples.extend([[0.0, 0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0]])
+        inlet.timestamps.extend([100.056, 100.06])
+        clicked = engine.update(1.07, *reader.read(1.07, target))
+        assert clicked.trial is not None and clicked.trial.correct
+        assert clicked.trial.rt == pytest.approx(0.06)
+    finally:
+        reader.close()
 
 
 def test_lsl_strategy_without_a_stream_fails_at_open(monkeypatch) -> None:
@@ -333,7 +421,8 @@ def test_data_model_defaults() -> None:
     assert read.position is None
     sample = VelocitySample(timestamp=1.0, vx=0.5, vy=-0.25)
     assert (sample.timestamp, sample.vx, sample.vy) == (1.0, 0.5, -0.25)
-    assert VelocityFrame(clicks=(1,)).clicks == (1,)
+    press = ButtonPress(timestamp=1.0, button=1)
+    assert VelocityFrame(clicks=(press,)).clicks == (press,)
     assert VelocityFrame(position=(0.5, 0.5)).position == (0.5, 0.5)
 
 
@@ -344,12 +433,12 @@ def test_mouse_button_edges_are_reported_once() -> None:
     mouse.read(now=1.0)
 
     device.buttons[0] = True  # left -> button 1
-    assert mouse.read(now=1.1).clicks == (1,)
+    assert mouse.read(now=1.1).clicks == (ButtonPress(1.1, 1),)
     assert mouse.read(now=1.2).clicks == ()  # held is not a new edge
     device.buttons[0] = False
     mouse.read(now=1.3)
     device.buttons[1] = True  # PsychoPy middle -> paradigm button 3
-    assert mouse.read(now=1.4).clicks == (3,)
+    assert mouse.read(now=1.4).clicks == (ButtonPress(1.4, 3),)
     assert mouse.button_pressed() is True
 
 

@@ -34,6 +34,7 @@ from loguru import logger
 
 from ..core.protocols import Board
 from .base import (
+    ButtonPress,
     DeviceContext,
     InitialPositionProvider,
     VelocityCapabilities,
@@ -351,7 +352,7 @@ class MouseVelocitySource(InitialPositionProvider):
             self._error = f"{type(exc).__name__}: {exc}"
             return VelocityFrame()
 
-        clicks = self._read_clicks()
+        clicks = tuple(ButtonPress(now, button) for button in self._read_clicks())
         self._frames += 1
         self._last_read = now
         norm = self.layout.px_to_norm(float(px), float(py))

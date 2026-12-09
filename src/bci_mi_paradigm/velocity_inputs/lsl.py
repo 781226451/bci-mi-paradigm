@@ -7,8 +7,9 @@ Controls are dimensionless in ``[-1, 1]``; values outside that range are
 clamped and non-finite values are counted as invalid.  The source converts
 them to normalised velocity with ``control / feedback_duration`` (the BCI2000
 CursorTask convention): full control crosses half the window in
-``feedback_duration`` seconds on both axes.  The timestamp channel is
-informational; samples are stamped at receipt on the runner clock.
+``feedback_duration`` seconds on both axes. The payload timestamp channel is
+informational. The inlet's clock-corrected timestamps are mapped to the
+runner clock.
 
 The latest control is held and re-emitted on every render frame until a new
 sample arrives, like the joystick; a stale stream is reported by
@@ -23,12 +24,14 @@ from __future__ import annotations
 
 import math
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
 from loguru import logger
 
 from .base import (
+    ButtonPress,
     DeviceContext,
     VelocityCapabilities,
     VelocityFrame,
@@ -135,16 +138,19 @@ class LslVelocitySource:
         options: LslVelocityOptions | None = None,
         context: DeviceContext | None = None,
         inlet: Any | None = None,
+        clock: Callable[[], float] | None = None,
     ) -> None:
         self.options = options or LslVelocityOptions()
         self.context = context
         self._inlet = inlet
+        self._clock = clock
+        self._clock_offset: float | None = None
         self._opened = False
         self._prev_button = 0
         self._last_rx: float | None = None
         self._last_read_now: float | None = None
         self._opened_at: float | None = None
-        self._latest_control: tuple[float, float] | None = None
+        self._latest_sample: VelocitySample | None = None
         self._frames = 0
         self._invalid = 0
         self._error: str | None = None
@@ -155,7 +161,7 @@ class LslVelocitySource:
             return
         if self._inlet is None:
             try:
-                from pylsl import StreamInlet, resolve_bypred
+                from pylsl import StreamInlet, local_clock, proc_clocksync, resolve_bypred
             except ImportError as exc:  # pragma: no cover - declared dependency
                 raise VelocitySourceUnavailable(
                     "pylsl is required for the LSL input strategy"
@@ -175,20 +181,24 @@ class LslVelocitySource:
                     f"type={self.options.stream_type.strip()!r} "
                     f"within {self.options.resolve_timeout:g} s"
                 )
-            self._inlet = StreamInlet(infos[0], max_buflen=360)
+            self._inlet = StreamInlet(
+                infos[0], max_buflen=360, processing_flags=proc_clocksync
+            )
+            self._clock = local_clock
         self._opened = True
         self._prev_button = 0
         self._last_rx = None
         self._last_read_now = None
         self._opened_at = time.perf_counter()
-        self._latest_control = None
+        self._clock_offset = None
+        self._latest_sample = None
         self._error = None
 
     def close(self) -> None:
         inlet, self._inlet = self._inlet, None
         self._opened = False
         self._opened_at = None
-        self._latest_control = None
+        self._latest_sample = None
         if inlet is not None:
             try:
                 inlet.close_stream()
@@ -206,37 +216,59 @@ class LslVelocitySource:
     def read(self, now: float) -> VelocityFrame:
         if not self._opened or self._inlet is None:
             return VelocityFrame()
-        latest: tuple[float, float] | None = None
-        clicks: list[int] = []
+        runner_clock = self.context.clock if self.context is not None else None
+        if self._clock_offset is None and self._clock is not None:
+            lsl_before = self._clock()
+            if runner_clock is None:
+                self._clock_offset = now - lsl_before
+            else:
+                runner_time = runner_clock()
+                lsl_after = self._clock()
+                self._clock_offset = runner_time - (lsl_before + lsl_after) / 2
+        samples: list[VelocitySample] = []
+        clicks: list[ButtonPress] = []
+        duration = self.options.feedback_duration
         for _ in range(self.options.max_samples_per_read):
             try:
-                sample, _stamp = self._inlet.pull_sample(timeout=0.0)
+                sample, stamp = self._inlet.pull_sample(timeout=0.0)
             except Exception as exc:  # noqa: BLE001 - lost stream
                 self._error = f"{type(exc).__name__}: {exc}"
                 break
             if not sample:
                 break
-            parsed = self._parse_sample(sample, clicks)
-            if parsed is not None:
-                latest = parsed
+            read_at = runner_clock() if runner_clock is not None else now
+            parsed = self._parse_sample(sample)
+            if parsed is None:
+                continue
+            control_x, control_y, button = parsed
+            # Injected inlets without a clock supply timestamps on the runner clock.
+            occurred_at = (
+                stamp + (self._clock_offset or 0.0)
+                if stamp and math.isfinite(stamp) else None
+            )
+            timestamp = (
+                occurred_at if occurred_at is not None and occurred_at <= read_at else now
+            )
+            if samples:
+                timestamp = max(timestamp, samples[-1].timestamp)
+            velocity = VelocitySample(timestamp, control_x / duration, control_y / duration)
+            samples.append(velocity)
+            if button > 0 and button != self._prev_button:
+                clicks.append(
+                    ButtonPress(occurred_at, button, read_at if runner_clock is not None else None)
+                )
+            self._prev_button = max(0, button)
+            self._latest_sample = velocity
+            self._last_rx = now
 
         self._frames += 1
-        if latest is not None:
-            self._latest_control = latest
-            self._last_rx = now
-        samples: tuple[VelocitySample, ...] = ()
-        if self._latest_control is not None:
-            control_x, control_y = self._latest_control
-            duration = self.options.feedback_duration
-            samples = (
-                VelocitySample(now, control_x / duration, control_y / duration),
-            )
+        if not samples and self._latest_sample is not None:
+            last = self._latest_sample
+            samples.append(VelocitySample(max(now, last.timestamp), last.vx, last.vy))
         self._last_read_now = now
-        return VelocityFrame(samples=samples, clicks=tuple(clicks))
+        return VelocityFrame(samples=tuple(samples), clicks=tuple(clicks))
 
-    def _parse_sample(
-        self, sample: list[float], clicks: list[int]
-    ) -> tuple[float, float] | None:
+    def _parse_sample(self, sample: list[float]) -> tuple[float, float, int] | None:
         try:
             # Default layout: [timestamp, control_x, control_y, button?].
             # A two-channel stream without timestamp is accepted as
@@ -257,10 +289,7 @@ class LslVelocitySource:
             return None
         control_x = max(-1.0, min(1.0, control_x))
         control_y = max(-1.0, min(1.0, control_y))
-        if button > 0 and button != self._prev_button:
-            clicks.append(button)
-        self._prev_button = max(0, button)
-        return control_x, control_y
+        return control_x, control_y, button
 
     # ------------------------------------------------------------------
     def button_pressed(self) -> bool:

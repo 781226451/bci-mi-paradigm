@@ -5,6 +5,7 @@ import random
 
 import pytest
 
+from bci_mi_paradigm.core.protocols import CursorClick
 from bci_mi_paradigm.paradigms.web_grid.config import WebGridConfig
 from bci_mi_paradigm.paradigms.web_grid.geometry import Cell, Layout
 from bci_mi_paradigm.paradigms.web_grid.session import Phase, SessionEngine
@@ -50,6 +51,35 @@ def test_hit_finishes_trial_and_scores() -> None:
     assert engine.iti_until == pytest.approx(0.2)
     assert engine.stats.hits == 1
     assert engine.target is not None and engine.target.cell == target.cell
+
+
+def test_clicks_are_judged_at_their_own_positions_and_times() -> None:
+    engine = make_engine(trial_timeout=0.2)
+    target = engine.begin(1.0)
+    wrong = next(cell for cell in engine.layout.iter_cells() if cell != target.cell)
+    wrong_px = centre(engine, wrong)
+    target_px = centre(engine, target.cell)
+    outcome = engine.update(
+        1.25, *wrong_px,
+        [CursorClick(1.05, 1, *wrong_px), CursorClick(1.15, 1, *target_px)],
+    )
+
+    assert [click.correct for click in outcome.clicks] == [False, True]
+    assert [click.cell for click in outcome.clicks] == [wrong, target.cell]
+    assert outcome.trial is not None and outcome.trial.correct
+    assert outcome.trial.offset == pytest.approx(1.15)
+    assert outcome.trial.rt == pytest.approx(0.15)
+
+
+def test_click_after_deadline_does_not_select_the_target() -> None:
+    engine = make_engine(trial_timeout=0.2)
+    target = engine.begin(1.0)
+    target_px = centre(engine, target.cell)
+    outcome = engine.update(1.25, *target_px, [CursorClick(1.21, 1, *target_px)])
+
+    assert outcome.clicks == []
+    assert [click.reason for click in outcome.discarded_clicks] == ["outside_trial_window"]
+    assert outcome.trial is not None and outcome.trial.outcome == "timeout"
 
 
 def test_misclick_does_not_end_the_trial() -> None:

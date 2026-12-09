@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import pytest
 
+from bci_mi_paradigm.paradigms.web_grid.config import WebGridConfig
 from bci_mi_paradigm.paradigms.web_grid.geometry import Layout
 from bci_mi_paradigm.velocity_inputs import (
     BUTTON_MASK,
@@ -17,6 +20,8 @@ from bci_mi_paradigm.velocity_inputs import (
     build_velocity_source,
     normalize_axis,
 )
+from bci_mi_paradigm.velocity_inputs import joystick
+from bci_mi_paradigm.velocity_inputs.router import InputReader
 
 LAYOUT = Layout.create(800, 600, 4, 4)
 
@@ -301,7 +306,9 @@ def test_trigger_press_is_reported_as_click_one() -> None:
     )
     source.pump()
     first = source.read(now=1.0)
-    assert first.clicks == (1,)
+    assert [click.button for click in first.clicks] == [1]
+    assert first.clicks[0].timestamp == first.samples[0].timestamp
+    assert first.clicks[0].read_at >= 1.0
     assert source.button_pressed() is True
 
     # A second frame with the trigger still held is not a new edge.
@@ -309,7 +316,9 @@ def test_trigger_press_is_reported_as_click_one() -> None:
         data=make_frame(button=BUTTON_MASK) + make_frame(button=BUTTON_MASK)
     )
     source.pump()
-    assert source.read(now=1.0).clicks == (1,)
+    first = source.read(now=1.0)
+    assert [click.button for click in first.clicks] == [1]
+    assert first.clicks[0].timestamp == first.samples[0].timestamp
 
 
 def test_periodic_stream_stops_the_cursor_when_frames_stop() -> None:
@@ -326,6 +335,55 @@ def test_periodic_stream_stops_the_cursor_when_frames_stop() -> None:
     stopped = source.read(now=11.0)
     assert stopped.samples[0].vx == 0.0 and stopped.samples[0].vy == 0.0
     assert source.status().stale is True
+
+
+def test_joystick_drains_controls_and_trigger_at_their_receipt_times(monkeypatch) -> None:
+    clock = SimpleNamespace(now=100.0)
+    monkeypatch.setattr(joystick, "time", SimpleNamespace(perf_counter=lambda: clock.now))
+    source, transport = make_source(feedback_duration=0.5)
+    reader = InputReader(None, LAYOUT, WebGridConfig(), source=source)
+    try:
+        reader.read(1.0, None)
+        for when, packet in (
+            (100.02, make_frame(button=BUTTON_MASK)),
+            (100.04, make_frame(xx=RAW_MAX)),
+            (100.14, make_frame(xx=RAW_MAX, button=BUTTON_MASK)),
+        ):
+            clock.now = when
+            transport.data.extend(packet)
+            source.pump()
+        clock.now = 100.20
+
+        x, y, clicks = reader.read(1.2, None)
+        assert [click.button for click in clicks] == [1, 1]
+        assert [click.timestamp for click in clicks] == pytest.approx([1.02, 1.14])
+        assert [click.x_px for click in clicks] == pytest.approx([0.0, 80.0])
+        assert (x, y) == pytest.approx((128.0, 0.0))
+    finally:
+        reader.close()
+
+
+def test_joystick_defers_movement_and_press_received_after_frame_time(monkeypatch) -> None:
+    clock = SimpleNamespace(now=100.0)
+    monkeypatch.setattr(joystick, "time", SimpleNamespace(perf_counter=lambda: clock.now))
+    source, transport = make_source(feedback_duration=0.5)
+    reader = InputReader(None, LAYOUT, WebGridConfig(), source=source)
+    try:
+        reader.read(1.0, None)
+        clock.now = 100.015
+        transport.data.extend(make_frame(xx=RAW_MAX, button=BUTTON_MASK))
+        source.pump()
+        assert reader.read(1.01, None) == (0.0, 0.0, [])
+
+        clock.now = 100.02
+        x, y, presses = reader.read(1.02, None)
+        assert len(presses) == 1
+        press = presses[0]
+        assert press.timestamp == pytest.approx(1.015)
+        assert press.x_px == 0.0
+        assert (x, y) == pytest.approx((4.0, 0.0))
+    finally:
+        reader.close()
 
 
 def test_no_frames_at_all_is_reported_stale() -> None:

@@ -1,6 +1,6 @@
 """Input facade: one strategy plus the cursor integrator.
 
-The runner asks for ``(x, y, clicks)`` once per frame, exactly as before.  This
+The runner asks for the frame-end position and resolved clicks once per frame. This
 module owns the selected :class:`~bci_mi_paradigm.velocity_inputs.base.VelocitySource`,
 sets the demo target, applies either the returned velocity samples or an
 absolute cursor position and exposes the cursor position.  The render loop
@@ -15,22 +15,18 @@ from typing import Any
 from loguru import logger
 
 from ..core.config import BaseConfig
+from ..core.clicks import InputClick
 from ..core.protocols import Board, CursorTarget
-from .base import DeviceContext, VelocityFrame, VelocitySource
-from .integrator import VelocityIntegrator
+from .base import DeviceContext, VelocitySource
+from .integrator import ClampPx, VelocityIntegrator
 from .registry import build_velocity_options, build_velocity_source
 
 _CENTER_TOLERANCE_PX = 2.0
 
-# Optional pixel clamp applied after every frame (e.g. keep the cursor on the
-# web-grid board instead of letting it roam the whole window).
-ClampPx = Callable[[float, float], tuple[float, float]]
-
-
 class InputReader:
     """Cursor position, clicks and source lifecycle for the configured input.
 
-    ``clamp_px`` optionally constrains the cursor after every frame; the
+    ``clamp_px`` optionally constrains the cursor as it moves; the
     web-grid runner passes its board clamp so the cursor cannot leave the grid.
     """
 
@@ -42,18 +38,18 @@ class InputReader:
         *,
         source: VelocitySource | None = None,
         clamp_px: ClampPx | None = None,
+        clock: Callable[[], float] | None = None,
     ) -> None:
         self.cfg = config
         self.layout = layout
-        self._clamp_px = clamp_px
-        self.context = DeviceContext(layout=layout, window=win)
+        self.context = DeviceContext(layout=layout, window=win, clock=clock)
         self.source = source or self._build_source(config)
         try:
             self.source.open()
         except BaseException:
             self.source.close()
             raise
-        self.integrator = VelocityIntegrator(layout)
+        self.integrator = VelocityIntegrator(layout, clamp_px=clamp_px)
         self._initial_synced = False
         logger.info(
             "input source: {} ({}), clicks={}",
@@ -79,7 +75,6 @@ class InputReader:
     @cursor_px.setter
     def cursor_px(self, value: tuple[float, float]) -> None:
         self.integrator.set_position_px(*value)
-        self._clamp_cursor()
 
     def recenter(self) -> bool:
         """Jump the cursor to the window centre after a successful hit.
@@ -136,7 +131,7 @@ class InputReader:
             return False
         if frame.position is None:
             return False
-        self._apply_frame(frame, now)
+        self.integrator.update(frame, now)
         x, y = self.cursor_px
         return abs(x) <= _CENTER_TOLERANCE_PX and abs(y) <= _CENTER_TOLERANCE_PX
 
@@ -144,21 +139,21 @@ class InputReader:
         self,
         now: float,
         target: CursorTarget | None,
-    ) -> tuple[float, float, list[int]]:
-        """One frame of cursor movement and button edges."""
+    ) -> tuple[float, float, list[InputClick]]:
+        """Return the frame-end position and the timing and quality of each press."""
         self._set_target(target)
         frame = self.source.read(now)
         self._sync_initial()
-        self._apply_frame(frame, now)
+        clicks = self.integrator.update(frame, now)
         x, y = self.cursor_px
-        return x, y, [int(button) for button in frame.clicks]
+        return x, y, clicks
 
     def poll_cursor(self, now: float) -> tuple[float, float]:
         """Position only (countdown / rest); clicks are discarded."""
         self._set_target(None)
         frame = self.source.read(now)
         self._sync_initial()
-        self._apply_frame(frame, now)
+        self.integrator.update(frame, now)
         return self.cursor_px
 
     def hold_center(self, now: float) -> tuple[float, float]:
@@ -174,8 +169,8 @@ class InputReader:
         self._set_target(None)
         frame = self.source.read(now)
         self._initial_synced = True
+        self.integrator.update(frame, now)
         self.integrator.set_position_norm(0.0, 0.0)
-        self.integrator.update(VelocityFrame(), now)
         if frame.position is not None:
             x, y = self.layout.norm_to_px(*frame.position)
             if abs(x) > _CENTER_TOLERANCE_PX or abs(y) > _CENTER_TOLERANCE_PX:
@@ -194,7 +189,7 @@ class InputReader:
         self._set_target(None)
         frame = self.source.read(now)
         self._sync_initial()
-        self._apply_frame(frame, now)
+        self.integrator.update(frame, now)
         if frame.clicks:
             return True
         pressed = getattr(self.source, "button_pressed", None)
@@ -237,23 +232,6 @@ class InputReader:
     # ------------------------------------------------------------------
     # helpers
     # ------------------------------------------------------------------
-    def _apply_frame(self, frame: VelocityFrame, now: float) -> None:
-        """Apply one source frame: absolute position or integrated velocity."""
-        if frame.position is not None:
-            self.integrator.set_position_norm(*frame.position)
-        else:
-            self.integrator.update(frame, now)
-        self._clamp_cursor()
-
-    def _clamp_cursor(self) -> None:
-        """Pull the cursor back onto the configured surface after a frame."""
-        if self._clamp_px is None:
-            return
-        x, y = self.integrator.position_px
-        clamped = self._clamp_px(x, y)
-        if clamped != (x, y):
-            self.integrator.set_position_px(*clamped)
-
     def _set_target(self, target: CursorTarget | None) -> None:
         setter = getattr(self.source, "set_target_norm", None)
         if not callable(setter):

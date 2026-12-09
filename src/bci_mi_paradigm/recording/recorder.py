@@ -14,14 +14,17 @@ from __future__ import annotations
 
 import csv
 import json
+import math
 import threading
 import time
+from collections import Counter
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Self
 
+from ..core.clicks import DiscardedClick, DiscardReason, UnresolvedClick
 from ..core.config import BaseConfig
 from ..core.protocols import LabelledCell
 
@@ -152,6 +155,7 @@ class SessionRecorder:
         self.clock: Callable[[], float] = time.monotonic
         self.closed_utc = ""
         self.block = 1  # current block, written into every row
+        self._discarded_clicks: dict[int, Counter[DiscardReason]] = {}
 
     # ------------------------------------------------------------------
     def now(self) -> float:
@@ -220,6 +224,42 @@ class SessionRecorder:
                 }
             )
             self._events_file.flush()
+
+    def discarded_click(
+        self, discarded: DiscardedClick, *, source: str, target_at_read: int | None
+    ) -> None:
+        """Record a discard without assigning it to the trial in the CSV row."""
+        press = discarded.press
+        occurred_at = press.timestamp
+        if occurred_at is not None and not math.isfinite(occurred_at):
+            occurred_at = None
+        read_at = discarded.decided_at if press.read_at is None else press.read_at
+        self.event(
+            "click_discarded",
+            discarded.decided_at,
+            button=press.button,
+            detail={
+                "source": source,
+                "reason": discarded.reason,
+                "occurred_at_s": occurred_at,
+                "read_at_s": read_at,
+                "read_delay_ms": (
+                    round((read_at - occurred_at) * 1000, 3)
+                    if occurred_at is not None else None
+                ),
+                "last_processed_at_s": (
+                    press.last_processed_at if isinstance(press, UnresolvedClick) else None
+                ),
+                "target_at_read": target_at_read,
+                "eligible_from_s": discarded.eligible_from,
+                "eligible_until_s": discarded.eligible_until,
+            },
+        )
+        self._discarded_clicks.setdefault(self.block, Counter())[discarded.reason] += 1
+
+    def discarded_click_counts(self, block: int) -> dict[DiscardReason, int]:
+        counts = self._discarded_clicks.get(block)
+        return dict(counts) if counts is not None else {}
 
     def trial(self, row: Mapping[str, Any]) -> None:
         """One row of ``trials.csv``; ``row`` supplies the paradigm's columns."""

@@ -21,11 +21,12 @@ Contract
   converts them to pixels, so sources stay resolution independent.
 * ``read(now)`` is called once per rendered frame.  It must not block and
   returns the samples that arrived since the previous call, or the current
-  absolute position for an absolute device.  Device I/O stays outside the
-  render loop.
+  absolute position for an absolute device. Blocking device I/O stays outside
+  the render loop.
 * A source with a selection channel (mouse buttons, joystick trigger, LSL
   button channel) returns button **edges** in :attr:`VelocityFrame.clicks`.
-  Button numbers follow the paradigm convention: 1 = left/primary, 2 = right,
+  Each edge carries its own timestamp on the runner clock. Button numbers
+  follow the paradigm convention: 1 = left/primary, 2 = right,
   3 = middle.  Sources without a button channel simply leave the tuple empty.
 * One instance per session; the strategy is chosen before the session starts
   and never swapped while a session is running.
@@ -40,6 +41,7 @@ Optional capabilities
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any, Protocol, runtime_checkable
 
@@ -61,16 +63,18 @@ class DeviceContext:
     ``layout`` provides the pixel geometry used to convert device units to the
     normalised window coordinates of the interface.  ``window`` is a PsychoPy
     window and is only required by sources that read OS devices through
-    PsychoPy (currently the mouse).
+    PsychoPy (currently the mouse). ``clock`` supplies the runner's current time
+    when a source needs a fresh clock reading during device I/O.
     """
 
     layout: Board
     window: Any | None = None
+    clock: Callable[[], float] | None = None
 
 
 @dataclass(frozen=True, slots=True)
 class VelocitySample:
-    """One velocity sample ``(timestamp, vx, vy)``."""
+    """A velocity command held from its timestamp until the next command."""
 
     timestamp: float
     vx: float
@@ -78,18 +82,25 @@ class VelocitySample:
 
 
 @dataclass(frozen=True, slots=True)
+class ButtonPress:
+    """A button's rising edge, with acquisition and optional read times."""
+
+    timestamp: float | None
+    button: int
+    read_at: float | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class VelocityFrame:
     """Everything a source produced for one frame.
 
-    ``samples`` is ordered by ``timestamp``; ``clicks`` holds button edges
-    (1/2/3) that happened since the previous call.  Absolute sources (the
-    mouse) set ``position`` instead of emitting samples: a cursor position in
-    normalised window units.  When ``position`` is set it takes precedence and
-    the facade applies it directly, bypassing the integrator.
+    Samples are ordered by timestamp. An absolute source sets
+    ``position`` to its latest position at read time and timestamps any presses
+    from that poll with the same time.
     """
 
     samples: tuple[VelocitySample, ...] = ()
-    clicks: tuple[int, ...] = ()
+    clicks: tuple[ButtonPress, ...] = ()
     position: tuple[float, float] | None = None
 
 

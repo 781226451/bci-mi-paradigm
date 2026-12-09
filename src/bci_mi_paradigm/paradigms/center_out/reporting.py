@@ -7,6 +7,7 @@ from typing import Any
 from loguru import logger
 
 from ...core.monitor import NullMonitor, SessionMonitor
+from ...core.clicks import DiscardedClick
 from ...recording.recorder import SessionRecorder
 from ...reward.sink import DeliveryReport, RewardBackend, build_reward_backend
 from ...reward.system import RewardRecord, RewardState, RewardSystem
@@ -168,6 +169,7 @@ class Reporter:
                 "hits": result["hits"],
                 "misclicks": result["misclicks"],
                 "mean_rt_s": result["mean_rt_s"],
+                "discarded_clicks": self.rec.discarded_click_counts(block) if self.rec else {},
             },
         )
 
@@ -226,6 +228,12 @@ class Reporter:
     def recenter(self, now: float) -> None:
         """Record the automatic jump back to the centre after a hit."""
         self._event("recenter", now, detail={"cursor_px": [0.0, 0.0]})
+
+    def discarded_click(self, click: DiscardedClick, *, target: Target | None) -> None:
+        if self.rec is not None:
+            self.rec.discarded_click(
+                click, source=self.cfg.input, target_at_read=target.index if target else None
+            )
 
     def click(self, click: ClickEvent, *, target: Target | None) -> bool:
         """Record one click; return True when it counts as a misclick."""

@@ -10,9 +10,12 @@ from __future__ import annotations
 
 import math
 import random
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from enum import Enum
 
+from ...core.clicks import DiscardedClick, InputClick, classify_click, discard_inactive_clicks
+from ...core.protocols import CursorClick
 from .config import CenterOutConfig
 from .geometry import Field, RingTarget, TargetBag
 from .scoring import SessionStats
@@ -73,6 +76,7 @@ class FrameOutcome:
     clicks: list[ClickEvent] = field(default_factory=list)
     trial: TrialResult | None = None
     armed: bool = False
+    discarded_clicks: list[DiscardedClick] = field(default_factory=list)
 
 
 class SessionEngine:
@@ -160,26 +164,18 @@ class SessionEngine:
         now: float,
         x_px: float,
         y_px: float,
-        clicks: list[int] | tuple[int, ...] = (),
+        clicks: Sequence[InputClick | int] = (),
     ) -> FrameOutcome:
         outcome = FrameOutcome()
         if self.target is None or self.phase not in (Phase.WAIT_CENTER, Phase.RUNNING):
+            if self.phase is Phase.ITI:
+                outcome.discarded_clicks = discard_inactive_clicks(clicks, now)
             return outcome
 
         x_px, y_px = self.field.clamp_px(float(x_px), float(y_px))
-        elapsed = 0.0 if self._last_update is None else now - self._last_update
-        self._active_s += max(0.0, elapsed)
-        dt = _clamp(elapsed, 0.0, 0.25)
-        if self._prev_px is not None:
-            step = math.dist((x_px, y_px), self._prev_px)
-            # Ignore implausible teleports (for example a device reset).
-            if step <= 0.5 * math.hypot(self.field.window_w, self.field.window_h):
-                self._path_px += step
-        self._prev_px = (x_px, y_px)
-        self._current_px = (x_px, y_px)
-        self._last_update = now
-
         if self.phase is Phase.WAIT_CENTER:
+            outcome.discarded_clicks = discard_inactive_clicks(clicks, now)
+            self._track_cursor(now, x_px, y_px)
             if self.field.in_start(x_px, y_px):
                 self.phase = Phase.RUNNING
                 self.target.armed = now
@@ -196,33 +192,54 @@ class SessionEngine:
                 )
             return outcome
 
-        hit_target = self.field.target_at(x_px, y_px)
-        on_target = (
-            hit_target is not None
-            and self.target is not None
-            and hit_target.index == self.target.target.index
-        )
-        valid_buttons = [int(b) for b in clicks]
+        armed = self.target.armed
+        start = self.target.onset if armed is None else armed
+        deadline = None
+        if self.config.trial_timeout > 0 and armed is not None:
+            deadline = armed + self.config.trial_timeout
+        if self.config.max_seconds > 0 and self.session_start is not None:
+            session_deadline = self.session_start + self.config.max_seconds
+            deadline = session_deadline if deadline is None else min(deadline, session_deadline)
 
-        if self.config.selection == "click":
-            for button in valid_buttons:
-                correct = on_target and button == 1
-                outcome.clicks.append(
-                    ClickEvent(now, x_px, y_px, button, correct, self.target.target.index)
+        selecting = self.config.selection == "click"
+        for click in clicks:
+            event = CursorClick(now, click, x_px, y_px) if isinstance(click, int) else click
+            press = classify_click(
+                event,
+                now,
+                eligible_from=start if outcome.trial is None else None,
+                eligible_until=deadline if outcome.trial is None else None,
+            )
+            if isinstance(press, DiscardedClick):
+                outcome.discarded_clicks.append(press)
+                continue
+            hit_target = self.field.target_at(press.x_px, press.y_px)
+            correct = (
+                selecting and press.button == 1 and hit_target is not None
+                and hit_target.index == self.target.target.index
+            )
+            outcome.clicks.append(
+                ClickEvent(
+                    press.timestamp, press.x_px, press.y_px, press.button,
+                    correct, self.target.target.index,
                 )
+            )
+            if selecting:
+                self._track_cursor(press.timestamp, press.x_px, press.y_px)
                 if correct:
                     outcome.trial = self._finish(
-                        now, "hit", "click", button=button, dwell=False
+                        press.timestamp, "hit", "click", button=press.button, dwell=False
                     )
-                    return outcome
-                self.stats.add_misclick()
-                self._trial_misclicks += 1
-        else:
-            # Clicks are not a selection channel in dwell mode; record them for QC.
-            for button in valid_buttons:
-                outcome.clicks.append(
-                    ClickEvent(now, x_px, y_px, button, False, self.target.target.index)
-                )
+                else:
+                    self.stats.add_misclick()
+                    self._trial_misclicks += 1
+
+        if outcome.trial is not None:
+            return outcome
+        dt = self._track_cursor(now, x_px, y_px)
+        if not selecting:
+            hit_target = self.field.target_at(x_px, y_px)
+            on_target = hit_target is not None and hit_target.index == self.target.target.index
             self._dwell_s = self._dwell_s + dt if on_target else 0.0
             if self._dwell_s >= self.config.dwell_time:
                 outcome.trial = self._finish(now, "hit", "dwell", button=None, dwell=True)
@@ -247,6 +264,19 @@ class SessionEngine:
                 now, "timeout", "session_limit", button=None, dwell=False
             )
         return outcome
+
+    def _track_cursor(self, now: float, x_px: float, y_px: float) -> float:
+        elapsed = 0.0 if self._last_update is None else now - self._last_update
+        self._active_s += max(0.0, elapsed)
+        if self._prev_px is not None:
+            step = math.dist((x_px, y_px), self._prev_px)
+            # Ignore implausible teleports (for example a device reset).
+            if step <= 0.5 * math.hypot(self.field.window_w, self.field.window_h):
+                self._path_px += step
+        self._prev_px = (x_px, y_px)
+        self._current_px = (x_px, y_px)
+        self._last_update = now
+        return _clamp(elapsed, 0.0, 0.25)
 
     def _session_expired(self, now: float) -> bool:
         return (

@@ -8,6 +8,7 @@ import random
 import pytest
 
 from conftest import make_config
+from bci_mi_paradigm.core.protocols import CursorClick
 from bci_mi_paradigm.paradigms.center_out.geometry import Field
 from bci_mi_paradigm.paradigms.center_out.session import Phase, SessionEngine
 
@@ -99,6 +100,26 @@ def test_click_mode_selects_and_counts_misclicks() -> None:
     assert outcome.trial is not None
     assert outcome.trial.correct and outcome.trial.button == 1
     assert not outcome.trial.dwell
+
+
+def test_clicks_use_their_own_positions_and_the_armed_time() -> None:
+    engine = armed_engine(selection="click")
+    assert engine.target is not None
+    target_px = engine.target.target.centre_px
+    outcome = engine.update(
+        0.3, 0.0, 0.0,
+        [
+            CursorClick(0.105, 1, *target_px),  # received before arming was presented
+            CursorClick(0.15, 1, 0.0, 0.0),
+            CursorClick(0.25, 1, *target_px),
+        ],
+    )
+
+    assert [click.correct for click in outcome.clicks] == [False, True]
+    assert [click.time for click in outcome.clicks] == [0.15, 0.25]
+    assert [click.reason for click in outcome.discarded_clicks] == ["outside_trial_window"]
+    assert outcome.trial is not None and outcome.trial.correct
+    assert outcome.trial.rt == pytest.approx(0.25 - 0.11)
 
 
 def test_clicking_a_target_with_the_wrong_button_is_an_error() -> None:

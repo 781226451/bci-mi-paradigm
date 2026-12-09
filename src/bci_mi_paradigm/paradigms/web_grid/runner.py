@@ -99,7 +99,7 @@ class WebGridApp:
         try:
             with startup_stage(recorder, "input"):
                 self.input = InputReader(
-                    self.win, self.layout, config, clamp_px=clamp_px
+                    self.win, self.layout, config, clamp_px=clamp_px, clock=core.getTime
                 )
         except BaseException:
             self.win.close()
@@ -420,8 +420,8 @@ class WebGridApp:
                 self.win.flip()
                 return
         elif self.engine.phase is Phase.ITI:
-            # Keep devices fresh during the ITI but discard any click.
-            self.input.read(now, self.engine.target)
+            x, y, clicks = self.input.read(now, self.engine.target)
+            self._handle_outcome(self.engine.update(now, x, y, clicks))
 
         self.renderer.draw_run(now, self.engine, self.input.cursor_px)
         flip_time = self.win.flip()
@@ -435,6 +435,8 @@ class WebGridApp:
         return engine.phase is Phase.ITI and now >= engine.iti_until
 
     def _handle_outcome(self, outcome: FrameOutcome) -> None:
+        for click in outcome.discarded_clicks:
+            self.reporter.discarded_click(click, target=self.engine.target)
         for click in outcome.clicks:
             misclick = self.reporter.click(click, target=self.engine.target)
             if misclick:
