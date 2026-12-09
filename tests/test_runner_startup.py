@@ -7,11 +7,32 @@ from unittest.mock import Mock
 
 import pytest
 
+from bci_mi_paradigm.paradigms.center_out.runner import CenterOutApp
 from bci_mi_paradigm.paradigms.web_grid import runner
 from bci_mi_paradigm.paradigms.web_grid.config import WebGridConfig
 from bci_mi_paradigm.paradigms.web_grid.geometry import Layout
-from bci_mi_paradigm.velocity_inputs import DeviceContext, MouseVelocitySource
+from bci_mi_paradigm.velocity_inputs import DeviceContext, MouseVelocitySource, VelocitySourceLost
 from bci_mi_paradigm.velocity_inputs.router import InputReader
+
+
+@pytest.mark.parametrize("app_class", [runner.WebGridApp, CenterOutApp])
+def test_input_loss_is_recorded_and_aborts_the_session(app_class) -> None:
+    app = object.__new__(app_class)
+    error = VelocitySourceLost("lsl", 1.5, "stale", "no fresh samples")
+    app._loop = Mock(side_effect=error)
+    app.rec = Mock()
+    app._finalize = Mock()
+    app._cleanup = Mock()
+
+    with pytest.raises(VelocitySourceLost) as raised:
+        app.run()
+
+    assert raised.value is error
+    app.rec.input_failed.assert_called_once_with(
+        1.5, source="lsl", reason="stale", error="no fresh samples"
+    )
+    app._finalize.assert_called_once_with(1.5, aborted=True)
+    app._cleanup.assert_called_once_with()
 
 
 def make_startup(monkeypatch, *, ready_after=1, countdown=0.3):

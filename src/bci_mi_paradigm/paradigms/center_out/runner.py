@@ -23,6 +23,7 @@ from ...core.monitor import NullMonitor, SessionMonitor
 from ...presentation.themes import get_theme
 from ...presentation.window import create_window, window_state
 from ...recording.recorder import startup_stage
+from ...velocity_inputs.base import VelocitySourceLost
 from ...velocity_inputs.router import InputReader
 from .config import CenterOutConfig
 from .geometry import Field
@@ -156,9 +157,14 @@ class CenterOutApp:
     def run(self) -> None:
         try:
             self._loop()
-        except BaseException:
+        except BaseException as exc:
+            now = exc.when if isinstance(exc, VelocitySourceLost) else core.getTime()
             try:
-                self._finalize(core.getTime(), aborted=True)
+                if isinstance(exc, VelocitySourceLost) and self.rec is not None:
+                    self.rec.input_failed(
+                        now, source=exc.source, reason=exc.reason, error=exc.detail
+                    )
+                self._finalize(now, aborted=True)
             except Exception:  # noqa: BLE001  # pragma: no cover - never mask the original error
                 logger.exception("could not write the abort summary")
             raise

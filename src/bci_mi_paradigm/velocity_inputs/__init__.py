@@ -41,6 +41,7 @@ from .base import (
     VelocitySample,
     VelocitySource,
     VelocitySourceError,
+    VelocitySourceLost,
     VelocitySourceStatus,
     VelocitySourceUnavailable,
 )
@@ -111,6 +112,7 @@ __all__ = [
     "VelocitySample",
     "VelocitySource",
     "VelocitySourceError",
+    "VelocitySourceLost",
     "VelocitySourceStatus",
     "VelocitySourceUnavailable",
     "available_velocity_sources",

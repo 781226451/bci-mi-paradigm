@@ -17,7 +17,7 @@ from loguru import logger
 from ..core.config import BaseConfig
 from ..core.clicks import InputClick
 from ..core.protocols import Board, CursorTarget
-from .base import DeviceContext, VelocitySource
+from .base import DeviceContext, VelocityFrame, VelocitySource, VelocitySourceLost
 from .integrator import ClampPx, VelocityIntegrator
 from .registry import build_velocity_options, build_velocity_source
 
@@ -125,7 +125,9 @@ class InputReader:
         if now is None:
             return True
         try:
-            frame = self.source.read(now)
+            frame = self._read_frame(now)
+        except VelocitySourceLost:
+            raise
         except Exception as exc:  # noqa: BLE001 - retried by the runner
             logger.debug("could not read the cursor after centring: {}", exc)
             return False
@@ -142,7 +144,10 @@ class InputReader:
     ) -> tuple[float, float, list[InputClick]]:
         """Return the frame-end position and the timing and quality of each press."""
         self._set_target(target)
-        frame = self.source.read(now)
+        require_samples = getattr(self.source, "require_samples", None)
+        if callable(require_samples):
+            require_samples(now)
+        frame = self._read_frame(now)
         self._sync_initial()
         clicks = self.integrator.update(frame, now)
         x, y = self.cursor_px
@@ -151,7 +156,7 @@ class InputReader:
     def poll_cursor(self, now: float) -> tuple[float, float]:
         """Position only (countdown / rest); clicks are discarded."""
         self._set_target(None)
-        frame = self.source.read(now)
+        frame = self._read_frame(now)
         self._sync_initial()
         self.integrator.update(frame, now)
         return self.cursor_px
@@ -167,7 +172,7 @@ class InputReader:
         block starts.
         """
         self._set_target(None)
-        frame = self.source.read(now)
+        frame = self._read_frame(now)
         self._initial_synced = True
         self.integrator.update(frame, now)
         self.integrator.set_position_norm(0.0, 0.0)
@@ -187,7 +192,7 @@ class InputReader:
         if "space" in keys or "return" in keys:
             return True
         self._set_target(None)
-        frame = self.source.read(now)
+        frame = self._read_frame(now)
         self._sync_initial()
         self.integrator.update(frame, now)
         if frame.clicks:
@@ -232,6 +237,13 @@ class InputReader:
     # ------------------------------------------------------------------
     # helpers
     # ------------------------------------------------------------------
+    def _read_frame(self, now: float) -> VelocityFrame:
+        try:
+            return self.source.read(now)
+        except VelocitySourceLost:
+            self.integrator.stop(now)
+            raise
+
     def _set_target(self, target: CursorTarget | None) -> None:
         setter = getattr(self.source, "set_target_norm", None)
         if not callable(setter):

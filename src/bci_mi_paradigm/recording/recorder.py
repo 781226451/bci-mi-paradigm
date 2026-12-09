@@ -184,6 +184,14 @@ class SessionRecorder:
         )
 
     # ------------------------------------------------------------------
+    def input_failed(self, now: float, *, source: str, reason: str, error: str) -> None:
+        """Distinguish input loss from a participant or operator abort."""
+        self.event(
+            "input_failed",
+            now,
+            detail={"source": source, "reason": reason, "error": error},
+        )
+
     def event(
         self,
         name: str,

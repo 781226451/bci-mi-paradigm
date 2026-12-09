@@ -45,6 +45,13 @@ class VelocityIntegrator:
         nx, ny = self.layout.px_to_norm(float(x), float(y))
         self.set_position_norm(nx, ny)
 
+    def stop(self, now: float) -> None:
+        """Keep the last cursor position and invalidate all pending input."""
+        self._vx = self._vy = 0.0
+        self._last_t = now
+        self._pending_presses.clear()
+        self._pending_samples.clear()
+
     @property
     def position_norm(self) -> tuple[float, float]:
         return self.x, self.y

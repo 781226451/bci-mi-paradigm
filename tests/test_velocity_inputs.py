@@ -18,6 +18,7 @@ from bci_mi_paradigm.velocity_inputs import (
     VelocityFrame,
     VelocitySample,
     VelocitySource,
+    VelocitySourceLost,
     VelocitySourceUnavailable,
     available_velocity_sources,
     build_velocity_source,
@@ -60,7 +61,7 @@ class FakeInlet:
     def pull_sample(self, timeout: float = 0.0) -> tuple[list[float], float]:
         if not self.samples:
             return [], 0.0
-        timestamp = self.timestamps.pop(0) if self.timestamps else 0.0
+        timestamp = self.timestamps.pop(0) if self.timestamps else 1.0
         return self.samples.pop(0), timestamp
 
     def close_stream(self) -> None:
@@ -332,6 +333,61 @@ def test_lsl_strategy_without_a_stream_fails_at_open(monkeypatch) -> None:
     assert predicates == ["name='BcimiVelocity' and type='Control'"]
 
 
+@pytest.mark.parametrize("calibration_fails", [False, True])
+def test_lsl_calibrates_before_render_reads(monkeypatch, calibration_fails: bool) -> None:
+    import pylsl
+
+    calls = []
+
+    class NativeInlet(FakeInlet):
+        def open_stream(self, timeout: float):
+            calls.append(("connect", timeout))
+
+        def time_correction(self, timeout: float):
+            calls.append(("calibrate", timeout))
+            if calibration_fails:
+                raise TimeoutError("no clock reply")
+            return 0.25
+
+        def pull_sample(self, timeout: float):
+            calls.append(("pull", timeout))
+            return super().pull_sample(timeout)
+
+    inlet = NativeInlet([[0.0, 1.0, 0.0, 1.0]], timestamps=[100.77])
+
+    def stream_inlet(info, **options):
+        assert info == "control"
+        assert options["processing_flags"] == pylsl.proc_none
+        assert options["recover"] is False
+        return inlet
+
+    monkeypatch.setattr(pylsl, "resolve_bypred", lambda *args, **kwargs: ["control"])
+    monkeypatch.setattr(pylsl, "StreamInlet", stream_inlet)
+    monkeypatch.setattr(pylsl, "local_clock", lambda: 101.0)
+    runner_time = 1.0
+    context = DeviceContext(layout=make_context().layout, clock=lambda: runner_time)
+    source = LslVelocitySource(context=context)
+
+    if calibration_fails:
+        with pytest.raises(VelocitySourceUnavailable, match="clock calibration failed"):
+            source.open()
+        assert inlet.closed and not source.status().connected
+        assert [name for name, _ in calls] == ["connect", "calibrate"]
+        return
+
+    source.open()
+    try:
+        assert [name for name, _ in calls] == ["connect", "calibrate"]
+        assert all(0 < timeout <= 5.0 for _, timeout in calls)
+        runner_time = 1.03
+        frame = source.read(runner_time)
+        assert frame.clicks[0].timestamp == pytest.approx(1.02)
+        assert frame.samples[0].timestamp == pytest.approx(1.02)
+        assert calls[2:] and all(call == ("pull", 0.0) for call in calls[2:])
+    finally:
+        source.close()
+
+
 def test_lsl_options_require_both_name_and_type() -> None:
     with pytest.raises(ValueError, match="both"):
         LslVelocityOptions(stream_name="")
@@ -393,6 +449,7 @@ def test_lsl_holds_the_latest_control_between_samples() -> None:
     assert len(held) == 1 and held[0].timestamp == 1.1
     assert (held[0].vx, held[0].vy) == (0.25, 0.25)
     inlet.samples.append([0.0, 0.0, 0.0])
+    inlet.timestamps.append(1.2)
     assert [(s.vx, s.vy) for s in lsl.read(now=1.2).samples] == [(0.0, 0.0)]
     assert [(s.vx, s.vy) for s in lsl.read(now=1.3).samples] == [(0.0, 0.0)]
 
@@ -405,6 +462,76 @@ def test_lsl_forgets_the_held_control_when_reopened() -> None:
     lsl._inlet = FakeInlet()
     lsl.open()
     assert lsl.read(now=2.0).samples == ()
+
+
+@pytest.mark.parametrize("fault", ["read_error", "stale"])
+def test_lsl_input_fault_clears_motion_and_skips_pending_clicks(
+    monkeypatch, fault: str
+) -> None:
+    layout = make_context().layout
+    config = WebGridConfig(rows=4, cols=4)
+    inlet = FakeInlet([[0.0, 1.0, 0.0]])
+    source = LslVelocitySource(options=LslVelocityOptions(stale_after=0.1), inlet=inlet)
+    reader = InputReader(None, layout, config, source=source)
+    try:
+        reader.read(1.0, None)
+        before = reader.read(1.05, None)[:2]
+        assert before[0] > 0.0
+        inlet.samples.append([0.0, 1.0, 0.0, 1.0])
+        inlet.timestamps.append(1.06)
+        if fault == "read_error":
+            pull_sample = inlet.pull_sample
+
+            def fail_after_buffer(timeout):
+                if not inlet.samples:
+                    raise OSError("decoder lost")
+                return pull_sample(timeout)
+
+            monkeypatch.setattr(inlet, "pull_sample", fail_after_buffer)
+        now = 1.08 if fault == "read_error" else 1.2
+        with pytest.raises(VelocitySourceLost) as raised:
+            reader.read(now, None)
+        assert raised.value.reason == fault
+        assert reader.cursor_px == before
+        assert reader.integrator.update(VelocityFrame(), now + 0.1) == []
+        assert reader.cursor_px == before
+        assert not reader.any_pressed()
+        assert source.status().stale is (fault == "stale")
+        assert source.status().connected is (fault != "read_error")
+        with pytest.raises(VelocitySourceLost):
+            reader.read(now + 0.2, None)
+    finally:
+        reader.close()
+
+
+def test_lsl_waits_for_initial_samples_until_the_trials_start() -> None:
+    layout = make_context().layout
+    config = WebGridConfig(rows=4, cols=4)
+    source = LslVelocitySource(options=LslVelocityOptions(stale_after=0.1), inlet=FakeInlet())
+    reader = InputReader(None, layout, config, source=source)
+    try:
+        assert not reader.start_requested(1.0, [])
+        assert not reader.start_requested(2.0, [])
+        reader.read(3.0, None)
+        with pytest.raises(VelocitySourceLost, match="no fresh control samples"):
+            reader.read(3.2, None)
+    finally:
+        reader.close()
+
+
+def test_lsl_startup_does_not_forward_old_buffered_controls() -> None:
+    inlet = FakeInlet(
+        [[0.0, 1.0, 0.0, 1.0], [0.0, 0.0, 0.0, 1.0]],
+        timestamps=[1.0, 2.0],
+    )
+    source = LslVelocitySource(options=LslVelocityOptions(stale_after=0.25), inlet=inlet)
+    source.open()
+    try:
+        frame = source.read(2.0)
+        assert frame.samples == (VelocitySample(2.0, 0.0, 0.0),)
+        assert frame.clicks == ()
+    finally:
+        source.close()
 
 
 def test_lsl_match_predicate_requires_and_trims_both() -> None:

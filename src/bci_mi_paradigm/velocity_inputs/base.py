@@ -56,6 +56,17 @@ class VelocitySourceUnavailable(VelocitySourceError):
     """The strategy is not implemented yet, or its device cannot be opened."""
 
 
+class VelocitySourceLost(VelocitySourceError):
+    """The current input connection is no longer safe to use for a trial."""
+
+    def __init__(self, source: str, when: float, reason: str, detail: str) -> None:
+        self.source = source
+        self.when = when
+        self.reason = reason
+        self.detail = detail
+        super().__init__(f"{source}: {detail}")
+
+
 @dataclass(frozen=True, slots=True)
 class DeviceContext:
     """Everything a source may need from the running application.
