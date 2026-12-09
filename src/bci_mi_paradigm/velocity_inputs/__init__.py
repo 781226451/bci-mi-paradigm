@@ -26,7 +26,7 @@ Modules
 ``demo``           deterministic autopilot for examples and smoke tests
 ``joystick``       serial hall-effect joystick (RS232/RS422/RS485)
 ``hall_protocol``  9/10-byte frame parser/checksum/axis normalisation
-``lsl``            LSL velocity stream from the external decoder
+``lsl``            LSL control stream from the external decoder
 """
 
 from __future__ import annotations

@@ -203,7 +203,7 @@ def test_serial_joystick_defaults_match_the_hall_protocol() -> None:
     assert options.stale_after == 0.4
 
 
-def test_lsl_strategy_reads_velocity_and_button_edges() -> None:
+def test_lsl_strategy_reads_controls_and_button_edges() -> None:
     inlet = FakeInlet(
         [
             [0.0, 0.5, -0.25, 0.0],
@@ -215,7 +215,8 @@ def test_lsl_strategy_reads_velocity_and_button_edges() -> None:
     lsl.open()
     frame = lsl.read(now=1.0)
     assert len(frame.samples) == 1
-    assert (frame.samples[0].vx, frame.samples[0].vy) == (0.5, -0.25)
+    # control / feedback_duration (default 2 s)
+    assert (frame.samples[0].vx, frame.samples[0].vy) == (0.25, -0.125)
     assert frame.samples[0].timestamp == 1.0
     assert frame.clicks == (2,)
 
@@ -238,9 +239,9 @@ def test_lsl_strategy_without_a_stream_fails_at_open(monkeypatch) -> None:
     lsl = build_velocity_source(
         "lsl", options=LslVelocityOptions(resolve_timeout=0.05)
     )
-    with pytest.raises(VelocitySourceUnavailable, match="no LSL velocity stream"):
+    with pytest.raises(VelocitySourceUnavailable, match="no LSL control stream"):
         lsl.open()
-    assert predicates == ["name='BcimiVelocity' and type='Velocity'"]
+    assert predicates == ["name='BcimiVelocity' and type='Control'"]
 
 
 def test_lsl_options_require_both_name_and_type() -> None:
@@ -250,11 +251,79 @@ def test_lsl_options_require_both_name_and_type() -> None:
         LslVelocityOptions(stream_type="")
 
 
+def test_lsl_options_require_a_positive_feedback_duration() -> None:
+    for duration in (0.0, -1.0):
+        with pytest.raises(ValueError, match="feedback_duration"):
+            LslVelocityOptions(feedback_duration=duration)
+
+
+@pytest.mark.parametrize("duration", [0.5, 2.0, 4.0])
+def test_lsl_feedback_duration_sets_the_full_control_speed(duration: float) -> None:
+    lsl = LslVelocitySource(
+        options=LslVelocityOptions(feedback_duration=duration),
+        inlet=FakeInlet([[0.0, 1.0, -1.0]]),
+    )
+    lsl.open()
+    sample = lsl.read(now=1.0).samples[0]
+    assert sample.vx == pytest.approx(1.0 / duration)
+    assert sample.vy == pytest.approx(-1.0 / duration)
+    assert lsl.status().device["feedback_duration"] == f"{duration:g}"
+
+
+def test_lsl_controls_outside_the_unit_range_are_clamped() -> None:
+    lsl = LslVelocitySource(inlet=FakeInlet([[0.0, 3.0, -7.5]]))
+    lsl.open()
+    sample = lsl.read(now=1.0).samples[0]
+    assert (sample.vx, sample.vy) == (0.5, -0.5)
+    lsl = LslVelocitySource(inlet=FakeInlet([[-2.0, 0.25]]))
+    lsl.open()
+    sample = lsl.read(now=1.0).samples[0]
+    assert (sample.vx, sample.vy) == (-0.5, 0.125)
+
+
+@pytest.mark.parametrize("bad", [float("nan"), float("inf"), float("-inf")])
+def test_lsl_non_finite_controls_are_counted_as_invalid(bad: float) -> None:
+    lsl = LslVelocitySource(
+        inlet=FakeInlet([[0.0, 0.5, 0.0], [0.0, bad, 0.0], [0.0, 0.0, bad]])
+    )
+    lsl.open()
+    sample = lsl.read(now=1.0).samples[0]
+    # The last valid control is kept; the bad samples do not move the cursor.
+    assert (sample.vx, sample.vy) == (0.25, 0.0)
+    assert lsl.status().invalid == 2
+
+
+def test_lsl_holds_the_latest_control_between_samples() -> None:
+    inlet = FakeInlet([[0.0, 0.5, 0.5]])
+    lsl = LslVelocitySource(inlet=inlet)
+    assert lsl.read(now=0.5).samples == ()  # not opened
+    lsl.open()
+    assert [s.vx for s in lsl.read(now=1.0).samples] == [0.25]
+    # No new sample: the same control is re-emitted at the frame time, so a
+    # decoder slower than the display still moves the cursor every frame.
+    held = lsl.read(now=1.1).samples
+    assert len(held) == 1 and held[0].timestamp == 1.1
+    assert (held[0].vx, held[0].vy) == (0.25, 0.25)
+    inlet.samples.append([0.0, 0.0, 0.0])
+    assert [(s.vx, s.vy) for s in lsl.read(now=1.2).samples] == [(0.0, 0.0)]
+    assert [(s.vx, s.vy) for s in lsl.read(now=1.3).samples] == [(0.0, 0.0)]
+
+
+def test_lsl_forgets_the_held_control_when_reopened() -> None:
+    lsl = LslVelocitySource(inlet=FakeInlet([[0.0, 0.5, 0.5]]))
+    lsl.open()
+    assert lsl.read(now=1.0).samples
+    lsl.close()
+    lsl._inlet = FakeInlet()
+    lsl.open()
+    assert lsl.read(now=2.0).samples == ()
+
+
 def test_lsl_match_predicate_requires_and_trims_both() -> None:
     from bci_mi_paradigm.velocity_inputs.lsl import _match_predicate
 
-    assert _match_predicate(" BcimiVelocity ", " Velocity ") == (
-        "name='BcimiVelocity' and type='Velocity'"
+    assert _match_predicate(" BcimiVelocity ", " Control ") == (
+        "name='BcimiVelocity' and type='Control'"
     )
 
 

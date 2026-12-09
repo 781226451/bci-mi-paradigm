@@ -1,4 +1,4 @@
-# Device module: demo, joystick and LSL velocity input.
+# Device module: demo, joystick and LSL control input.
 #
 # Copy to configs/velocity_input.toml (gitignored) and edit per machine.
 # Each input source has its own table; `input` in the experiment file selects
@@ -16,15 +16,15 @@ speed = 2.2                  # normalised units per second
 port = "COM4"                # required for input = "joystick"
 baud = 9600
 address = 0                  # 0 = universal frame; 1..64 = bus address
-speed = 560.0                # px/s at full deflection
-speed_factor = 1.0           # multiplier; 1.0 = the speed above
+feedback_duration = 2.0      # s: full deflection, center -> window edge
 invert_x = false             # reverse left/right
 invert_y = false             # reverse up/down
 stale_after = 0.4            # periodic-stream watchdog, seconds
 
-# --- LSL velocity decoder ---------------------------------------------
+# --- LSL control decoder ----------------------------------------------
 [input_devices.lsl]
 stream = "BcimiVelocity"
-type = "Velocity"
+type = "Control"
+feedback_duration = 2.0      # s: full control, center -> window edge
 timeout = 5.0                # total name+type resolve timeout, seconds
 stale_after = 1.0

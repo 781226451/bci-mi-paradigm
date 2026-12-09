@@ -2,7 +2,7 @@
 
 一个用 **PsychoPy** 编写的 BCI（脑机接口）实验范式框架，按范式插件组织。仓库当前自带两个范式：**web-grid 离散目标选择**（屏幕显示网格，每次高亮一个目标格，被试通过 BCI 解码器、鼠标或串口摇杆移动光标，并用点击或停留完成选择）与 **center-out 中心—外周到达**（光标从中心移向环上目标）。程序记录行为数据（web-grid 计算信息传输率 BPS；center-out 报告命中率、RT 与路径效率），并可通过 LSL 状态流向其他程序（如 LabRecorder）实时发布实验状态。
 
-> 本仓库负责**刺激呈现、输入接入、行为记录和 LSL 状态发布**，不包含 EEG 解码算法。解码器可以发布 LSL 速度流，把光标速度和点击发送进来。
+> 本仓库负责**刺激呈现、输入接入、行为记录和 LSL 状态发布**，不包含 EEG 解码算法。解码器可以发布 LSL 控制流，把光标控制量和点击发送进来。
 
 ## 范式与扩展
 
@@ -63,7 +63,7 @@ uv run webgrid --run-now --input demo --trials 8 --auto-exit
 # 完全不用网页
 uv run webgrid --no-dashboard --input mouse
 
-# 串口 Hall 摇杆 / LSL 速度解码器
+# 串口 Hall 摇杆 / LSL 控制解码器
 uv run webgrid --input joystick --input-joystick-port COM4
 uv run webgrid --input lsl --input-lsl-stream BcimiVelocity
 ```
@@ -204,8 +204,7 @@ FF YYH YYL XXH XXL ZZH ZZL Button CH
 | `--input-joystick-port` | 空 | 串口，如 `COM4`；`input=joystick` 时必填 |
 | `--input-joystick-baud` | 9600 | 波特率 |
 | `--input-joystick-address` | 0 | 0 = 通用 9 字节帧；1–64 = 总线寻址 10 字节帧 |
-| `--input-joystick-speed` | 560 | 满偏速度（px/s），按窗口尺寸换算成归一化速度 |
-| `--input-joystick-speed-factor` | 1.0 | 满偏速度倍率；1.0 = 原始速度，实际速度 = 满偏速度 × 系数 |
+| `--input-joystick-feedback-duration` | 2.0 | 反馈时长（秒）：满偏时光标从中心到窗口边缘所需时间，X/Y 两个方向相同 |
 | `--input-joystick-invert-x` / `--no-input-joystick-invert-x` | 关 | X 轴反向（左右） |
 | `--input-joystick-invert-y` / `--no-input-joystick-invert-y` | 关 | Y 轴反向（上下） |
 | `--input-joystick-stale-after` | 0.4 | 定时发送超过该时长无帧就停住光标（不保持最后速度） |
@@ -214,27 +213,29 @@ FF YYH YYL XXH XXL ZZH ZZL Button CH
 
 > 扳机固定映射为 **1 号键**；只有左键/扳机是有效选择。
 
-## LSL 速度解码器
+## LSL 控制解码器
 
 ```powershell
 uv run webgrid --input lsl --input-lsl-stream BcimiVelocity
 ```
 
-外部解码器发布一个 LSL 流；必须**同时匹配名称 `BcimiVelocity` 和类型 `Velocity`** 才会连接。只匹配名称或只匹配类型都不会连接，这样不会误连到同名的其他类型流。每个样本是浮点数组：
+外部解码器发布一个 LSL 流；必须**同时匹配名称 `BcimiVelocity` 和类型 `Control`** 才会连接。只匹配名称或只匹配类型都不会连接，这样不会误连到同名的其他类型流。每个样本是浮点数组：
 
 ```text
-[timestamp, vx, vy, button?]
+[timestamp, control_x, control_y, button?]
 ```
 
-- `vx/vy`：归一化窗口单位/秒，`+x` 向右、`+y` 向上，`1.0` = 每秒半个窗口；
+- `control_x/control_y`：无量纲控制量，范围 [-1, 1]，`+x` 向右、`+y` 向上；超出范围会被截断，非有限值按无效样本丢弃。速度按 BCI2000 CursorTask 的约定换算：`控制量 / feedback_duration`，即满控制量时光标在 `--input-lsl-feedback-duration`（默认 2 s）内从中心移到窗口边缘，X/Y 两个方向相同；
 - `timestamp`：信息字段，实际按接收时刻打时间戳；
 - `button`（可选第 4 通道）：0 = 松开，1/2/3 = 点击，只在上升沿产生一次选择；
-- 流中断超过 `--input-lsl-stale-after`（默认 1 s）后状态标 stale，光标不再移动。
+- 最近一次的控制量在每个渲染帧都生效，直到收到新样本（解码器的发送频率低于刷新率时光标也连续移动）；
+- 流中断超过 `--input-lsl-stale-after`（默认 1 s）后状态标 stale，但光标**不会**自动停下，仍按最后的控制量移动。解码器停止时应先发送 `[t, 0, 0]`。
 
 | 参数 | 默认 | 说明 |
 | --- | --- | --- |
 | `--input-lsl-stream` | `BcimiVelocity` | 流名称 |
-| `--input-lsl-type` | `Velocity` | 必须匹配的流类型 |
+| `--input-lsl-type` | `Control` | 必须匹配的流类型 |
+| `--input-lsl-feedback-duration` | 2.0 | 满控制量时中心到边缘的时间（秒） |
 | `--input-lsl-timeout` | 5 | 名称+类型匹配的总超时（秒） |
 | `--input-lsl-stale-after` | 1.0 | 多久没有样本算 stale |
 
@@ -244,14 +245,14 @@ uv run webgrid --input lsl --input-lsl-stream BcimiVelocity
 from pylsl import StreamInfo, StreamOutlet
 import time
 
-info = StreamInfo("BcimiVelocity", "Velocity", 3, 100, "float32", "demo")
+info = StreamInfo("BcimiVelocity", "Control", 3, 100, "float32", "demo")
 outlet = StreamOutlet(info)
 while True:
-    outlet.push_sample([0.0, 0.5, 0.0])  # [timestamp, vx, vy]
+    outlet.push_sample([0.0, 0.5, 0.0])  # [timestamp, control_x, control_y]
     time.sleep(0.01)
 ```
 
-`input=lsl` 时如果启动阶段找不到流，会直接报“no LSL velocity stream found”，不会带着空输入开始实验。
+`input=lsl` 时如果启动阶段找不到流，会直接报“no LSL control stream matched …”，不会带着空输入开始实验。
 
 ## LSL 状态流（在网页上启动）
 
@@ -329,7 +330,7 @@ uv run webgrid --lsl-state --lsl-state-stream MyRig --lsl-state-rate 20
   <session><paradigm>web_grid</paradigm><subject>sub-01</subject><session_id>20261107-171124</session_id></session>
   <condition><blocks>2</blocks><block_rest>10.0</block_rest>…<seed>20261107</seed><input>joystick</input>…
              <selection>dwell</selection><dwell_time>1.0</dwell_time><trial_timeout>15.0</trial_timeout><iti>0.0</iti></condition>
-  <devices><input><speed>560.0</speed><speed_factor>1.0</speed_factor>…</input></devices>
+  <devices><input><feedback_duration>2.0</feedback_duration>…</input></devices>
   <state_rate>10.0</state_rate>
   <paradigm><required_button>1</required_button><grid_index_base>0</grid_index_base></paradigm>
 </desc>
@@ -499,7 +500,7 @@ uv run webgrid --reward test --reward-magnitude 50
 实验设计放 `--config`，设备参数按模块放在各自的 `--device-config` 文件里。仓库内置三个模块示例：
 
 ```text
-configs/velocity_input.example.toml   # demo / 摇杆 / LSL 速度流
+configs/velocity_input.example.toml   # demo / 摇杆 / LSL 控制流
 configs/reward.example.toml           # 奖励硬件
 configs/lsl_outputs.example.toml      # LSL 状态流
 ```
@@ -745,13 +746,13 @@ uv run webgrid export --from <快照> --to exported/
 | `--input-joystick-port` | 空 | 摇杆串口（`input=joystick` 时必填） |
 | `--input-joystick-baud` | 9600 | 摇杆波特率 |
 | `--input-joystick-address` | 0 | 0 = 通用帧；1–64 = 总线地址 |
-| `--input-joystick-speed` | 560 | 满偏速度（px/s） |
-| `--input-joystick-speed-factor` | 1.0 | 满偏速度倍率（1.0 = 原速） |
+| `--input-joystick-feedback-duration` | 2.0 | 满偏时中心到边缘的时间（秒） |
 | `--input-joystick-invert-x` / `--no-input-joystick-invert-x` | 关 | X 轴反向 |
 | `--input-joystick-invert-y` / `--no-input-joystick-invert-y` | 关 | Y 轴反向 |
 | `--input-joystick-stale-after` | 0.4 | 无帧超时（秒） |
-| `--input-lsl-stream` | `BcimiVelocity` | LSL 速度流名称 |
-| `--input-lsl-type` | `Velocity` | 必须匹配的流类型 |
+| `--input-lsl-stream` | `BcimiVelocity` | LSL 控制流名称 |
+| `--input-lsl-type` | `Control` | 必须匹配的流类型 |
+| `--input-lsl-feedback-duration` | 2.0 | 满控制量时中心到边缘的时间（秒） |
 | `--input-lsl-timeout` | 5 | LSL 名称+类型匹配的总超时（秒） |
 | `--input-lsl-stale-after` | 1.0 | 无样本超时（秒） |
 | `--fullscreen` | 开 | 全屏（默认） |

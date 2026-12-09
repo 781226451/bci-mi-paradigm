@@ -266,7 +266,7 @@ class ResolvedConfig:
 | --- | --- | --- |
 | 类别 | 普通字段 | 设备参数 | 重跑时 |
 | --- | --- | --- | --- |
-| `CONDITION` 实验条件 | 范式设计字段、block 流程、`seed`、`input`、`reward`、奖励策略与强度、主题、语言、字体、窗口模式与尺寸、`hide_cursor` | `demo.speed`；`joystick.speed`、`speed_factor`、`invert_x`、`invert_y`、`stale_after`；`lsl.stale_after` | 锁定 |
+| `CONDITION` 实验条件 | 范式设计字段、block 流程、`seed`、`input`、`reward`、奖励策略与强度、主题、语言、字体、窗口模式与尺寸、`hide_cursor` | `demo.speed`；`joystick.feedback_duration`、`invert_x`、`invert_y`、`stale_after`；`lsl.feedback_duration`、`stale_after` | 锁定 |
 | `HOST` 主机与运行 | `screen`、`dashboard*`、`auto_exit`、`require_clean_git`、LSL 状态流字段 | `joystick.port`、`baud`、`address`；`lsl.stream`、`type`、`timeout`；`serial.port`、`baud`、`pin` | 允许 CLI 覆盖 |
 | `ARCHIVE` 归档 | `subject`、`session`、`output_dir` | — | 允许 CLI 覆盖 |
 
@@ -330,7 +330,7 @@ reward_magnitude = 50.0
 [config.input_devices.joystick]
 port = "COM4"
 baud = 9600
-speed_factor = 1.0
+feedback_duration = 2.0
 
 [config.reward_devices.serial]
 port = "COM9"

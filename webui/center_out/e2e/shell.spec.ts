@@ -76,7 +76,7 @@ test.describe("control panel shell", () => {
       "鼠标（mouse）",
       "演示（自动）（demo）",
       "串口摇杆（joystick）",
-      "LSL 速度流（lsl）",
+      "LSL 控制流（lsl）",
     ]);
     await page.keyboard.press("Escape");
   });
@@ -199,7 +199,7 @@ test.describe("control panel shell", () => {
     await openDevice(page, "input");
     const dialog = page.locator(".n-modal");
     await expect(dialog.getByText("配置串口摇杆")).toBeVisible();
-    for (const label of ["串口", "波特率", "X 轴反向", "Y 轴反向"]) {
+    for (const label of ["串口", "波特率", "反馈时长 (s)", "X 轴反向", "Y 轴反向"]) {
       await expect(dialog.getByText(label, { exact: true })).toBeVisible();
     }
     const port = dialog.locator("[data-field=port]");
@@ -232,11 +232,25 @@ test.describe("control panel shell", () => {
     await openDevice(page, "input");
     await expect(dialog.locator("[data-field=baud] .source")).toHaveText("WebUI");
     await dialog.getByRole("button", { name: "取消" }).click();
+
+    await choose(page, "input", "lsl");
+    await openDevice(page, "input");
+    await expect(dialog.getByText("配置LSL 控制流")).toBeVisible();
+    for (const label of ["控制流名称", "控制流类型", "反馈时长 (s)"]) {
+      await expect(dialog.getByText(label, { exact: true })).toBeVisible();
+    }
+    await expect(dialog.locator("[data-field=type] input")).toHaveValue("Control");
+    await expect(dialog.locator("[data-field=feedback_duration] input")).toHaveValue("2.00");
+    await dialog.getByRole("button", { name: "取消" }).click();
     await choose(page, "input", "mouse");
     await expect(input.getByRole("button", { name: "无需配置" })).toBeDisabled();
   });
 
-  test("device validation errors stay in the dialog for correction", async ({ page }) => {
+  test("device validation errors stay in the dialog for correction", async ({ page, request }) => {
+    const imported = await request.post("/api/config/import", {
+      data: { filename: "empty-joystick-port.toml", content: '[input_devices.joystick]\nport = ""\n' },
+    });
+    await expect(imported).toBeOK();
     await page.goto("/");
 
     // Server-side check of the whole selection: a joystick needs a port.
@@ -244,14 +258,25 @@ test.describe("control panel shell", () => {
     await openDevice(page, "input");
     const dialog = page.locator(".n-modal");
     const port = dialog.locator("[data-field=port]");
-    // The clear icon exists only while the selection is hovered; a normal
-    // (not forced) click also waits until the dialog has finished opening.
-    await port.locator(".n-base-selection").hover();
-    await port.locator(".n-base-clear__clear").click();
     await dialog.getByRole("button", { name: "确定" }).click();
     // The error names the parameter, so it is shown on that parameter.
     await expect(port).toContainText("must be set");
     await dialog.getByRole("button", { name: "取消" }).click();
+
+    // An empty feedback duration commits as 0, which the server rejects on
+    // that parameter; editing it clears the error.
+    await openDevice(page, "input");
+    const duration = dialog.locator("[data-field=feedback_duration]");
+    await expect(duration.locator("input")).toHaveValue("2.00");
+    await duration.locator("input").fill("");
+    await duration.locator("input").press("Tab");
+    await dialog.getByRole("button", { name: "确定" }).click();
+    await expect(duration).toContainText("must be >= 0.1");
+    await duration.locator("input").fill("2.5");
+    await duration.locator("input").press("Tab");
+    await expect(duration).not.toContainText("must be >= 0.1");
+    await dialog.getByRole("button", { name: "取消" }).click();
+    await choose(page, "input", "mouse");
 
     // A parameter error is shown on that parameter.
     await page.route("**/api/devices/validate", (route) =>

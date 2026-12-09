@@ -54,6 +54,41 @@ def test_flags_are_generated_from_the_declarations() -> None:
     assert resolved.source("input_devices.demo.speed").kind == "cli"
 
 
+def test_joystick_feedback_duration_reaches_the_strategy_options() -> None:
+    from bci_mi_paradigm.velocity_inputs import build_velocity_options
+
+    resolved = run_config(
+        "--input", "joystick", "--input-joystick-port", "COM4",
+        "--input-joystick-feedback-duration", "2.5",
+    )
+    assert resolved.config.device("input")["feedback_duration"] == 2.5
+    assert build_velocity_options(resolved.config).feedback_duration == 2.5
+    assert run_config(
+        "--input", "joystick", "--input-joystick-port", "COM4",
+    ).config.device("input")["feedback_duration"] == 2.0
+    for flag in ("--input-joystick-speed", "--input-joystick-speed-factor"):
+        with pytest.raises(SystemExit):
+            parse("--input", "joystick", flag, "1")
+    with pytest.raises(ConfigError) as info:
+        run_config("--input-joystick-feedback-duration", "0")
+    assert info.value.path == "input_devices.joystick.feedback_duration"
+
+
+def test_lsl_feedback_duration_and_stream_type_reach_the_strategy_options() -> None:
+    from bci_mi_paradigm.velocity_inputs import build_velocity_options
+
+    defaults = build_velocity_options(run_config("--input", "lsl").config)
+    assert (defaults.stream_type, defaults.feedback_duration) == ("Control", 2.0)
+    options = build_velocity_options(run_config(
+        "--input", "lsl", "--input-lsl-type", "Velocity",
+        "--input-lsl-feedback-duration", "2.5",
+    ).config)
+    assert (options.stream_type, options.feedback_duration) == ("Velocity", 2.5)
+    with pytest.raises(ConfigError) as info:
+        run_config("--input-lsl-feedback-duration", "0")
+    assert info.value.path == "input_devices.lsl.feedback_duration"
+
+
 def test_device_flags_target_their_own_device_even_when_unselected() -> None:
     resolved = run_config("--reward", "test", "--reward-serial-port", "COM9")
     assert resolved.config.reward == "test"

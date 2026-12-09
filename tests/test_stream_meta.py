@@ -66,11 +66,15 @@ def test_condition_follows_the_stream_flag_of_each_declaration() -> None:
 def test_devices_hold_only_condition_parameters_of_the_selected_device() -> None:
     _, meta = _web_grid_meta(input="joystick", input_devices={"joystick": {"port": "COM4"}})
     joystick = meta["devices"]["input"]
-    assert "speed" in joystick and "invert_x" in joystick
-    for key in ("kind", "port", "baud", "address"):
+    assert joystick["feedback_duration"] == 2.0
+    assert "invert_x" in joystick
+    for key in ("kind", "port", "baud", "address", "speed", "speed_factor"):
         assert key not in joystick
     # The serial reward device has no condition parameters: no empty node.
     assert "reward" not in meta["devices"]
+
+    _, control_meta = _web_grid_meta(input="lsl", input_devices={"lsl": {"feedback_duration": 2.5}})
+    assert control_meta["devices"]["input"]["feedback_duration"] == 2.5
 
     _, plain_meta = _web_grid_meta()  # mouse + serial: nothing to describe
     assert "devices" not in plain_meta
