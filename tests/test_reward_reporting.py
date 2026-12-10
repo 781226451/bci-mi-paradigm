@@ -278,7 +278,10 @@ def test_reward_system_closes_pending_rewards_when_backend_omits_report() -> Non
     assert system.state().errors == 1
 
 
-def test_async_delivery_outcome_is_logged(tmp_path: Path) -> None:
+@pytest.mark.parametrize("report_block", [1, 2], ids=["same-block", "next-block"])
+def test_async_delivery_outcome_is_logged_under_reward_block(
+    tmp_path: Path, report_block: int
+) -> None:
     class AsyncBackend:
         device_id = "serial"
         capabilities = RewardCapabilities("serial", "pulse_ms", 1.0, 5000.0)
@@ -326,6 +329,7 @@ def test_async_delivery_outcome_is_logged(tmp_path: Path) -> None:
         reward_backend=backend,  # type: ignore[arg-type]
     )
     reporter.reward_system.deliver(1.0, RewardDecision(reason="hit"))
+    recorder.block = report_block
     backend.reports = [
         DeliveryReport(
             status=DeliveryStatus.DISPATCHED,
@@ -336,19 +340,49 @@ def test_async_delivery_outcome_is_logged(tmp_path: Path) -> None:
         )
     ]
     reporter.reward_system.poll()
+    reporter.close()
+    recorder.close()
+
+    with recorder.rewards_path.open(encoding="utf-8-sig", newline="") as handle:
+        attempts = list(csv.DictReader(handle))
+    assert [(row["reward_id"], row["block"], row["status"]) for row in attempts] == [
+        ("1", "1", "queued")
+    ]
     with recorder.reward_delivery_path.open(
         encoding="utf-8-sig", newline=""
     ) as handle:
         rows = list(csv.DictReader(handle))
+    assert len(rows) == 1
     assert rows[0]["reward_id"] == "1"
+    assert rows[0]["block"] == attempts[0]["block"]
     assert rows[0]["device_id"] == "serial"
     assert rows[0]["status"] == "dispatched"
     assert rows[0]["error"] == ""
     assert rows[0]["latency_ms"] == "2.500"
     assert rows[0]["utc"] == "2026-11-23T15:14:54.764+00:00"
     assert "monotonic_s" not in rows[0]
-    reporter.close()
-    recorder.close()
+
+
+def test_delivery_without_reward_attempt_leaves_block_empty(tmp_path: Path) -> None:
+    recorder = open_recorder(make_config(), tmp_path)
+    recorder.block = 2
+    try:
+        recorder.reward_delivery(
+            device_id="serial",
+            reward_id=7,
+            status="dispatched",
+            error=None,
+            latency_ms=2.5,
+            utc="2026-11-23T15:14:54.764+00:00",
+        )
+    finally:
+        recorder.close()
+
+    with recorder.reward_delivery_path.open(encoding="utf-8-sig", newline="") as handle:
+        rows = list(csv.DictReader(handle))
+    assert [(row["reward_id"], row["status"], row["block"]) for row in rows] == [
+        ("7", "dispatched", "")
+    ]
 
 
 # ---------------------------------------------------------------- resolution

@@ -154,7 +154,8 @@ class SessionRecorder:
         # recorder itself or by the panel share the time base of the trial events.
         self.clock: Callable[[], float] = time.monotonic
         self.closed_utc = ""
-        self.block = 1  # current block, written into every row
+        self.block = 1  # current block for new events, trials and reward attempts
+        self._pending_reward_blocks: dict[int, int] = {}
         self._discarded_clicks: dict[int, Counter[DiscardReason]] = {}
 
     # ------------------------------------------------------------------
@@ -308,11 +309,12 @@ class SessionRecorder:
         with self._lock:
             if self._closed:
                 return
+            block = self.block
             self._rewards.writerow(
                 {
                     "subject": self.config.subject,
                     "session_id": self.session_id,
-                    "block": self.block,
+                    "block": block,
                     "trial_index": trial_index if trial_index is not None else "",
                     "reward_id": reward_id,
                     "utc": _utc_now(),
@@ -330,6 +332,8 @@ class SessionRecorder:
                 }
             )
             self._rewards_file.flush()
+            if status == "queued":
+                self._pending_reward_blocks[reward_id] = block
 
     def reward_delivery(
         self,
@@ -341,7 +345,7 @@ class SessionRecorder:
         latency_ms: float | None,
         utc: str,
     ) -> None:
-        """Asynchronous backend outcome for one reward, keyed by ``reward_id``."""
+        """Record the asynchronous outcome, leaving the block blank if unknown."""
         if self._closed:
             return
         with self._lock:
@@ -351,7 +355,7 @@ class SessionRecorder:
                 {
                     "subject": self.config.subject,
                     "session_id": self.session_id,
-                    "block": self.block,
+                    "block": self._pending_reward_blocks.get(reward_id),
                     "device_id": device_id,
                     "reward_id": reward_id,
                     "status": status,
@@ -363,6 +367,7 @@ class SessionRecorder:
                 }
             )
             self._reward_delivery_file.flush()
+            self._pending_reward_blocks.pop(reward_id, None)
 
     def write_summary(self, summary: dict[str, Any]) -> Path:
         self.closed_utc = _utc_now()
