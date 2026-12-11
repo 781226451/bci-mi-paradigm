@@ -245,3 +245,23 @@ def test_start_page_is_always_shown_before_countdown(monkeypatch):
     app._loop()
 
     assert calls == ["draw_intro"]
+
+
+@pytest.mark.parametrize("app_class", [runner.WebGridApp, CenterOutApp])
+def test_publish_tick_polls_reward_outcomes(app_class) -> None:
+    class PublishReached(Exception):
+        pass
+
+    app = object.__new__(app_class)
+    app._fps = 0.0
+    app._next_publish = 1.0
+    app.reporter = Mock()
+    app.reporter.poll_rewards.side_effect = PublishReached  # stop before rendering state
+
+    app._publish(0.5, 0.016)  # throttled frame: no poll
+    app.reporter.poll_rewards.assert_not_called()
+
+    with pytest.raises(PublishReached):
+        app._publish(1.0, 0.016)
+    app.reporter.poll_rewards.assert_called_once_with()
+    assert app._next_publish == pytest.approx(1.0 + app_class.PUBLISH_INTERVAL)

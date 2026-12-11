@@ -308,6 +308,15 @@ class Reporter:
         self.reward_system.poll()
         return record
 
+    def poll_rewards(self) -> None:
+        """Apply asynchronous delivery outcomes as they arrive.
+
+        The runner calls this from its publish step so the panel's dispatched,
+        error and dropped counters follow the backend within one publish
+        interval instead of waiting for the next finished trial.
+        """
+        self.reward_system.poll()
+
     def _reward_record(
         self,
         record: RewardRecord,

@@ -498,6 +498,7 @@ class WebGridApp:
         if now < self._next_publish:
             return
         self._next_publish = now + self.PUBLISH_INTERVAL
+        self.reporter.poll_rewards()
         engine = self.engine
         phase = self.state
         if phase == "run" and engine.phase is Phase.ITI:

@@ -10,7 +10,10 @@ import pytest
 from conftest import make_config, make_resolved
 from loguru import logger
 
+from bci_mi_paradigm.core.monitor import NullMonitor
 from bci_mi_paradigm.core.params import ConfigError
+from bci_mi_paradigm.paradigms.center_out.geometry import Field
+from bci_mi_paradigm.paradigms.center_out.reporting import Reporter as CenterOutReporter
 from bci_mi_paradigm.paradigms.web_grid.geometry import Layout
 from bci_mi_paradigm.paradigms.web_grid.reporting import Reporter
 from bci_mi_paradigm.paradigms.web_grid.settings import TRIAL_FIELDS
@@ -428,3 +431,103 @@ def test_selected_serial_params_are_filled_and_checked() -> None:
     with pytest.raises(ConfigError, match="must not be empty") as caught:
         make_config(reward_devices={"serial": {"port": ""}})
     assert caught.value.path == "reward_devices.serial.port"
+
+
+class _QueuedBackend:
+    """Serial-like backend: ``deliver`` queues, reports arrive on ``poll``."""
+
+    device_id = "serial"
+    capabilities = RewardCapabilities("serial", "pulse_ms", 1.0, 5000.0)
+    active = True
+
+    def __init__(self) -> None:
+        self.reports: list[DeliveryReport] = []
+
+    def validate(self, magnitude: float) -> None:
+        return None
+
+    def encode(self, magnitude: float, *, reward_id: int = 0) -> EncodedReward:
+        return EncodedReward(
+            transport={"reward_id": reward_id},
+            audit=RewardAudit(
+                payload={"amount": 1, "duration_ms": 50},
+                wire="R 1 50",
+                description="R 1 50",
+                schema="serial_pulse/v1",
+            ),
+        )
+
+    def deliver(self, transport: object) -> DeliveryStatus:
+        return DeliveryStatus.QUEUED
+
+    def poll(self) -> list[DeliveryReport]:
+        reports, self.reports = self.reports, []
+        return reports
+
+    def close(self) -> None:
+        return None
+
+
+class _RecordingMonitor(NullMonitor):
+    def __init__(self) -> None:
+        self.fields: dict[str, object] = {}
+
+    def update(self, **fields: object) -> None:
+        self.fields.update(fields)
+
+
+def _grid_reporter(cfg, monitor, backend):
+    return Reporter(
+        cfg, Layout.create(800, 600, 4, 4), monitor=monitor, reward_backend=backend
+    )
+
+
+def _center_out_reporter(cfg, monitor, backend):
+    field = Field.create(
+        1280,
+        800,
+        cfg.target_count,
+        ring_radius=cfg.ring_radius,
+        target_radius=cfg.target_radius,
+        start_radius=cfg.start_radius,
+    )
+    return CenterOutReporter(cfg, field, monitor=monitor, reward_backend=backend)
+
+
+@pytest.mark.parametrize(
+    ("paradigm", "build"),
+    [("web_grid", _grid_reporter), ("center_out", _center_out_reporter)],
+    ids=["web_grid", "center_out"],
+)
+@pytest.mark.parametrize(
+    ("status", "counter"),
+    [
+        (DeliveryStatus.DISPATCHED, "reward_dispatched"),
+        (DeliveryStatus.ERROR, "reward_errors"),
+        (DeliveryStatus.DROPPED, "reward_dropped"),
+    ],
+)
+def test_poll_rewards_publishes_async_outcomes_without_a_new_trial(
+    paradigm, build, status, counter
+) -> None:
+    cfg = make_config(paradigm, reward="test", reward_magnitude=50.0)
+    monitor = _RecordingMonitor()
+    backend = _QueuedBackend()
+    reporter = build(cfg, monitor, backend)
+    try:
+        reporter.reward_system.deliver(1.0, RewardDecision(reason="hit"))
+        assert monitor.fields["reward_count"] == 1
+        assert monitor.fields[counter] == 0
+
+        reporter.poll_rewards()  # nothing reported yet: counters unchanged
+        assert monitor.fields[counter] == 0
+
+        backend.reports = [
+            DeliveryReport(status=status, device_id="serial", reward_id=1)
+        ]
+        reporter.poll_rewards()
+        assert monitor.fields["reward_count"] == 1
+        assert monitor.fields[counter] == 1
+        assert reporter.reward_system.state().pending == 0
+    finally:
+        reporter.close()
