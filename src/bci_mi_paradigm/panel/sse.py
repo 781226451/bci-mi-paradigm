@@ -13,7 +13,9 @@ LOG_POLL = 0.2
 KEEPALIVE = 15.0
 
 
-def stream(query: RunQuery, logs: LogBuffer, closed: Event, write: Callable[[bytes], None]) -> None:
+def stream(
+    query: RunQuery, logs: LogBuffer, closed: Event, write: Callable[[bytes], None], *, read_only: bool = False,
+) -> None:
     version = -1
     cursor: TrialCursor | None = None
     log_seq = 0
@@ -30,6 +32,8 @@ def stream(query: RunQuery, logs: LogBuffer, closed: Event, write: Callable[[byt
         observed = snapshot["version"]
         if version != observed or newest != log_seq or lsl_key != last_lsl:
             log_seq, last_lsl = newest, lsl_key
+            if read_only:
+                snapshot = {**snapshot, "control": False}
             try:
                 body = json.dumps(
                     {**snapshot, "reset": cursor is None, "logs": lines, "sse_error": None},

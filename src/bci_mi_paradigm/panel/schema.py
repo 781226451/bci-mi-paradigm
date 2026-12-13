@@ -79,7 +79,7 @@ def form_field_names(paradigm: Paradigm) -> list[str]:
     return [name for _, members in form_groups(paradigm) for name in members]
 
 
-def config_payload(station: PanelControl) -> dict[str, Any]:
+def config_payload(station: PanelControl, *, read_only: bool = False) -> dict[str, Any]:
     """Form schema, the draft's values and sources, and panel flags."""
     draft, busy = station.config_state()
     params = config_param_map(station.paradigm.config_class)
@@ -112,6 +112,6 @@ def config_payload(station: PanelControl) -> dict[str, Any]:
             else None
         ),
         "busy": busy,
-        "control": station.control,
+        "control": station.control and not read_only,
         "options": {"serial_ports": serial_ports()},
     }
