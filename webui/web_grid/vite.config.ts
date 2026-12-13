@@ -40,6 +40,19 @@ export default defineConfig({
     proxy: {
       "/api": { target: "http://127.0.0.1:8765", changeOrigin: true },
       "/events": { target: "http://127.0.0.1:8765", changeOrigin: true },
+      "^/media/(?:[\\w-]+/)+whep(?:/[\\w-]+)?(?:\\?.*)?$": {
+        target: "http://127.0.0.1:8889",
+        changeOrigin: true,
+        rewrite: (path) => path.slice("/media".length),
+        configure(proxy) {
+          proxy.on("proxyRes", (response) => {
+            const location = response.headers.location;
+            if (location?.startsWith("/") && !location.startsWith("//")) {
+              response.headers.location = `/media${location}`;
+            }
+          });
+        },
+      },
     },
   },
 });

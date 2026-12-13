@@ -19,6 +19,7 @@ import HistoryRuns from "@/components/HistoryRuns.vue";
 import LslCard from "@/components/LslCard.vue";
 import KpiCards from "@/components/KpiCards.vue";
 import LogPanel from "@/components/LogPanel.vue";
+import MonitorCard from "@/components/MonitorCard.vue";
 import ProgressCard from "@/components/ProgressCard.vue";
 import RtChart from "@/components/RtChart.vue";
 import TrialTable from "@/components/TrialTable.vue";
@@ -173,6 +174,7 @@ onBeforeUnmount(disconnect);
         </section>
 
         <section class="col right">
+          <MonitorCard />
           <LslCard />
           <n-card title="进度" size="small">
             <ProgressCard />
