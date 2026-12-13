@@ -22,7 +22,7 @@ web-grid 范式自己的控制台前端（每个范式一个独立前端工程�
 ## 命令
 
 ```powershell
-cd webui
+cd webui/web_grid
 pnpm install          # 首次
 pnpm dev              # 开发服务器 http://127.0.0.1:5173/，/api 与 /events 代理到 8765
 pnpm typecheck        # vue-tsc --noEmit
@@ -32,10 +32,108 @@ pnpm build            # 类型检查 + 构建 → ../../src/bci_mi_paradigm/para
 开发时的典型流程：先在一个终端启动控制台，再启动前端。
 
 ```powershell
-uv run webgrid --no-open-dashboard --dashboard-port 8765
-cd webui; pnpm dev
+uv run webgrid --no-dashboard-open --dashboard-port 8765
+cd webui/web_grid; pnpm dev
 # 浏览器打开 http://127.0.0.1:5173/
 ```
+
+## 实时监控画面
+
+WebGrid 可以通过 MediaMTX 播放一路监控视频。监控服务负责采集并向 MediaMTX
+提供画面，例如在实验机上通过 WHIP 推送至 `http://127.0.0.1:8889/webgrid/whip`。
+如果监控服务已有 RTSP 输出，也可以在 MediaMTX 的 `paths.webgrid.source` 指定它。
+优先使用浏览器兼容的 H.264 无 B 帧视频。
+
+在启动 WebGrid 的终端设置播放路径。留空时，右栏顶部的「实时监控」卡片会提示未配置播放地址。
+
+```powershell
+$env:BCIMI_WEBGRID_WHEP_PATH = '/media/webgrid/whep'
+uv run webgrid --dashboard --dashboard-host 0.0.0.0
+```
+
+先用 MediaMTX 自带的 `http://127.0.0.1:8889/webgrid` 播放页验证画面。
+随后直接打开 `http://127.0.0.1:8765/` 并点击「开始观看」。WebGrid 内置代理会把
+已配置流的 WHEP 信令转发给本机 MediaMTX 的 `127.0.0.1:8889`，浏览器直接接收视频。
+默认情况下，即使实验控制台监听 `0.0.0.0`，内置媒体代理也只接受本机浏览器的请求。
+开发时仍可使用 Vite 的 `5173` 入口。
+
+### 受信任局域网直连 HTTP
+
+若允许实验室网段中的设备查看实验状态和视频，可以在 A 上设置允许直连的 IPv4 网段。
+启动后，B 在浏览器打开 `http://192.168.0.20:8765/` 即可访问。请根据实验室网络替换示例网段和播放路径。
+
+```powershell
+$env:BCIMI_WEBGRID_WHEP_PATH = '/media/camera-local/40159941/whep'
+$env:BCIMI_WEBGRID_LAN_NETWORK = '192.168.0.0/24'
+uv run webgrid --dashboard --dashboard-host 0.0.0.0
+```
+
+启用后，该网段内的电脑可以直接访问页面、只读实验状态和 WHEP，无需登录。实验操作继续从 A 的本机入口执行。
+B 的地址只要仍在该网段内，DHCP 换址就不影响访问。WebGrid 把播放信令转发给本机 MediaMTX，浏览器直接连接
+MediaMTX 的媒体端口 `8189/udp`。页面和状态走明文 HTTP，适合受信任的实验室局域网。
+
+如果 MediaMTX 另外提供了低码率预览流，可设置 `BCIMI_WEBGRID_LAN_WHEP_PATH`（例如
+`/media/camera-local/40159941-preview/whep`），让局域网观看端使用预览流。A 本机仍使用
+`BCIMI_WEBGRID_WHEP_PATH` 指定的原始流。
+
+### 对比接收端的高低帧率负载
+
+在 A 上保持相机原始流运行。在仓库根目录打开 PowerShell，启动独立的诊断流。脚本需要带
+`libx264` 的 FFmpeg，可从 `PATH` 或本项目虚拟环境中的 `imageio_ffmpeg` 获取。
+
+```powershell
+.\webui\web_grid\scripts\Publish-MonitorDiagnostic.ps1 -SourcePath camera-local/40159941 -Fps 60
+```
+
+在另一个终端首次启动诊断用的 WebGrid。在 B 上打开 `http://192.168.0.20:8765/` 并开始观看。
+如果 8765 已有 WebGrid 实例，请在实验空闲时重启该实例以应用播放地址。
+
+```powershell
+$env:BCIMI_WEBGRID_WHEP_PATH = '/media/camera-local/40159941/whep'
+$env:BCIMI_WEBGRID_LAN_WHEP_PATH = '/media/camera-local/40159941-diagnostic/whep'
+$env:BCIMI_WEBGRID_LAN_NETWORK = '192.168.0.0/24'
+uv run webgrid --dashboard --dashboard-host 0.0.0.0
+```
+
+第一轮结束后，在诊断流的终端按 Ctrl+C，再把 `-Fps 60` 改为 `-Fps 328` 重跑。WebGrid
+沿用同一个播放地址，B 可以停止后重新开始观看。两轮均使用 720×540、H.264 和默认 16 Mb/s
+目标码率。如需改变目标码率，给两轮传入相同的 `-BitrateKbps` 值。`-Fps` 设置诊断流发给浏览器的帧率，
+相机采集和录制继续使用原来的设置。进行 328 fps 测试时，请用高帧率相机原始流作为输入。
+
+用同一台 B、同一浏览器和同一网络，每轮记录至少 30 秒。对照接收帧率、实际接收码率、
+解码帧率、冻结次数和浏览器 CPU 占用。如果高帧率那轮的实际接收帧率未达到设定值，先检查
+A 的 FFmpeg 是否能实时发布诊断流。
+
+### 带 HTTPS 网关的局域网部署
+
+局域网部署时，使用带访问控制的同源 HTTPS 代理。以下 Caddy 片段保留 `/media` 会话地址，只转发该路视频的
+WHEP 请求。实际使用时在入口应用现有身份验证和访问控制，观看者与实验操作员分别授权。
+
+```caddyfile
+https://localhost {
+    tls internal
+    @monitor path /media/webgrid/whep /media/webgrid/whep/*
+    handle @monitor {
+        uri strip_prefix /media
+        reverse_proxy 127.0.0.1:8889 {
+            header_down Location ^/ /media/
+        }
+    }
+    handle {
+        reverse_proxy 127.0.0.1:8765 {
+            flush_interval -1
+        }
+    }
+}
+```
+
+MediaMTX 的 WebRTC HTTP 信令端口默认为 `8889`，媒体默认使用 `8189/udp`。
+为远端浏览器配置可达的媒体地址，例如在 `webrtcAdditionalHosts` 中填写实验机的局域网地址，
+并验证该 UDP 端口可达。HTTPS 代理只处理信令。用真实监控源和另一台机器验证首次出画、停流与重连。
+
+仓库内的播放器基于 [MediaMTX v1.22.1 的 reader.js](https://github.com/bluenviron/mediamtx/blob/v1.22.1/internal/servers/webrtc/reader.js)，
+以 ES 模块加载，支持只协商视频以及关闭时释放 WHEP 会话。推荐先和同版本 MediaMTX 联调，升级时一起验证。
+播放器许可证随前端构建产物发布。 [反向代理文档](https://mediamtx.org/docs/features/expose-the-server-in-a-subfolder) · [网络与编码文档](https://mediamtx.org/docs/features/webrtc-specific-features)
 
 ## 约定
 
