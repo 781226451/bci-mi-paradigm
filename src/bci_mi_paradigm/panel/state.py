@@ -306,7 +306,7 @@ class Station:
             raise RuntimeError("按快照重跑：参数已锁定，只能启动或中止")
         return resolve(self.paradigm, self.families, [layer], base=draft)
 
-    def config_payload(self) -> dict[str, Any]:
+    def config_payload(self, *, read_only: bool = False) -> dict[str, Any]:
         """Form schema, the draft's values and sources, and panel flags."""
         draft = self.draft
         with self._cond:
@@ -340,7 +340,7 @@ class Station:
                 else None
             ),
             "busy": busy,
-            "control": self.control,
+            "control": self.control and not read_only,
             "options": {"serial_ports": serial_ports()},
         }
 
@@ -1014,17 +1014,17 @@ class Station:
         self._close_lsl_state(final_sample=True)
 
     # --- consumers (HTTP threads) ----------------------------------------
-    def snapshot(self) -> dict[str, Any]:
+    def snapshot(self, *, read_only: bool = False) -> dict[str, Any]:
         with self._cond:
-            return self._payload(0, self._logs_since(0)[0], reset=True)
+            return self._payload(0, self._logs_since(0)[0], reset=True, read_only=read_only)
 
-    def _payload(self, trials_sent: int, logs: list[str], *, reset: bool) -> dict[str, Any]:
+    def _payload(self, trials_sent: int, logs: list[str], *, reset: bool, read_only: bool) -> dict[str, Any]:
         """Build one message; caller holds the lock."""
         return {
             "reset": reset,
             "server_time": time.time(),
             "status": self._status,
-            "control": self.control,
+            "control": self.control and not read_only,
             "locked": self.locked,
             "paradigm": {
                 "name": self.paradigm.name,
@@ -1041,7 +1041,7 @@ class Station:
             "logs": logs,
         }
 
-    def stream(self, write: Callable[[bytes], None]) -> None:
+    def stream(self, write: Callable[[bytes], None], *, read_only: bool = False) -> None:
         """Feed one SSE client until the station closes or it disconnects."""
         version = -1
         trials_sent = 0
@@ -1072,7 +1072,7 @@ class Station:
                 key = self._lsl_change_key()
                 if self._version != version or newest != log_seq or key != lsl_key:
                     version = self._version
-                    payload = self._payload(trials_sent, lines, reset=first)
+                    payload = self._payload(trials_sent, lines, reset=first, read_only=read_only)
                     trials_sent = len(self._trials)
                     log_seq = newest
                     lsl_key = key

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib
+import json
 import re
 import urllib.error
 import urllib.request
@@ -61,6 +62,40 @@ def test_legacy_path_is_gone(station: Station) -> None:
     with pytest.raises(urllib.error.HTTPError) as info:
         _get(station, "/legacy")
     assert info.value.code == 404
+
+
+@pytest.mark.parametrize(
+    ("configured", "expected"),
+    [
+        (None, None),
+        ("/media/webgrid/whep", "/media/webgrid/whep"),
+        ("https://outside.example/webgrid/whep", None),
+        ("/media/webgrid/whep?token=test", None),
+    ],
+)
+def test_monitor_path_is_opt_in(monkeypatch, configured, expected) -> None:
+    if configured is None:
+        monkeypatch.delenv("BCIMI_WEBGRID_WHEP_PATH", raising=False)
+    else:
+        monkeypatch.setenv("BCIMI_WEBGRID_WHEP_PATH", configured)
+    board = make_station()
+    try:
+        status, _, body = _get(board, "/api/monitor")
+        assert status == 200
+        assert json.loads(body) == {"whep_path": expected}
+    finally:
+        board.close()
+
+
+def test_monitor_route_belongs_to_web_grid(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("BCIMI_WEBGRID_WHEP_PATH", "/media/webgrid/whep")
+    board = make_station("center_out")
+    try:
+        with pytest.raises(urllib.error.HTTPError) as info:
+            _get(board, "/api/monitor")
+        assert info.value.code == 404
+    finally:
+        board.close()
 
 
 def test_app_path_redirects_to_root(station: Station) -> None:
