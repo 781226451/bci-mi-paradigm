@@ -52,6 +52,7 @@ class WebGridParadigm:
             "required_button": REQUIRED_BUTTON,
             # ``target.row`` / ``target.col`` in the samples count from 0.
             "grid_index_base": 0,
+            "event_clock": "psychopy_monotonic",
         }
 
     def describe(self, config: BaseConfig) -> str:

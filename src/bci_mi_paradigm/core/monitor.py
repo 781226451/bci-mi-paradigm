@@ -61,7 +61,9 @@ class SessionMonitor(Protocol):
 
     def cursor(self, x_px: float, y_px: float, fps: float | None = None) -> None: ...
 
-    def add_trial(self, row: dict[str, Any]) -> None: ...
+    def add_trial(self, row: dict[str, Any], **fields: Any) -> None:
+        """Publish the result and any associated live state together."""
+        ...
 
     def set_blocks(self, blocks: list[dict[str, Any]]) -> None: ...
 
@@ -88,7 +90,7 @@ class NullMonitor:
     def cursor(self, x_px: float, y_px: float, fps: float | None = None) -> None:
         return None
 
-    def add_trial(self, row: dict[str, Any]) -> None:
+    def add_trial(self, row: dict[str, Any], **fields: Any) -> None:
         return None
 
     def set_blocks(self, blocks: list[dict[str, Any]]) -> None:

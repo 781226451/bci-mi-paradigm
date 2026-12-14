@@ -23,6 +23,7 @@ from ...core.i18n import Strings
 from ...core.monitor import NullMonitor, SessionMonitor
 from ...presentation.themes import get_theme
 from ...presentation.window import create_window, window_state
+from ...recording.lsl import pylsl
 from ...recording.recorder import startup_stage
 from ...velocity_inputs.base import VelocitySourceLost
 from ...velocity_inputs.router import InputReader
@@ -40,6 +41,18 @@ UI_SCALE_RANGE = (0.65, 2.2)
 REFERENCE_SIZE = (1280, 800)
 AUTO_EXIT_DELAY_S = 2.5
 CENTERING_TIMEOUT_S = 10.0
+
+
+def _sample_lsl_clocks() -> dict[str, float]:
+    """Bracket the experiment clock reading with readings of the LSL clock."""
+    before = pylsl.local_clock()
+    psychopy_s = core.getTime()
+    after = pylsl.local_clock()
+    return {
+        "psychopy_s": psychopy_s,
+        "lsl_s": (before + after) / 2,
+        "uncertainty_s": (after - before) / 2,
+    }
 
 
 class WebGridApp:
@@ -143,12 +156,18 @@ class WebGridApp:
         self.countdown_start = 0.0
         self._cursor_centered = False
         self._centering_started = 0.0
+        self._lsl_clock_start = (
+            _sample_lsl_clocks()
+            if recorder is not None and config.lsl_state and not isinstance(self.monitor, NullMonitor)
+            else None
+        )
 
         self.reporter.session_open(
             self._last_frame,
             psychopy_version=psychopy.__version__,
             python_version=platform.python_version(),
         )
+        self.monitor.update(phase="intro")
 
     # ------------------------------------------------------------------
     # public entry points
@@ -213,7 +232,7 @@ class WebGridApp:
             now = core.getTime()
             dt = min(0.1, max(0.0, now - self._last_frame))
             self._last_frame = now
-            self._publish(now, dt)
+            self._publish_panel(now, dt)
             keys = event.getKeys()
 
             if "escape" in keys or self.monitor.stop_requested:
@@ -288,6 +307,15 @@ class WebGridApp:
         self.state = "countdown"
         self._cursor_centered = False
         self._centering_started = now
+        self.monitor.update(
+            phase="countdown",
+            block=self.block,
+            trials_done=0,
+            target=None,
+            dwell_progress=0.0,
+            block_elapsed=None,
+            block_bps=None,
+        )
         logger.info(
             "block {}/{}: centring the cursor before the countdown",
             self.block,
@@ -383,6 +411,12 @@ class WebGridApp:
             return
         self.state = "rest"
         self._rest_until = now + self.cfg.block_rest
+        self.monitor.update(
+            phase="rest",
+            target=None,
+            dwell_progress=0.0,
+            block_elapsed=round(self.engine.elapsed(now), 2),
+        )
         logger.info("rest {} s before block {}", self.cfg.block_rest, self.block + 1)
         self.reporter.rest_start(now)
 
@@ -448,13 +482,19 @@ class WebGridApp:
             if misclick:
                 self.renderer.flash_miss(click.cell, click.time)
         if outcome.trial is not None:
-            self.reporter.trial(outcome.trial, block=self.block)
+            in_iti = self.engine.phase is Phase.ITI
+            self.reporter.trial(
+                outcome.trial,
+                block=self.block,
+                phase="iti" if in_iti else "run",
+                block_elapsed=round(self.engine.elapsed(outcome.trial.offset), 2),
+            )
             self.reporter.reward_trial(
                 outcome.trial.offset, outcome.trial, block=self.block
             )
             if (
                 self.cfg.iti > 0
-                and self.engine.phase is Phase.ITI
+                and in_iti
                 and not self.engine.block_over(outcome.trial.offset)
             ):
                 self._log_iti_start(outcome.trial.offset)
@@ -473,6 +513,21 @@ class WebGridApp:
         if target is None:
             return
         self.engine.retime_onset(flip_time)
+        self.monitor.update(
+            phase="run",
+            block=self.block,
+            trials_done=self.engine.stats.attempts,
+            target={
+                "row": target.cell.row,
+                "col": target.cell.col,
+                "label": target.cell.label,
+                "button": target.required_button,
+                "index": target.index,
+                "onset_s": flip_time,
+            },
+            dwell_progress=0.0,
+            block_elapsed=round(self.engine.elapsed(flip_time), 2),
+        )
         logger.debug(
             "block {} target {} onset cell={} button={} t={:.4f}",
             self.block,
@@ -491,38 +546,19 @@ class WebGridApp:
     # ------------------------------------------------------------------
     # live monitor
     # ------------------------------------------------------------------
-    def _publish(self, now: float, dt: float) -> None:
-        """Push the current state to the panel (cheap; rate limited)."""
+    def _publish_panel(self, now: float, dt: float) -> None:
+        """Refresh continuous panel telemetry shared with the LSL snapshots."""
         if dt > 0:
             self._fps = 0.9 * self._fps + 0.1 / dt if self._fps else 1 / dt
         if now < self._next_publish:
             return
         self._next_publish = now + self.PUBLISH_INTERVAL
         engine = self.engine
-        phase = self.state
-        if phase == "run" and engine.phase is Phase.ITI:
-            phase = "iti"
-        target = engine.target
-        target_info = (
-            {
-                "row": target.cell.row,
-                "col": target.cell.col,
-                "label": target.cell.label,
-                "button": target.required_button,
-                "index": target.index,
-            }
-            if target is not None and phase in ("run", "iti")
-            else None
-        )
         block_elapsed = (
             engine.elapsed(now) if engine.session_start is not None else None
         )
         flash_until = self.renderer.cursor_flash_until
         self.monitor.update(
-            phase=phase,
-            block=self.block,
-            trials_done=engine.stats.attempts,
-            target=target_info,
             dwell_progress=round(engine.dwell_progress, 3),
             block_elapsed=(
                 round(block_elapsed, 2) if block_elapsed is not None else None
@@ -535,7 +571,6 @@ class WebGridApp:
             flash_until=(
                 time.time() + (flash_until - now) if flash_until > now else None
             ),
-            aborted=engine.aborted and self.state == "done",
         )
         self.monitor.cursor(*self.input.cursor_px, fps=self._fps)
 
@@ -570,10 +605,24 @@ class WebGridApp:
         )
         if aborted:
             summary["aborted"] = True
+        if self._lsl_clock_start is not None:
+            summary["lsl_clock_alignment"] = {
+                "start": self._lsl_clock_start,
+                "end": _sample_lsl_clocks(),
+            }
         self._summary = summary
         self._done_at = now
         self.state = "done"
-        self.reporter.session_end(now, summary, aborted=aborted)
+        self.reporter.session_end(
+            now,
+            summary,
+            aborted=aborted,
+            block=self.block,
+            trials_done=self.engine.stats.attempts,
+            block_elapsed=(
+                round(self.engine.elapsed(now), 2) if self.engine.session_start is not None else None
+            ),
+        )
         logger.info(
             "session {}: blocks={}/{} attempts={} hits={} misclicks={} bps={:.3f}",
             "aborted" if aborted else "finished",

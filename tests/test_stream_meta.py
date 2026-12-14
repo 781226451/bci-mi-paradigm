@@ -50,7 +50,11 @@ def test_web_grid_metadata_holds_the_session_and_the_condition() -> None:
         assert key not in condition
 
     assert meta["state_rate"] == config.lsl_state_rate
-    assert meta["paradigm"] == {"required_button": 1, "grid_index_base": 0}
+    assert meta["paradigm"] == {
+        "required_button": 1,
+        "grid_index_base": 0,
+        "event_clock": "psychopy_monotonic",
+    }
 
 
 def test_condition_follows_the_stream_flag_of_each_declaration() -> None:

@@ -317,7 +317,9 @@ uv run webgrid --lsl-state --lsl-state-stream MyRig --lsl-state-rate 20
 }
 ```
 
-样本里不带时间字段：每个样本的时刻用 LSL 自带的时间戳（`pull_sample()` 返回的第二个值，LabRecorder 也会写进 XDF）。它取自单调时钟，按推送顺序递增，LabRecorder 还会把它和 EEG 等其他流对齐到同一时间轴；需要墙上时钟时，看会话目录里 `events.csv` 的 `utc` 列。
+样本的发送时刻使用 LSL 自带的时间戳（`pull_sample()` 返回的第二个值，LabRecorder 也会写进 XDF）。LabRecorder 用流的时钟校正把样本与其他流对齐。Web Grid 的状态可额外携带 `target.onset_s`（目标翻帧）和 `last_trial.offset_s`（试次结束）。这两个值与 `events.csv` 的 `monotonic_s` 使用同一个 PsychoPy 时钟，流描述中的 `<event_clock>` 标明时钟来源。
+
+会话的 `summary.json` 在 `results.lsl_clock_alignment` 保存首尾的 PsychoPy 与 LSL 时钟配对。计算事件到首条快照的延迟时，先用配对将事件时间转到 LSL 时钟。如果分析使用了 XDF 流时钟校正，也给换算后的事件时间应用同一校正。墙上时钟见 `events.csv` 的 `utc` 列。
 
 #### 流 metadata（`desc`）
 

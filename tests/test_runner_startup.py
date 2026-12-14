@@ -72,13 +72,13 @@ def make_startup(monkeypatch, *, ready_after=1, countdown=0.3):
         draw_countdown=lambda now, pos: rendered.append((clock.flips, pos)),
     )
     app.reporter = Mock()
-    app.monitor = SimpleNamespace(stop_requested=False)
+    app.monitor = Mock(stop_requested=False)
     app.block = 1
     app._cursor_centered = False
     app._centering_started = 0.0
     app._exit = False
     app.countdown_start = 0.0
-    app._publish = lambda *args: None
+    app._publish_panel = lambda *args: None
 
     def begin_run(now):
         started.append((now, app.input.cursor_px))
@@ -215,7 +215,7 @@ def test_start_page_is_always_shown_before_countdown(monkeypatch):
     app.cfg = SimpleNamespace()
     app.state = "intro"
     app.monitor = SimpleNamespace(stop_requested=False)
-    app._publish = lambda *args: None
+    app._publish_panel = lambda *args: None
     app._last_frame = 0.0
     app._exit = False
 

@@ -249,7 +249,7 @@ class Reporter:
             return False
         return True
 
-    def trial(self, trial: TrialResult, *, block: int) -> None:
+    def trial(self, trial: TrialResult, *, block: int, phase: str, block_elapsed: float) -> None:
         self.monitor.add_trial(
             {
                 "block": block,
@@ -258,13 +258,19 @@ class Reporter:
                 "outcome": trial.outcome,
                 "reason": trial.reason,
                 "rt": round(trial.rt, 4),
+                "offset_s": trial.offset,
                 "misclicks": trial.misclicks,
                 "path_efficiency": (
                     round(trial.path_efficiency, 4)
                     if trial.path_efficiency is not None
                     else None
                 ),
-            }
+            },
+            phase=phase,
+            block=block,
+            trials_done=trial.index,
+            dwell_progress=0.0,
+            block_elapsed=block_elapsed,
         )
         logger.info(
             "block {} trial {}/{} {} cell={} rt={:.3f}s misclicks={}",
@@ -362,7 +368,16 @@ class Reporter:
         )
 
     # ------------------------------------------------------------------
-    def session_end(self, now: float, summary: dict[str, Any], *, aborted: bool) -> None:
+    def session_end(
+        self,
+        now: float,
+        summary: dict[str, Any],
+        *,
+        aborted: bool,
+        block: int,
+        trials_done: int,
+        block_elapsed: float | None,
+    ) -> None:
         self.reward_system.close(aborted=aborted)
         summary["reward"] = self.reward_system.state().as_dict()
         if self.rec is not None:
@@ -382,7 +397,11 @@ class Reporter:
         self.monitor.update(
             phase="done",
             aborted=bool(aborted),
+            block=block,
+            trials_done=trials_done,
             target=None,
+            dwell_progress=0.0,
+            block_elapsed=block_elapsed,
             session_summary={
                 key: summary[key]
                 for key in (

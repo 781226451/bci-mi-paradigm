@@ -871,7 +871,7 @@ class Station:
                 self._session["fps"] = round(fps, 1)
             self._bump()
 
-    def _view_trial(self, run_id: int, row: dict[str, Any]) -> None:
+    def _view_trial(self, run_id: int, row: dict[str, Any], **fields: Any) -> None:
         with self._cond:
             if not self._owns(run_id):
                 return
@@ -883,6 +883,7 @@ class Station:
             else:
                 self._lsl_counts["timeouts"] += 1
             self._lsl_counts["misclicks"] += int(row.get("misclicks") or 0)
+            self._session.update(fields)
             self._bump()
 
     def _view_blocks(self, run_id: int, blocks: list[dict[str, Any]]) -> None:
@@ -1135,8 +1136,8 @@ class SessionView:
     def cursor(self, x_px: float, y_px: float, fps: float | None = None) -> None:
         self._station._view_cursor(self._run_id, x_px, y_px, fps)
 
-    def add_trial(self, row: dict[str, Any]) -> None:
-        self._station._view_trial(self._run_id, row)
+    def add_trial(self, row: dict[str, Any], **fields: Any) -> None:
+        self._station._view_trial(self._run_id, row, **fields)
 
     def set_blocks(self, blocks: list[dict[str, Any]]) -> None:
         self._station._view_blocks(self._run_id, blocks)

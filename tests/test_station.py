@@ -1045,6 +1045,80 @@ def test_final_sample_is_marked(station) -> None:
     station._end_run(station._current["id"], "finished")
 
 
+def test_web_grid_publishes_flipped_targets_and_complete_trial_progress(station, fake_lsl) -> None:
+    import random
+    from unittest.mock import Mock
+
+    from bci_mi_paradigm.paradigms.web_grid.geometry import Layout
+    from bci_mi_paradigm.paradigms.web_grid.reporting import Reporter
+    from bci_mi_paradigm.paradigms.web_grid.runner import WebGridApp
+    from bci_mi_paradigm.paradigms.web_grid.session import SessionEngine
+
+    resolved = make_resolved(
+        blocks=2, trials=2, countdown_seconds=0.0, iti=0.0,
+        selection="click", reward="off", lsl_state=True, lsl_state_rate=50.0,
+    )
+    run_id = _fake_run(station, resolved)
+    publisher = fake_lsl.instances[-1]
+    app = object.__new__(WebGridApp)
+    app.cfg = resolved.config
+    app.rec = None
+    app.monitor = SessionView(station, run_id)
+    app.layout = Layout.create(800, 600, app.cfg.rows, app.cfg.cols)
+    app._rng = random.Random(app.cfg.seed)
+    app.engine = SessionEngine(app.cfg, app.layout, app._rng)
+    app.reporter = Reporter(app.cfg, app.layout, monitor=app.monitor)
+    app.renderer = Mock(cursor_flash_until=0.0)
+    app.input = Mock(cursor_px=(0.0, 0.0))
+    app.win = Mock()
+    app.block = 1
+    app._block_results = []
+    app._block_stats = []
+    app._finalized = False
+    app._next_publish = 0.0
+    app._fps = 0.0
+    app._lsl_clock_start = None
+
+    app._begin_countdown(10.0)
+    for block in (1, 2):
+        start = 10.0 * block
+        if block == 2:
+            app._next_block(start)
+        app._start_countdown(start)
+        app._publish_panel(start, 0.02)
+        pending = publisher.snapshot()
+        assert pending["phase"] == "countdown"
+        assert pending["block"] == block and pending["trial"] == 0
+        assert pending["target"] is None
+
+        for index in (1, 2):
+            onset = start + (index - 1) + 0.125
+            offset = onset + 0.125
+            app.win.flip.return_value = onset
+            app._run_frame(onset - 0.025)
+            active = publisher.snapshot()
+            assert active["phase"] == "run"
+            assert active["block"] == block and active["trial"] == index - 1
+            assert active["target"]["index"] == index
+            assert active["target"]["onset_s"] == onset
+            target = app.engine.target
+            app.input.read.return_value = (*target.centre_px, [target.required_button])
+            app._run_frame(offset)
+
+            finished = (block, index) == (2, 2)
+            result = publisher.final if finished else publisher.snapshot()
+            assert result["phase"] == ("done" if finished else "rest" if index == 2 else "iti")
+            assert result["final"] is finished
+            assert result["trial"] == result["last_trial"]["trial"] == index
+            assert result["block"] == result["last_trial"]["block"] == block
+            assert result["last_trial"]["offset_s"] == offset
+            assert result["hits"] == (block - 1) * 2 + index
+            assert result["target"] == (active["target"] if index == 1 else None)
+
+    assert publisher.rate == 50.0
+    station._end_run(run_id, "finished")
+
+
 def test_sse_delivers_runs_and_trials(station) -> None:
     messages: list[dict] = []
     ready = threading.Event()
