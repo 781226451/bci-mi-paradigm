@@ -14,11 +14,20 @@ A paradigm owns:
 
 from __future__ import annotations
 
+from dataclasses import dataclass, field
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
 
 from .config import BaseConfig
+from .monitor import SessionMonitor
+
+
+@dataclass(frozen=True)
+class ExperimentResult:
+    aborted: bool = False
+    duration_s: float | None = None
+    metrics: Mapping[str, Any] = field(default_factory=dict)
 
 
 @runtime_checkable
@@ -46,12 +55,7 @@ class Paradigm(Protocol):
     """
 
     trial_fields: Sequence[str]
-    """Extra ``trials.csv`` columns this paradigm writes (after the shared ones).
-
-    The live panel also reads two keys from these rows when they exist:
-    ``outcome`` (``"hit"`` counts as a hit, anything else as a timeout) and
-    ``misclicks`` (added to the running error count).
-    """
+    """Extra CSV trial columns after the shared ones."""
 
     webui_package: str
     """Importable package whose ``static/`` directory holds this paradigm's UI.
@@ -78,8 +82,8 @@ class Paradigm(Protocol):
         self,
         config: BaseConfig,
         recorder: Any,
-        monitor: Any = None,
-    ) -> dict[str, Any]:
+        monitor: SessionMonitor,
+    ) -> ExperimentResult:
         """Run one session and return its summary."""
 
     def preview(self, config: BaseConfig, path: Path) -> Path:

@@ -22,6 +22,11 @@ from .session import ClickEvent, Target, TrialResult
 from .settings import TRIAL_FIELDS
 
 
+def result_metrics(summary: dict[str, Any]) -> dict[str, Any]:
+    keys = ('attempts', 'hits', 'timeouts', 'misclicks', 'bps')
+    return {key: summary[key] for key in keys}
+
+
 def trial_row(trial: TrialResult) -> dict[str, Any]:
     """The paradigm's ``trials.csv`` columns for one finished trial."""
     return {
@@ -72,6 +77,8 @@ class Reporter:
                     "trial_fields=<paradigm>.trial_fields"
                 )
         self.monitor = monitor or NullMonitor()
+        self._trial_counts = {"attempts": 0, "hits": 0, "timeouts": 0, "misclicks": 0}
+
         # The result of the session's last trial: published with phase=done
         # by session_end, so the final sample carries it.
         self._held_trial: dict[str, Any] | None = None
@@ -88,15 +95,17 @@ class Reporter:
                 validate_configured_magnitude=reward_backend is not None,
             )
             self.monitor.update(
-                reward_mode=backend.device_id,
-                reward_policy=config.reward_policy,
-                reward_count=0,
-                reward_total=0,
-                reward_dispatched=0,
-                reward_simulated=0,
-                reward_unit=backend.capabilities.unit,
-                reward_errors=0,
-                reward_dropped=0,
+                metrics={
+                    'reward_mode': backend.device_id,
+                    'reward_policy': config.reward_policy,
+                    'reward_count': 0,
+                    'reward_total': 0,
+                    'reward_dispatched': 0,
+                    'reward_simulated': 0,
+                    'reward_unit': backend.capabilities.unit,
+                    'reward_errors': 0,
+                    'reward_dropped': 0,
+                },
             )
         except BaseException:
             if reward_backend is None:
@@ -118,17 +127,15 @@ class Reporter:
             detail={"psychopy": psychopy_version, "python": python_version},
         )
         self.monitor.update(
-            subject=self.cfg.subject,
-            session_id=self.rec.session_id if self.rec else self.cfg.session_id,
-            data_dir=str(self.rec.dir) if self.rec else "",
-            config=self.cfg.to_dict(),
-            grid={
-                "rows": self.layout.rows,
-                "cols": self.layout.cols,
-                "left": self.layout.left,
-                "top": self.layout.top,
-                "pitch": self.layout.pitch,
-                "line": self.layout.line,
+            state={
+                'grid': {
+                    "rows": self.layout.rows,
+                    "cols": self.layout.cols,
+                    "left": self.layout.left,
+                    "top": self.layout.top,
+                    "pitch": self.layout.pitch,
+                    "line": self.layout.line,
+                },
             },
         )
 
@@ -261,6 +268,10 @@ class Reporter:
         is over) or ``done`` (the session is over: the result is held for
         :meth:`session_end`, which publishes it with the final sample).
         """
+        self._trial_counts["attempts"] += 1
+        self._trial_counts["hits"] += int(trial.outcome == "hit")
+        self._trial_counts["timeouts"] += int(trial.outcome == "timeout")
+        self._trial_counts["misclicks"] += trial.misclicks
         row = {
             "block": block,
             "trial": trial.index,
@@ -281,12 +292,17 @@ class Reporter:
         else:
             self.monitor.add_trial(
                 row,
-                phase=next_phase,
-                block=block,
-                trials_done=trial.index,
-                dwell_progress=0.0,
-                block_elapsed=block_elapsed,
-                **({} if next_phase == "iti" else {"target": None}),
+                state={
+                    'phase': next_phase,
+                    'dwell_progress': 0.0,
+                    **({"target": None} if next_phase != "iti" else {}),
+                },
+                progress={
+                    'block': block,
+                    'trials_done': trial.index,
+                    'block_elapsed': block_elapsed,
+                },
+                metrics={**self._trial_counts},
             )
         logger.info(
             "block {} trial {}/{} {} cell={} rt={:.3f}s misclicks={}",
@@ -373,14 +389,16 @@ class Reporter:
 
     def _reward_state(self, state: RewardState) -> None:
         self.monitor.update(
-            reward_mode=self.reward_system.device_id,
-            reward_count=state.accepted,
-            reward_total=state.total,
-            reward_dispatched=state.dispatched,
-            reward_simulated=state.simulated,
-            reward_errors=state.errors,
-            reward_dropped=state.dropped,
-            reward_unit=state.unit,
+            metrics={
+                'reward_mode': self.reward_system.device_id,
+                'reward_count': state.accepted,
+                'reward_total': state.total,
+                'reward_dispatched': state.dispatched,
+                'reward_simulated': state.simulated,
+                'reward_errors': state.errors,
+                'reward_dropped': state.dropped,
+                'reward_unit': state.unit,
+            },
         )
 
     # ------------------------------------------------------------------
@@ -393,30 +411,19 @@ class Reporter:
         block: int,
         trials_done: int,
         block_elapsed: float | None,
+        publish_end: bool = True,
     ) -> None:
-        # phase=done tells the web panel that the session is over; it closes
-        # the LSL state stream with a final sample in the same step.  It goes
-        # first, so the last result is not held back by the reward backend
-        # draining its queue or by the files written below, and it carries
-        # that result: the final sample is the only one that shows it.
-        state = {
-            "phase": "done",
-            "aborted": bool(aborted),
-            "block": block,
-            "trials_done": trials_done,
-            "target": None,
-            "dwell_progress": 0.0,
-            "block_elapsed": block_elapsed,
-            "session_summary": {
-                key: summary[key]
-                for key in ("attempts", "hits", "misclicks", "timeouts", "bps", "duration_s")
-            },
-        }
+        # Publish the held trial and end screen together before draining rewards.
         held, self._held_trial = self._held_trial, None
-        if held is not None:
-            self.monitor.add_trial(held, **state)
-        else:
-            self.monitor.update(**state)
+        progress = {"block": block, "trials_done": trials_done, "block_elapsed": block_elapsed}
+        metrics = {**result_metrics(summary), "duration_s": summary["duration_s"]}
+        if publish_end:
+            self.monitor.complete(
+                held, state={"phase": "done", "target": None, "dwell_progress": 0.0},
+                progress=progress, metrics=metrics, aborted=aborted,
+            )
+        elif held is not None:
+            self.monitor.add_trial(held, progress=progress, metrics=metrics)
         self.reward_system.close(aborted=aborted)
         summary["reward"] = self.reward_system.state().as_dict()
         if self.rec is not None:

@@ -367,8 +367,8 @@ def test_panel_selects_serial_with_startup_settings(
     try:
         form = _get(board, "/api/config")
         assert form["devices"]["reward"] == {"serial": startup, mode: {}}
-        assert board.controller.reward_status()["kind"] == mode
-        assert board.controller.reward_status()["params"] == {}
+        assert board.snapshot()["reward_device"]["kind"] == mode
+        assert board.snapshot()["reward_device"]["params"] == {}
 
         payload: dict[str, Any] = {"values": {"reward": "serial"}}
         status, result = _post(board, "/api/reward/test", payload)
@@ -402,7 +402,7 @@ def test_panel_merges_partial_reward_overrides(monkeypatch: pytest.MonkeyPatch) 
 
     monkeypatch.setattr("bci_mi_paradigm.reward.sink._open_serial", open_serial)
     try:
-        assert board.controller.reward_status()["params"] == startup
+        assert board.snapshot()["reward_device"]["params"] == startup
         assert board.reward_self_test({})["params"] == startup
 
         payload = {"devices": serial_devices(port="COM9")}
@@ -412,10 +412,10 @@ def test_panel_merges_partial_reward_overrides(monkeypatch: pytest.MonkeyPatch) 
         effective = {**startup, "port": "COM9"}
         assert result["params"] == effective
         # The self-test does not change the draft ...
-        assert board.controller.reward_status()["params"] == startup
+        assert board.snapshot()["reward_device"]["params"] == startup
         # ... a start request does: the queued run becomes the draft.
         assert board.start(payload)["config"]["reward_devices"]["serial"] == effective
-        assert board.controller.reward_status()["params"] == effective
+        assert board.snapshot()["reward_device"]["params"] == effective
     finally:
         board.close()
 
@@ -595,7 +595,7 @@ def test_reward_self_test_reports_a_closed_port(monkeypatch: pytest.MonkeyPatch)
         status, payload = _post(board, "/api/reward/test", {"values": {"reward": "serial"}})
         assert status == 400
         assert "COM42" in payload["error"]
-        assert "COM42" in (board.controller.reward_status()["error"] or "")
+        assert "COM42" in (board.snapshot()["reward_device"]["error"] or "")
     finally:
         board.close()
 
@@ -706,7 +706,7 @@ def test_panel_validates_device_dialog_without_opening_hardware(
     assert status == 200
     assert body["reward"] == {"kind": "serial", "params": {"port": "COM3", "baud": 115200, "pin": 8}}
     open_serial.assert_not_called()
-    assert not station.controller._pending
+    assert station.snapshot()["status"] == "idle"
     assert station.draft.config.device("reward")["pin"] == 13
 
 
@@ -774,7 +774,7 @@ def test_device_rule_checks_effective_parameters_before_opening_hardware(
         assert status == 400
         assert result["field"] == "reward_devices.validated_pellet.baud"
         assert len(calls) == checked
-        assert not board.controller._pending
+        assert board.snapshot()["status"] == "idle"
         factory.assert_not_called()
 
         status, result = _post(board, dialog, fixed)

@@ -87,7 +87,7 @@ test("a short demo run completes and fills the tables", async ({ page }) => {
   const bps = Number(bpsText);
   const state = await page.evaluate(async () => (await fetch("/api/state")).json());
   expect(bps).toBeGreaterThan(0);
-  expect(Math.abs(bps - state.state.block_bps)).toBeLessThan(0.05);
+  expect(Math.abs(bps - state.metrics.block_bps)).toBeLessThan(0.05);
 });
 
 test("a rejected start keeps the form usable and shows the error", async ({ page }) => {
@@ -160,13 +160,13 @@ for (const gapMs of [5, 150]) {
   await page.waitForTimeout(gapMs);
   await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
 
-  const state = async () => (await (await request.get("/api/state")).json()).state;
+  const startup = async () => (await (await request.get("/api/state")).json()).startup;
   const confirm = page.getByText("暂无客户端连接状态流");
   const enter = page.getByRole("button", { name: "进入范式" });
-  await expect.poll(async () => (await state()).await).toBe("paradigm"); // step 2 passed once
+  await expect.poll(async () => (await startup()).await).toBe("paradigm"); // step 2 passed once
   await expect(enter).toBeVisible();
   await page.waitForTimeout(300); // time for a dialog opened by the second click to show
-  expect((await state()).await).toBe("paradigm"); // still waiting at step 3: not entered
+  expect((await startup()).await).toBe("paradigm"); // still waiting at step 3: not entered
   await expect(page.locator(".n-alert", { hasText: "操作失败" })).toHaveCount(0);
   if (!(await confirm.isVisible())) {
     await enter.click(); // the second click was ignored: ask by hand
@@ -177,13 +177,13 @@ for (const gapMs of [5, 150]) {
   await page.getByRole("button", { name: "取消" }).click();
   await expect(confirm).toBeHidden();
   await expect(enter).toBeVisible();
-  expect((await state()).await).toBe("paradigm");
+  expect((await startup()).await).toBe("paradigm");
   await enter.click();
   await expect(confirm).toBeVisible();
   await page.getByRole("button", { name: "仍要进入" }).click();
   await expect(enter).toHaveCount(0);
-  await expect.poll(async () => (await state()).await ?? null).toBeNull();
-  expect((await state()).phase).not.toBe("ready");
+  await expect.poll(async () => (await startup()).await ?? null).toBeNull();
+  expect((await startup()).phase).not.toBe("ready");
 
   await stopCurrentRun(request);
   await expect(page.getByRole("button", { name: "启动实验" })).toBeEnabled({ timeout: 30_000 });
@@ -285,12 +285,12 @@ test("a double click on 进入范式 with no LSL client keeps the confirmation o
   const confirm = page.getByText("暂无客户端连接状态流");
   await page.waitForTimeout(400);
   await expect(confirm).toBeVisible();
-  const state = async () => (await (await request.get("/api/state")).json()).state;
-  expect((await state()).await).toBe("paradigm");
+  const startup = async () => (await (await request.get("/api/state")).json()).startup;
+  expect((await startup()).await).toBe("paradigm");
 
   // Esc still closes it, and the run keeps waiting at step 3.
   await page.keyboard.press("Escape");
   await expect(confirm).toBeHidden();
-  expect((await state()).await).toBe("paradigm");
+  expect((await startup()).await).toBe("paradigm");
   await expect(enter).toBeVisible();
 });

@@ -7,7 +7,7 @@ import { station } from "@/stores/station";
 export function useBlockMetrics() {
   /** Wall-clock block time, extrapolated between SSE messages while it runs. */
   const elapsed = computed(() => {
-    const base = station.state.block_elapsed;
+    const base = station.progress.block_elapsed;
     if (base === null || base === undefined) {
       return null;
     }

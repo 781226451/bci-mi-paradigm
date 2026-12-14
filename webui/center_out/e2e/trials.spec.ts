@@ -6,20 +6,19 @@ import { expect, test } from "@playwright/test";
 
 const payload = {
   reset: true,
-  run_id: "00000000-0000-4000-8000-000000000001",
-  version: 1,
   server_time: Date.now() / 1000,
   status: "running",
   control: true,
   locked: false,
+  run_id: "00000000-0000-4000-8000-000000000001",
+  session_id: "e2e",
+  version: 1,
+  startup: { phase: "entering", await: null, await_since: null, streams_open: true },
+  config: { blocks: 1, trials: 8, target_count: 8, max_seconds: 0, reward: "test", reward_devices: {} },
+  progress: { block: 1, trials_done: 1, block_elapsed: 4 },
+  metrics: { reward_count: 0, reward_total: 0 },
   state: {
     phase: "run",
-    block: 1,
-    trials_done: 1,
-    block_elapsed: 4,
-    config: { blocks: 1, trials: 8, target_count: 8, max_seconds: 0, reward: "test", reward_devices: {} },
-    reward_count: 0,
-    reward_total: 0,
   },
   trial_offset: 0,
   trials: [

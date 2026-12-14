@@ -15,6 +15,9 @@ from bci_mi_paradigm.core.config_resolve import ResolvedConfig
 from bci_mi_paradigm.panel import PanelServer
 from bci_mi_paradigm.panel.schema import config_payload
 from bci_mi_paradigm.app.station import Station
+from bci_mi_paradigm.app.run_controller import RunOutcome
+from bci_mi_paradigm.app.run_state import RunRequest, SessionView
+from uuid import uuid4
 
 
 def make_resolved(paradigm: str = "web_grid", **overrides: Any) -> ResolvedConfig:
@@ -35,6 +38,7 @@ class StationHarness(Station):
 
     def __init__(self, *, host: str = "127.0.0.1", **kwargs: Any) -> None:
         super().__init__(**kwargs)
+        self.base = kwargs['base']
         self._test_host = host
         self._panel = None
 
@@ -72,13 +76,33 @@ def make_station(paradigm: str = "web_grid", host: str = "127.0.0.1", **kwargs: 
 def queue_run(station: Any, resolved: ResolvedConfig | None = None, source: str = "test") -> str:
     if resolved is None:
         return station.start({}, manual=source != "cli")["run_id"]
-    station._check_stream_metadata(resolved)
-    _, version = station.controller._draft_state()
-    return station.controller.submit(resolved, source, version)
+    from bci_mi_paradigm.recording.stream_meta import check_state_metadata
+
+    if resolved.config.lsl_state:
+        check_state_metadata(station.paradigm, resolved.config, station.families)
+    _, version, _ = station.controller.draft_state()
+    request = RunRequest(
+        str(uuid4()), resolved, source != "cli", resolved.config.to_dict(),
+        dict(resolved.paradigm.progress(resolved.config)),
+    )
+    station.controller.submit(request, version, commit_draft=not station.locked)
+    return request.run_id
 
 
 def begin_run(station: Any, resolved: Any = None, source: str = "test") -> str:
     queue_run(station, resolved, source)
     request = station.controller.acquire()
     assert request is not None
-    return request[2]
+    return request[0].run_id
+
+
+def current_view(station: Station) -> SessionView:
+    run = station.controller._run
+    assert run is not None
+    return SessionView(station.controller, run)
+
+
+def finish_run(station: Station, run_id: str, status: str, *, summary=None, error=None) -> None:
+    metrics = dict(summary or {})
+    duration = metrics.pop("duration_s", None)
+    station.controller.finish(run_id, RunOutcome(status, error, duration, metrics))

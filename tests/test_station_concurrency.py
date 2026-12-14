@@ -5,26 +5,23 @@ import threading
 
 import pytest
 
-from bci_mi_paradigm.app.run_controller import SessionView
+from bci_mi_paradigm.app.run_state import SessionView
 from bci_mi_paradigm.panel.log_buffer import LogBuffer
 from bci_mi_paradigm.panel.sse import stream
 
-from conftest import begin_run, make_station
+from conftest import current_view, finish_run, begin_run, make_station
 
 
-def test_claim_is_busy_before_the_run_loop_can_proceed(monkeypatch):
+def test_claim_is_busy_before_the_run_loop_can_proceed():
     station = make_station()
     claimed, release = threading.Event(), threading.Event()
-    original = type(station.paradigm).describe
-
-    def describe(paradigm, config):
+    def acquire():
+        station.controller.acquire()
         claimed.set()
         assert release.wait(5)
-        return original(paradigm, config)
 
-    monkeypatch.setattr(type(station.paradigm), "describe", describe)
     station.start({})
-    worker = threading.Thread(target=station.controller.acquire)
+    worker = threading.Thread(target=acquire)
     worker.start()
     try:
         assert claimed.wait(5)
@@ -79,10 +76,12 @@ def test_slow_port_enumeration_does_not_hold_up_a_run(monkeypatch):
     query.start()
     try:
         assert enumerating.wait(5)
-        view = SessionView(station.controller, begin_run(station))
-        view.cursor(12, 34)
+        begin_run(station)
+        view = current_view(station)
+        view.enter()
+        view.update(state={"cursor": (12, 34)})
         assert station.snapshot()["state"]["cursor"] == (12, 34)
-        assert station.stop(view._run_id)
+        assert station.stop(view.run_id)
         assert view.stop_requested
     finally:
         release.set()
@@ -97,7 +96,8 @@ def test_sse_resets_the_trial_offset_when_the_run_changes(monkeypatch):
     logs = LogBuffer()
     closed = threading.Event()
     run_id = begin_run(station)
-    view = SessionView(station.controller, run_id)
+    view = current_view(station)
+    view.enter()
     view.add_trial({"trial": 1})
     view.add_trial({"trial": 2})
     logs.append("first")
@@ -106,8 +106,10 @@ def test_sse_resets_the_trial_offset_when_the_run_changes(monkeypatch):
         frame = json.loads(message.removeprefix(b"data: "))
         received.append(frame)
         if len(received) == 1:
-            station.controller.finish(run_id, "finished")
-            next_view = SessionView(station.controller, begin_run(station))
+            finish_run(station, run_id, "finished")
+            begin_run(station)
+            next_view = current_view(station)
+            next_view.enter()
             next_view.add_trial({"trial": 1, "score": 8})
             logs.append("second")
         else:
@@ -141,5 +143,28 @@ def test_pending_cancel_and_late_commands_are_bound_to_run_id():
             station.advance(first, "streams")
         assert station.snapshot()["run_id"] == second
         assert station.snapshot()["status"] == "pending"
+    finally:
+        station.close()
+
+def test_late_producer_cannot_write_to_another_run():
+    station = make_station()
+    try:
+        first = begin_run(station, source="cli")
+        old = current_view(station)
+        assert old.enter()
+        old.complete({"score": 1})
+        finish_run(station, first, "finished")
+        second = begin_run(station, source="cli")
+        current = current_view(station)
+        assert current.enter()
+        version = station.snapshot()["version"]
+        old.update(state={"phase": "late"})
+        old.add_trial({"score": 9})
+        old.complete()
+        finish_run(station, first, "failed")
+        assert station.snapshot()["run_id"] == second
+        assert station.snapshot()["version"] == version
+        assert station.snapshot()["trials"] == []
+        assert len(station.snapshot()["runs"]) == 1
     finally:
         station.close()

@@ -30,6 +30,7 @@ const STARTING_MESSAGE = "正在启动实验，锁定配置…";
 export type ExportFormat = "experiment" | "device" | "session";
 
 interface ConfigStore {
+  paradigm: ConfigPayload["paradigm"] | null;
   loaded: boolean;
   groups: FormGroup[];
   families: Record<string, DeviceFamilySchema>;
@@ -56,6 +57,7 @@ interface ConfigStore {
 
 export const form = reactive<ConfigStore>({
   loaded: false,
+  paradigm: null,
   groups: [],
   families: {},
   draftValues: {},
@@ -96,7 +98,7 @@ watch(
   },
 );
 watch(
-  () => station.state.error,
+  () => station.runError,
   (error) => {
     if (error) {
       form.starting = false;
@@ -410,6 +412,7 @@ function setDeviceParamsRaw(family: string, kind: string, params: Record<string,
 }
 
 function applyConfig(data: ConfigPayload): void {
+  form.paradigm = data.paradigm;
   form.groups = data.schema.groups;
   form.families = data.schema.devices;
   form.draftValues = { ...data.values };
@@ -590,7 +593,7 @@ export async function startRun(): Promise<void> {
     // The session may have started (and the SSE status may already be
     // non-idle) before this HTTP response arrives. Do not leave a stale
     // "starting" banner in that case.
-    if (station.status !== "idle" || station.state.error) {
+    if (station.status !== "idle" || station.runError) {
       form.starting = false;
       form.message = "";
     } else {
@@ -610,7 +613,7 @@ export async function startRun(): Promise<void> {
 // configuration locked (step 2 opens the LSL streams) and once with the
 // streams open (step 3 enters the paradigm).  See docs/run-startup-gates.md.
 export function awaitingStep(): "streams" | "paradigm" | null {
-  return station.status === "starting" ? (station.state.await ?? null) : null;
+  return station.status === "starting" ? station.startup.await : null;
 }
 
 /** True when the server allowed the step (an error is shown otherwise). */

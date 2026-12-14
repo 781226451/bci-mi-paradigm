@@ -37,7 +37,7 @@ from bci_mi_paradigm.paradigms.center_out.session import (
 from bci_mi_paradigm.paradigms.center_out.settings import FORM_LAYOUT, TRIAL_FIELDS
 from bci_mi_paradigm.recording.recorder import SessionRecorder
 from bci_mi_paradigm.reward.sink import OffRewardBackend
-from conftest import begin_run, make_config, make_resolved, make_station
+from conftest import current_view, finish_run, begin_run, make_config, make_resolved, make_station
 
 FAMILIES = build_device_families()
 
@@ -231,7 +231,7 @@ def test_panel_uses_the_paradigm_config_and_schema() -> None:
         assert payload["editable"]["target_count"] is True
         assert payload["devices"]["reward"]["serial"]["port"] == "COM3"
         snapshot = station.snapshot()
-        assert snapshot["paradigm"]["name"] == "center_out"
+        assert snapshot["paradigm"] == "center_out"
         assert snapshot["status"] == "idle"
     finally:
         station.close()
@@ -241,8 +241,9 @@ def test_panel_start_resolves_center_out_edits() -> None:
     station = make_station("center_out")
     try:
         station.start({"values": {"target_count": 6, "angle_offset_deg": 30.0}})
-        resolved, source, _ = station.controller.acquire()  # noqa: SLF001
-        assert source == "web"
+        run_request, _ = station.controller.acquire()
+        resolved = run_request.resolved
+        assert run_request.manual
         assert isinstance(resolved.config, CenterOutConfig)
         assert resolved.config.target_count == 6
         assert resolved.sources["target_count"].text() == "webui"
@@ -270,16 +271,16 @@ def test_run_record_uses_paradigm_progress() -> None:
         assert "targets=4" in paradigm.describe(resolved.config)
         assert "trials/block=12" in paradigm.describe(resolved.config)
         run_id = begin_run(station, resolved, "test")
-        progress = station.snapshot()["state"]["progress"]
+        progress = station.snapshot()["plan"]
         assert progress == {
             "blocks": 1, "trials_per_block": 12, "target_count": 4, "ring_radius": 0.6,
         }
-        station.controller.finish(run_id, "finished", summary={})  # noqa: SLF001
+        finish_run(station, run_id, "finished", summary={})  # noqa: SLF001
         record = station.snapshot()["runs"][-1]  # noqa: SLF001
         assert record["paradigm"] == "center_out"
-        assert record["blocks"] == 1
-        assert record["trials_per_block"] == 12
-        assert record["target_count"] == 4
+        assert record["plan"]["blocks"] == 1
+        assert record["plan"]["trials_per_block"] == 12
+        assert record["plan"]["target_count"] == 4
         assert station.draft is resolved
     finally:
         station.close()
@@ -374,29 +375,18 @@ def test_example_config_round_trips() -> None:
         assert resolved.config.to_dict()[key] == value
 
 
-def test_lsl_snapshot_passes_the_paradigm_target_through() -> None:
+def test_center_out_reports_its_own_target_shape() -> None:
     station = make_station("center_out")
     try:
-        station.controller._session["target"] = {  # noqa: SLF001
-            "index": 2,
-            "target_index": 3,
-            "label": "T4",
-            "angle_deg": 135.0,
-            "x_px": -100.0,
-            "y_px": 100.0,
-            "active": True,
+        begin_run(station)
+        view = current_view(station)
+        assert view.enter()
+        target = {
+            "index": 2, "target_index": 3, "label": "T4",
+            "angle_deg": 135.0, "x_px": -100.0, "y_px": 100.0, "active": True,
         }
-        doc = station.controller.lsl_snapshot()
-        assert doc["schema"] == "bcimi.state/2"
-        meta = state_metadata(
-            station.paradigm, station.draft.config, build_device_families(), session_id=""
-        )
-        assert meta["session"]["paradigm"] == "center_out"
-        assert "target_count" in meta["condition"]
-        target = doc["target"]
-        assert target["target_index"] == 3
-        assert target["angle_deg"] == 135.0
-        assert target["label"] == "T4"
+        view.update(state={"target": target})
+        assert station.snapshot()["state"]["target"] == target
     finally:
         station.close()
 

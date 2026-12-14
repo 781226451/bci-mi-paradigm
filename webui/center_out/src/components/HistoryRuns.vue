@@ -2,6 +2,7 @@
 import { NEmpty, NTable } from "naive-ui";
 import { computed } from "vue";
 
+import { fmt } from "@/lib/format";
 import { station } from "@/stores/station";
 
 const rows = computed(() => [...station.runs].reverse());
@@ -26,6 +27,8 @@ function outcomeClass(run: (typeof station.runs)[number]): string {
         <th>Block×Trial</th>
         <th>目标数</th>
         <th>命中/尝试</th>
+        <th>平均 RT (s)</th>
+        <th>平均路径效率</th>
         <th>状态</th>
         <th>配置</th>
       </tr>
@@ -34,9 +37,11 @@ function outcomeClass(run: (typeof station.runs)[number]): string {
       <tr v-for="run in rows" :key="run.run_id">
         <td :title="run.run_id">{{ run.run_id.slice(0, 8) }}</td>
         <td>{{ run.subject }}</td>
-        <td>{{ run.blocks }} × {{ run.trials_per_block }}</td>
-        <td>{{ run.target_count ?? "–" }}</td>
-        <td>{{ run.hits ?? "–" }} / {{ run.attempts ?? "–" }}</td>
+        <td>{{ run.plan.blocks }} × {{ run.plan.trials_per_block }}</td>
+        <td>{{ run.plan.target_count ?? "–" }}</td>
+        <td>{{ run.metrics.hits ?? "–" }} / {{ run.metrics.attempts ?? "–" }}</td>
+        <td>{{ fmt(run.metrics.mean_rt_s) }}</td>
+        <td>{{ fmt(run.metrics.mean_path_efficiency) }}</td>
         <td :class="outcomeClass(run)">{{ outcome(run) }}</td>
         <td>
           <a

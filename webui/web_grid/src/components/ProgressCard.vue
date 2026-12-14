@@ -8,10 +8,10 @@ import { station } from "@/stores/station";
 
 const { elapsed: elapsedSeconds, bps } = useBlockMetrics();
 
-const cfg = computed(() => station.state.config ?? {});
+const cfg = computed(() => station.config ?? {});
 const blocksTotal = computed(() => Number(cfg.value.blocks ?? 1));
 const perBlock = computed(() => Number(cfg.value.trials ?? 0));
-const done = computed(() => Number(station.state.trials_done ?? 0));
+const done = computed(() => Number(station.progress.trials_done ?? 0));
 
 const blockPercent = computed(() =>
   perBlock.value > 0 ? (100 * done.value) / perBlock.value : 0,
@@ -35,7 +35,7 @@ const elapsed = computed(() => {
 <template>
   <div class="progress">
     <div class="row">
-      <span>Block {{ station.state.block ?? "–" }} / {{ blocksTotal }}</span>
+      <span>Block {{ station.progress.block ?? "–" }} / {{ blocksTotal }}</span>
       <span>Trial {{ done }} / {{ perBlock }}</span>
     </div>
     <n-progress

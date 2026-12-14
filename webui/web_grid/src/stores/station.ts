@@ -5,7 +5,11 @@ import { reactive } from "vue";
 import type {
   BlockResult,
   LslStatus,
-  ParadigmInfo,
+  ExperimentConfigView,
+  Metrics,
+  Progress,
+  StartupState,
+  StationStatus,
   RewardDeviceStatus,
   RunResult,
   Snapshot,
@@ -17,11 +21,18 @@ const MAX_LOGS = 400;
 
 interface StationStore {
   connected: boolean;
-  status: string;
-  runId: string | null;
+  status: StationStatus;
   control: boolean;
   locked: boolean;
-  paradigm: ParadigmInfo | null;
+  runId: string | null;
+  sessionId: string | null;
+  dataDir: string | null;
+  config: ExperimentConfigView | null;
+  startup: StartupState;
+  progress: Progress;
+  metrics: Metrics;
+  outcome: string | null;
+  runError: string | null;
   state: StationState;
   trials: Trial[];
   blocks: BlockResult[];
@@ -37,10 +48,17 @@ interface StationStore {
 export const station = reactive<StationStore>({
   connected: false,
   status: "idle",
-  runId: null,
   control: true,
   locked: false,
-  paradigm: null,
+  runId: null,
+  sessionId: null,
+  dataDir: null,
+  config: null,
+  startup: { phase: "idle", await: null, await_since: null, streams_open: false },
+  progress: {},
+  metrics: {},
+  outcome: null,
+  runError: null,
   state: {},
   trials: [],
   blocks: [],
@@ -59,15 +77,23 @@ function apply(message: Snapshot): void {
   station.serverOffset = message.server_time - Date.now() / 1000;
   station.receivedAt = performance.now();
   station.status = message.status;
-  station.runId = message.run_id;
   station.control = message.control;
   station.locked = Boolean(message.locked);
-  station.paradigm = message.paradigm ?? station.paradigm ?? null;
+  if (station.runId !== message.run_id) station.trials = [];
+  station.runId = message.run_id;
+  station.sessionId = message.session_id;
+  station.dataDir = message.data_dir;
+  station.config = message.config;
+  station.startup = message.startup;
+  station.progress = message.progress;
+  station.metrics = message.metrics;
+  station.outcome = message.outcome;
+  station.runError = message.error;
+  station.error = "";
   station.state = message.state ?? {};
 
   if (message.reset) {
     station.trials = [];
-    station.logs = [];
   }
   // `trial_offset` is how many trials the browser already has; anything after
   // it is new, which keeps the payload small at 10-30 Hz.
@@ -79,8 +105,12 @@ function apply(message: Snapshot): void {
   station.lsl = message.lsl ?? station.lsl;
   station.rewardDevice = message.reward_device ?? station.rewardDevice;
 
-  if (message.logs.length) {
-    station.logs.push(...message.logs);
+  appendLogs(message.logs);
+}
+
+function appendLogs(logs: string[]): void {
+  if (logs.length) {
+    station.logs.push(...logs);
     if (station.logs.length > MAX_LOGS) {
       station.logs.splice(0, station.logs.length - MAX_LOGS);
     }
@@ -93,12 +123,19 @@ export function connect(): void {
   }
   source = new EventSource("/events");
   source.onopen = () => {
+    station.logs = [];
     station.connected = true;
     station.error = "";
   };
   source.onmessage = (event: MessageEvent<string>) => {
     try {
-      apply(JSON.parse(event.data) as Snapshot);
+      const message = JSON.parse(event.data);
+      if (message.sse_error) {
+        appendLogs(message.logs);
+        station.error = `状态推送失败：${message.sse_error}`;
+        return;
+      }
+      apply(message as Snapshot);
     } catch (err) {
       station.error = `无法解析推送数据: ${String(err)}`;
     }

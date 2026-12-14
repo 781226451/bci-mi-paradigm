@@ -1,36 +1,4 @@
-"""Start one session: lock the configuration, open the LSL stream, then run.
-
-The order is fixed and shared by the command line and the web panel:
-
-**1. lock** (:func:`lock_session`)
-
-   a. refuse to start when ``require_clean_git`` is set and the worktree is
-      dirty (no session directory is created);
-   b. allocate the session directory and ID (``ses-X``, ``ses-X-2`` ...; the
-      ID always equals the directory name);
-   c. atomically write ``session-config.toml``;
-   d. write ``code_version.json``, attach ``session.log`` and open the CSV
-      files; event ``session_locked``.
-
-**2. streams** - after ``monitor.wait_step("streams")``: the monitor opens
-   the LSL state stream (the panel does, when ``lsl_state`` is set); event
-   ``streams_opened``.  With the panel, any failure while creating it fails
-   the run here (event ``startup_failed``, stage ``lsl_state``): a run that
-   asked for the stream never goes on without it.  Without the panel
-   (``--no-dashboard``, or the command-line fallback when it cannot start)
-   nothing publishes the state stream; ``lsl_state`` then only logs a warning.
-
-**3. paradigm** - after ``monitor.wait_step("paradigm")``: event
-   ``paradigm_entered``, then the paradigm opens the window, input and reward
-   backend (``window_opened`` / ``startup_failed`` events) and runs.
-
-The web panel holds the session at each wait until the experimenter allows
-the step, unless there is nothing to confirm: step 2 passes at once when the
-run has no state stream (``lsl_state`` off), and both pass at once for a
-``--run-now`` start; without a panel they always pass at once.  Aborting at a
-wait still closes the session properly (``summary.json`` with
-``aborted_before``).  Any failure after step 1c leaves the snapshot in place.
-"""
+"""Lock a session, open its state stream and run its paradigm."""
 
 from __future__ import annotations
 
@@ -46,11 +14,14 @@ from loguru import logger
 from ..core.config import BaseConfig
 from ..core.config_io import SESSION_CONFIG_NAME, SESSION_KIND, write_session_config
 from ..core.config_resolve import ResolvedConfig
-from ..core.monitor import PARADIGM, STREAMS, NullMonitor, SessionMonitor
+from ..core.devices import DeviceFamilies
+from ..core.monitor import PARADIGM, STREAMS
+from ..core.paradigm import ExperimentResult
 from ..recording.recorder import SessionRecorder, startup_stage
 from ..reward.sink import RewardCatalog, get_reward_catalog, use_reward_catalog
 from ..velocity_inputs import input_summary
 from .log import add_session_log
+from .run_state import SessionView, validate_value
 from .provenance import collect_code_version, format_code_version, write_code_version
 
 _MAX_SUFFIX = 1000
@@ -190,7 +161,7 @@ def lock_session(resolved: ResolvedConfig) -> LockedSession:
     return LockedSession(resolved, session_id, data_dir, recorder, code_version, sink_id)
 
 
-def _abort_before(locked: LockedSession, step: str) -> dict[str, Any]:
+def _abort_before(locked: LockedSession, step: str) -> ExperimentResult:
     """Close a session that was aborted at a startup wait."""
     recorder = locked.recorder
     logger.warning("session aborted before the {} step", step)
@@ -204,51 +175,82 @@ def _abort_before(locked: LockedSession, step: str) -> dict[str, Any]:
         "data_dir": str(locked.data_dir),
     }
     recorder.write_summary(summary)
-    return summary
+    return ExperimentResult(aborted=True)
 
 
 def start_session(
     resolved: ResolvedConfig,
-    monitor: SessionMonitor | None = None,
+    monitor: SessionView,
     *,
+    families: DeviceFamilies,
     reward_catalog: RewardCatalog | None = None,
-) -> dict[str, Any]:
-    """Run one session from a resolved configuration and return its summary."""
+    publish_lsl: bool = True,
+) -> ExperimentResult:
+    """Run the locked configuration using the handle acquired for this run."""
+    if monitor.stop_requested:
+        return ExperimentResult(aborted=True)
     config = resolved.config
     paradigm = resolved.paradigm
-    monitor = monitor or NullMonitor()
 
     locked = lock_session(resolved)
     recorder = locked.recorder
+    publisher = None
+    transferred = False
+    result = ExperimentResult(aborted=True)
     try:
         _log_start(resolved, locked.session_id, locked.data_dir, locked.code_version)
         recorder.event("session_locked", recorder.now(), detail={"session_id": locked.session_id})
-        monitor.session_locked(recorder)
+        monitor.session_locked(locked.session_id, str(locked.data_dir))
 
-        # --- step 2: the LSL state stream ---------------------------------
         if not monitor.wait_step(STREAMS):
             return _abort_before(locked, STREAMS)
-        # Fast fail: a stream that cannot be created fails the run here, before
-        # the paradigm opens, like a window or device that cannot be opened
-        # (``startup_failed`` with stage ``lsl_state``).
         with startup_stage(recorder, "lsl_state"):
-            opened = dict(monitor.streams_opened())
-        # ``state`` is the stream name, or None when the run has no stream.
-        recorder.event("streams_opened", recorder.now(), detail=opened or {"state": None})
-        if config.lsl_state and not opened.get("state"):
-            logger.warning(
-                "lsl_state is set, but no LSL state stream is published: only the "
-                "web panel publishes it (this run has no panel)"
-            )
+            if config.lsl_state and publish_lsl:
+                from ..recording.lsl_state import LslStatePublisher
+                from ..recording.stream_meta import state_metadata, state_source_id
 
-        # --- step 3: the paradigm -----------------------------------------
-        if not monitor.wait_step(PARADIGM):
+                try:
+                    metadata = state_metadata(
+                        paradigm, config, families, session_id=locked.session_id,
+                    )
+                    publisher = LslStatePublisher(
+                        monitor.lsl_snapshot, config.lsl_state_stream, config.lsl_state_rate,
+                        metadata=metadata, source_id=state_source_id(locked.session_id),
+                    )
+                    publisher.start()
+                except Exception as exc:
+                    monitor.stream_failed(f"{type(exc).__name__}: {exc}")
+                    raise
+            transferred = monitor.streams_opened(publisher)
+        if not transferred:
+            return _abort_before(locked, STREAMS)
+        recorder.event("streams_opened", recorder.now(), detail={
+            "state": publisher.stream_name if publisher is not None else None,
+        })
+        if config.lsl_state and not publish_lsl:
+            logger.warning("lsl_state is set, but no LSL state stream is published without the panel")
+        if not monitor.wait_step(PARADIGM) or not monitor.enter():
             return _abort_before(locked, PARADIGM)
         recorder.event("paradigm_entered", recorder.now())
         with use_reward_catalog(reward_catalog or get_reward_catalog()):
-            return paradigm.run(config, recorder, monitor=monitor)
+            result = paradigm.run(config, recorder, monitor=monitor)
+        validate_value((dict(result.metrics), result.duration_s))
+        monitor.complete(metrics=result.metrics, aborted=result.aborted)
+        return result
+    except BaseException as exc:
+        outcome = "stopped" if isinstance(exc, KeyboardInterrupt) else "failed"
+        monitor.seal(outcome, f"{type(exc).__name__}: {exc}")
+        raise
     finally:
-        locked.close()
+        monitor.seal("aborted" if monitor.stop_requested or result.aborted else "finished")
+        try:
+            if publisher is not None:
+                if not transferred:
+                    publisher.close()
+                if not publisher.join(timeout=2.0):
+                    logger.warning("timed out waiting for the LSL state outlet to close")
+        finally:
+            locked.close()
 
 
 def _log_start(

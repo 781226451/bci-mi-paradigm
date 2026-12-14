@@ -1,43 +1,46 @@
-"""Run accepted sessions serially on the main thread."""
+"""Run sessions serially on the main thread."""
 
 from collections.abc import Callable
-from typing import Any
 
 from loguru import logger
 
 from ..core.config_resolve import ResolvedConfig
-from ..reward.sink import RewardCatalog, use_reward_catalog
-from .run_controller import RunController, SessionView
+from ..core.paradigm import ExperimentResult
+from .run_controller import RunController, RunOutcome
+from .run_state import RunRequest, SessionView
 
 
 class RunLoop:
     def __init__(
-        self, controller: RunController, run: Callable[[ResolvedConfig, SessionView], Any],
-        reward_catalog: RewardCatalog,
+        self, controller: RunController,
+        run: Callable[[ResolvedConfig, SessionView], ExperimentResult],
     ) -> None:
         self.controller = controller
         self.run = run
-        self.reward_catalog = reward_catalog
 
     def serve(self) -> None:
-        """Run sessions one after another until the station is closed."""
-        while True:
-            request = self.controller.acquire()
-            if request is None:
-                return
-            resolved, source, run_id = request
-            view = SessionView(self.controller, run_id)
-            try:
-                with use_reward_catalog(self.reward_catalog):
-                    result = self.run(resolved, view)
-            except KeyboardInterrupt:
-                self.controller.finish(run_id, "stopped")
+        while (acquired := self.controller.acquire()) is not None:
+            self._execute(*acquired, propagate=False)
+
+    def run_once(self) -> ExperimentResult:
+        acquired = self.controller.acquire()
+        if acquired is None:
+            return ExperimentResult(aborted=True)
+        return self._execute(*acquired, propagate=True)
+
+    def _execute(self, request: RunRequest, view: SessionView, *, propagate: bool) -> ExperimentResult:
+        try:
+            result = self.run(request.resolved, view)
+            outcome = RunOutcome(
+                "aborted" if result.aborted else "finished",
+                duration_s=result.duration_s, metrics=dict(result.metrics),
+            )
+            self.controller.finish(request.run_id, outcome)
+            return result
+        except BaseException as exc:
+            status = "stopped" if isinstance(exc, KeyboardInterrupt) else "failed"
+            self.controller.finish(request.run_id, RunOutcome(status, f"{type(exc).__name__}: {exc}"))
+            if propagate or not isinstance(exc, Exception):
                 raise
-            except BaseException as exc:
-                logger.exception("session failed: {}", exc)
-                self.controller.finish(run_id, "failed", error=f"{type(exc).__name__}: {exc}")
-                if isinstance(exc, SystemExit):
-                    raise
-            else:
-                stopped = view.stop_requested or bool((result or {}).get("aborted"))
-                self.controller.finish(run_id, "aborted" if stopped else "finished", summary=result)
+            logger.exception("session failed: {}", exc)
+            return ExperimentResult(aborted=True)

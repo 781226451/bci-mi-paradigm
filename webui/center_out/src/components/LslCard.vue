@@ -31,7 +31,7 @@ const statusText = computed(() => {
       : "空闲 · 下次运行不发布状态流";
   }
   // The run's locked config decides; `enabled` only means "open" while running.
-  const wanted = Boolean((station.state.config as Record<string, unknown> | null)?.lsl_state);
+  const wanted = Boolean((station.config as Record<string, unknown> | null)?.lsl_state);
   if (!wanted) {
     return "本次运行不发布状态流";
   }

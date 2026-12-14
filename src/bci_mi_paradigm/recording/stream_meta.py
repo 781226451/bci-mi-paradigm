@@ -38,7 +38,6 @@ from ..core.params import (
     device_families_of,
     plain,
 )
-from ..recording.lsl import validate_desc
 
 STATE_SCHEMA = "bcimi.state/2"
 
@@ -130,6 +129,8 @@ def check_state_metadata(
     the subject waiting.  The session ID is not allocated yet; it is a plain
     string in the metadata, so a placeholder checks the same layout.
     """
+    from .lsl import validate_desc
+
     try:
         validate_desc(state_metadata(paradigm, config, families, session_id="check"))
     except Exception as exc:  # noqa: BLE001 - any failure here blocks the run

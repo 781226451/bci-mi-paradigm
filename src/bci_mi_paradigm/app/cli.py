@@ -132,47 +132,57 @@ def _serve(
     reward_catalog: RewardCatalog,
     locked: bool,
 ) -> int:
-    """Start the web control panel and run whatever the page asks for."""
-    from ..panel import start_panel
+    """Assemble the optional panel and run sessions on the main thread."""
+    from ..panel.server import PanelServer, lan_ipv4_addresses
     from .run_loop import RunLoop
     from .station import Station
 
     config = resolved.config
     station = Station(
-        base=resolved,
-        families=families,
-        reward_catalog=reward_catalog,
-        control=True,
-        locked=locked,
-        export_metadata=_export_metadata,
+        base=resolved, families=families, reward_catalog=reward_catalog,
+        locked=locked, export_metadata=_export_metadata,
     )
-    panel = start_panel(
-        station, config.dashboard_host, config.dashboard_port, open_browser=config.dashboard_open,
+    panel = None
+    loop = RunLoop(
+        station.controller,
+        lambda run, view: start_session(
+            run, view, families=families, reward_catalog=reward_catalog, publish_lsl=panel is not None,
+        ),
     )
-    if panel is None:
-        station.close()
-        logger.warning("web panel unavailable; running once from the command line")
-        start_session(resolved, reward_catalog=reward_catalog)
-        return 0
-    logger.info("open {} and press 启动实验 (Ctrl+C quits)", panel.url)
-    for url in panel.lan_urls:
-        logger.info("  reachable from another computer: {}", url)
-    if panel.is_wildcard:
-        logger.warning("the web panel is reachable from other computers")
     try:
-        if run_now:
+        if config.dashboard:
+            try:
+                panel = PanelServer(
+                    station, config.dashboard_host, config.dashboard_port,
+                    open_browser=config.dashboard_open,
+                )
+            except OSError as exc:
+                logger.warning("web panel unavailable ({}); running once from the command line", exc)
+        if panel is None or run_now:
             station.start({}, manual=False)
-        RunLoop(
-            station.controller, lambda run, view: start_session(run, view, reward_catalog=reward_catalog),
-            reward_catalog,
-        ).serve()
+        if panel is None:
+            loop.run_once()
+            return 0
+
+        logger.info("open {} and press 启动实验 (Ctrl+C quits)", panel.url)
+        for url in panel.lan_urls:
+            logger.info("  reachable from another computer: {}", url)
+        if panel.is_wildcard:
+            logger.warning("the web panel is reachable from other computers")
+        elif panel.is_loopback:
+            addresses = lan_ipv4_addresses()
+            if addresses:
+                logger.info("  add --dashboard-host 0.0.0.0 for LAN access via http://{}:{}/",
+                            addresses[0], panel.port)
+        loop.serve()
     finally:
+        station.close()
         try:
-            station.close()
+            if panel is not None:
+                panel.close()
         finally:
-            panel.close()
-        if not station.controller.wait_for_test(timeout=2.0):
-            logger.warning("timed out waiting for the reward self-test")
+            if not station.controller.wait_closed(timeout=2.0):
+                logger.warning("timed out waiting for the station to close")
     return 0
 
 
@@ -225,9 +235,6 @@ def main(
         if args.command == "preview":
             written = selected.preview(resolved.config, args.png)
             logger.info("preview written to {}", written)
-            return 0
-        if not resolved.config.dashboard:
-            start_session(resolved, reward_catalog=reward_catalog)
             return 0
         return _serve(
             resolved,

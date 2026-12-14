@@ -11,6 +11,8 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
+from ...core.monitor import SessionMonitor
+from ...core.paradigm import ExperimentResult
 from ...core.config import BaseConfig
 from .config import CenterOutConfig
 from .settings import FORM_LAYOUT, TRIAL_FIELDS
@@ -60,11 +62,16 @@ class CenterOutParadigm:
         self,
         config: BaseConfig,
         recorder: Any,
-        monitor: Any = None,
-    ) -> dict[str, Any]:
+        monitor: SessionMonitor,
+    ) -> ExperimentResult:
+        from .reporting import result_metrics
         from .runner import run_center_out_session
 
-        return run_center_out_session(_center_config(config), recorder, monitor=monitor)
+        summary = run_center_out_session(_center_config(config), recorder, monitor=monitor)
+        return ExperimentResult(
+            aborted=bool(summary.get("aborted", False)), duration_s=summary["duration_s"],
+            metrics=result_metrics(summary),
+        )
 
     def preview(self, config: BaseConfig, path: Path) -> Path:
         import dataclasses

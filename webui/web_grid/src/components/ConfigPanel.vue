@@ -21,9 +21,9 @@ import {
 import { serverNow, station } from "@/stores/station";
 
 const busy = computed(() => isBusy());
-const idle = computed(() => form.control && !busy.value && form.loaded && !form.starting);
+const idle = computed(() => station.connected && form.control && !busy.value && form.loaded && !form.starting);
 const canStart = computed(() => idle.value);
-const canStop = computed(() => form.control && ["pending", "starting", "running"].includes(station.status));
+const canStop = computed(() => form.control && ["pending", "starting", "running"].includes(station.status) && !station.outcome);
 // Import and reset rewrite the server draft: not in replay mode.
 const canEditDraft = computed(() => idle.value && !form.locked && !form.working);
 const canExport = computed(() => form.loaded && !form.working);
@@ -41,7 +41,7 @@ const timer = window.setInterval(() => {
 onBeforeUnmount(() => window.clearInterval(timer));
 
 const waitedText = computed(() => {
-  const since = Number(station.state.await_since ?? 0);
+  const since = Number(station.startup.await_since ?? 0);
   if (!awaiting.value || !since) return "";
   const seconds = Math.max(0, Math.floor(now.value - since));
   const minutes = Math.floor(seconds / 60);

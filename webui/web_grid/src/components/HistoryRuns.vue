@@ -36,10 +36,10 @@ function outcomeClass(run: (typeof station.runs)[number]): string {
       <tr v-for="run in rows" :key="run.run_id">
         <td :title="run.run_id">{{ run.run_id.slice(0, 8) }}</td>
         <td>{{ run.subject }}</td>
-        <td>{{ run.blocks }} × {{ run.trials_per_block }}</td>
-        <td>{{ run.rows }} × {{ run.cols }}</td>
-        <td>{{ run.hits ?? "–" }} / {{ run.attempts ?? "–" }}</td>
-        <td>{{ fmt(run.bps) }}</td>
+        <td>{{ run.plan.blocks }} × {{ run.plan.trials_per_block }}</td>
+        <td>{{ run.plan.rows }} × {{ run.plan.cols }}</td>
+        <td>{{ run.metrics.hits ?? "–" }} / {{ run.metrics.attempts ?? "–" }}</td>
+        <td>{{ fmt(run.metrics.bps) }}</td>
         <td :class="outcomeClass(run)">{{ outcome(run) }}</td>
         <td>
           <a

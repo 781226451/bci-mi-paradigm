@@ -17,9 +17,10 @@ from typing import Any
 
 from loguru import logger
 
-from ..core.control import PanelControl
 from ..core.monitor import PARADIGM, STREAMS
 from ..core.params import ConfigError
+
+from ..core.control import PanelControl
 from .log_buffer import LogBuffer
 from .schema import config_payload
 from .sse import stream
@@ -150,7 +151,8 @@ def _make_handler(station: PanelControl, logs: LogBuffer, closed: threading.Even
                         self._json(HTTPStatus.OK, {"ok": True, "stopping": station.stop(run_id)})
                     else:
                         step = STREAMS if path == "/api/run/streams" else PARADIGM
-                        self._json(HTTPStatus.OK, station.advance(run_id, step))
+                        station.advance(run_id, step)
+                        self._json(HTTPStatus.OK, {"ok": True, "step": step})
                 elif path == "/api/devices/validate":
                     self._json(HTTPStatus.OK, station.validate_devices(self._read_json()))
                 elif path == "/api/reward/test":
@@ -188,7 +190,7 @@ def _make_handler(station: PanelControl, logs: LogBuffer, closed: threading.Even
 
         def _read_json(self) -> dict[str, Any]:
             length = int(self.headers.get("Content-Length") or 0)
-            if length > MAX_REQUEST_BYTES:
+            if not 0 <= length <= MAX_REQUEST_BYTES:
                 raise ValueError("请求体过大")
             raw = self.rfile.read(length) if length else b"{}"
             try:
@@ -216,7 +218,7 @@ def _make_handler(station: PanelControl, logs: LogBuffer, closed: threading.Even
         def _json(self, status: HTTPStatus, payload: dict[str, Any]) -> None:
             try:
                 body = json.dumps(
-                    payload, ensure_ascii=False, default=str, allow_nan=False
+                    payload, ensure_ascii=False, allow_nan=False
                 ).encode()
             except (TypeError, ValueError) as exc:
                 logger.error("could not serialize panel response: {}", exc)
@@ -356,12 +358,3 @@ class PanelServer:
         finally:
             self._server.server_close()
             self.logs.close()
-
-
-def start_panel(station: PanelControl, host: str, port: int, *, open_browser: bool) -> PanelServer | None:
-    """Start the listener or allow the CLI to fall back to one session."""
-    try:
-        return PanelServer(station, host, port, open_browser=open_browser)
-    except OSError as exc:
-        logger.warning("web panel not started on {}:{} ({})", host, port, exc)
-        return None

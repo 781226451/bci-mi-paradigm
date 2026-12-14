@@ -1,10 +1,4 @@
-// Wire types for the SSE payload published by bci_mi_paradigm.panel.state.
-
-export interface ParadigmInfo {
-  name: string;
-  title: string;
-  description?: string;
-}
+// Wire types for the SSE payload published by bci_mi_paradigm.app.station.
 
 export interface FieldTargetInfo {
   index: number;
@@ -34,6 +28,7 @@ export interface TargetInfo {
 }
 
 export interface ExperimentConfigView {
+  subject?: string;
   target_count?: number;
   trials?: number;
   ring_radius?: number;
@@ -60,39 +55,56 @@ export interface ExperimentConfigView {
   [key: string]: unknown;
 }
 
+export type StationStatus = "idle" | "pending" | "starting" | "running" | "stopping" | "testing" | "closed";
+
+export interface StartupState {
+  phase: string;
+  await: "streams" | "paradigm" | null;
+  await_since: number | null;
+  streams_open: boolean;
+}
+
 export interface StationState {
   phase?: string | null;
-  /** The startup step the session waits for (see the 开启 LSL / 进入范式 buttons). */
-  await?: "streams" | "paradigm" | null;
-  /** Server time when that wait began. */
-  await_since?: number | null;
-  /** Step 2 has passed: the run's state stream is open, or the run has none. */
-  streams_open?: boolean | null;
-  subject?: string | null;
-  session_id?: string | null;
-  data_dir?: string | null;
-  config?: ExperimentConfigView | null;
   field?: FieldInfo | null;
-  block?: number | null;
-  trials_done?: number | null;
   target?: TargetInfo | null;
   cursor?: [number, number] | null;
   dwell_progress?: number | null;
-  block_elapsed?: number | null;
   fps?: number | null;
   flash_until?: number | null;
-  aborted?: boolean | null;
-  reward_mode?: string | null;
-  reward_policy?: string | null;
-  reward_count?: number | null;
-  reward_total?: number | null;
-  reward_dispatched?: number | null;
-  reward_simulated?: number | null;
-  reward_unit?: string | null;
-  reward_errors?: number | null;
-  reward_dropped?: number | null;
-  error?: string | null;
-  [key: string]: unknown;
+}
+
+export interface Progress {
+  block?: number;
+  trials_done?: number;
+  block_elapsed?: number | null;
+}
+
+export interface Metrics {
+  attempts?: number;
+  hits?: number;
+  timeouts?: number;
+  misclicks?: number;
+  bps?: number | null;
+  block_bps?: number | null;
+  mean_rt_s?: number | null;
+  mean_path_efficiency?: number | null;
+  reward_mode?: string;
+  reward_count?: number;
+  reward_total?: number;
+  reward_dispatched?: number;
+  reward_simulated?: number;
+  reward_unit?: string;
+  reward_errors?: number;
+  reward_dropped?: number;
+}
+
+export interface Plan {
+  blocks?: number;
+  trials_per_block?: number;
+  rows?: number;
+  cols?: number;
+  target_count?: number;
 }
 
 export interface Trial {
@@ -122,16 +134,14 @@ export interface RunResult {
   run_id: string;
   status: string;
   subject: string;
-  blocks: number;
-  trials_per_block: number;
-  target_count?: number;
-  rows?: number;
-  cols?: number;
-  hits: number | null;
-  attempts: number | null;
-  session_id?: string;
-  data_dir: string;
-  error?: string | null;
+  session_id: string | null;
+  data_dir: string | null;
+  started: number;
+  finished: number;
+  duration_s: number | null;
+  error: string | null;
+  plan: Plan;
+  metrics: Metrics;
 }
 
 export interface LslStatus {
@@ -158,20 +168,30 @@ export interface RewardDeviceStatus {
 }
 
 export interface Snapshot {
-  run_id: string | null;
-  version: number;
   reset: boolean;
+  version: number;
   server_time: number;
-  status: string;
+  status: StationStatus;
   control: boolean;
-  locked?: boolean;
-  paradigm?: ParadigmInfo | null;
+  locked: boolean;
+  paradigm: string;
+  run_id: string | null;
+  session_id: string | null;
+  data_dir: string | null;
+  config: ExperimentConfigView | null;
+  startup: StartupState;
   state: StationState;
+  progress: Progress;
+  metrics: Metrics;
+  plan: Plan;
+  outcome: string | null;
+  error: string | null;
+  sse_error: string | null;
   trial_offset: number;
   trials: Trial[];
   blocks: BlockResult[];
   runs: RunResult[];
   logs: string[];
-  lsl?: LslStatus;
-  reward_device?: RewardDeviceStatus;
+  lsl: LslStatus;
+  reward_device: RewardDeviceStatus;
 }

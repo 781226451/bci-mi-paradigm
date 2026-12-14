@@ -16,6 +16,14 @@ from .geometry import Field
 from .session import ClickEvent, Target, TrialResult
 
 
+from .scoring import SessionStats
+
+
+def result_metrics(summary: dict[str, Any]) -> dict[str, Any]:
+    keys = ("attempts", "hits", "timeouts", "misclicks", "hit_rate", "mean_rt_s", "mean_path_efficiency")
+    return {key: summary[key] for key in keys}
+
+
 def trial_row(trial: TrialResult) -> dict[str, Any]:
     """The paradigm's ``trials.csv`` columns for one finished trial."""
     return {
@@ -82,6 +90,8 @@ class Reporter:
         self.field = field_geometry
         self.rec = recorder
         self.monitor = monitor or NullMonitor()
+        self._live_stats = SessionStats()
+        self._held_trial: dict[str, Any] | None = None
         backend = reward_backend or build_reward_backend(
             config, recorder.dir if recorder is not None else None
         )
@@ -95,15 +105,17 @@ class Reporter:
                 validate_configured_magnitude=reward_backend is not None,
             )
             self.monitor.update(
-                reward_mode=backend.device_id,
-                reward_policy=config.reward_policy,
-                reward_count=0,
-                reward_total=0,
-                reward_dispatched=0,
-                reward_simulated=0,
-                reward_unit=backend.capabilities.unit,
-                reward_errors=0,
-                reward_dropped=0,
+                metrics={
+                    'reward_mode': backend.device_id,
+                    'reward_policy': config.reward_policy,
+                    'reward_count': 0,
+                    'reward_total': 0,
+                    'reward_dispatched': 0,
+                    'reward_simulated': 0,
+                    'reward_unit': backend.capabilities.unit,
+                    'reward_errors': 0,
+                    'reward_dropped': 0,
+                },
             )
         except BaseException:
             if reward_backend is None:
@@ -125,11 +137,9 @@ class Reporter:
             detail={"psychopy": psychopy_version, "python": python_version},
         )
         self.monitor.update(
-            subject=self.cfg.subject,
-            session_id=self.rec.session_id if self.rec else self.cfg.session_id,
-            data_dir=str(self.rec.dir) if self.rec else "",
-            config=self.cfg.to_dict(),
-            field=field_payload(self.field),
+            state={
+                'field': field_payload(self.field),
+            },
         )
 
     def instructions_end(self, now: float) -> None:
@@ -262,25 +272,32 @@ class Reporter:
             return False
         return True
 
-    def trial(self, trial: TrialResult, *, block: int) -> None:
-        self.monitor.add_trial(
-            {
-                "block": block,
-                "trial": trial.index,
-                "cell": trial.target_label,
-                "target": trial.target_label,
-                "angle_deg": round(trial.angle_deg, 1),
-                "outcome": trial.outcome,
-                "reason": trial.reason,
-                "rt": round(trial.rt, 4),
-                "misclicks": trial.misclicks,
-                "path_efficiency": (
-                    round(trial.path_efficiency, 4)
-                    if trial.path_efficiency is not None
-                    else None
-                ),
-            }
-        )
+    def trial(self, trial: TrialResult, *, block: int, next_phase: str = "iti") -> None:
+        self._live_stats.add_trial(hit=trial.correct, rt=trial.rt, efficiency=trial.path_efficiency)
+        self._live_stats.misclicks += trial.misclicks
+        row = {
+            "block": block,
+            "trial": trial.index,
+            "cell": trial.target_label,
+            "target": trial.target_label,
+            "angle_deg": round(trial.angle_deg, 1),
+            "outcome": trial.outcome,
+            "reason": trial.reason,
+            "rt": round(trial.rt, 4),
+            "misclicks": trial.misclicks,
+            "path_efficiency": (
+                round(trial.path_efficiency, 4) if trial.path_efficiency is not None else None
+            ),
+        }
+        if next_phase == "done":
+            self._held_trial = row
+        else:
+            self.monitor.add_trial(
+                row,
+                state={"phase": next_phase, "target": None, "dwell_progress": 0.0},
+                progress={"block": block, "trials_done": trial.index},
+                metrics=result_metrics(self._live_stats.summary(0.0)),
+            )
         logger.info(
             "block {} trial {}/{} {} target={} angle={:.0f}° rt={:.3f}s",
             block,
@@ -366,18 +383,22 @@ class Reporter:
 
     def _reward_state(self, state: RewardState) -> None:
         self.monitor.update(
-            reward_mode=self.reward_system.device_id,
-            reward_count=state.accepted,
-            reward_total=state.total,
-            reward_dispatched=state.dispatched,
-            reward_simulated=state.simulated,
-            reward_errors=state.errors,
-            reward_dropped=state.dropped,
-            reward_unit=state.unit,
+            metrics={
+                'reward_mode': self.reward_system.device_id,
+                'reward_count': state.accepted,
+                'reward_total': state.total,
+                'reward_dispatched': state.dispatched,
+                'reward_simulated': state.simulated,
+                'reward_errors': state.errors,
+                'reward_dropped': state.dropped,
+                'reward_unit': state.unit,
+            },
         )
 
     # ------------------------------------------------------------------
-    def session_end(self, now: float, summary: dict[str, Any], *, aborted: bool) -> None:
+    def session_end(
+        self, now: float, summary: dict[str, Any], *, aborted: bool, publish_end: bool = True,
+    ) -> None:
         self.reward_system.close(aborted=aborted)
         summary["reward"] = self.reward_system.state().as_dict()
         if self.rec is not None:
@@ -392,24 +413,17 @@ class Reporter:
                 "mean_rt_s": summary["mean_rt_s"],
             },
         )
-        self.monitor.update(
-            phase="done",
-            aborted=bool(aborted),
-            target=None,
-            session_summary={
-                key: summary[key]
-                for key in (
-                    "attempts",
-                    "hits",
-                    "misclicks",
-                    "timeouts",
-                    "hit_rate",
-                    "mean_rt_s",
-                    "mean_path_efficiency",
-                    "duration_s",
-                )
-            },
-        )
+        held, self._held_trial = self._held_trial, None
+        progress = {"block": held["block"], "trials_done": held["trial"]} if held is not None else None
+        metrics = {**result_metrics(summary), "duration_s": summary["duration_s"]}
+        if publish_end:
+            self.monitor.complete(
+                held, state={"phase": "done", "target": None, "dwell_progress": 0.0},
+                progress=progress, metrics=metrics, aborted=aborted,
+            )
+        elif held is not None:
+            self.monitor.add_trial(held, progress=progress, metrics=metrics)
+
 
     def close(self) -> None:
         try:

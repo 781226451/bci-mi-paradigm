@@ -31,7 +31,7 @@ def test_input_loss_is_recorded_and_aborts_the_session(app_class) -> None:
     app.rec.input_failed.assert_called_once_with(
         1.5, source="lsl", reason="stale", error="no fresh samples"
     )
-    app._finalize.assert_called_once_with(1.5, aborted=True)
+    app._finalize.assert_called_once_with(1.5, aborted=True, publish_end=False)
     app._cleanup.assert_called_once_with()
 
 

@@ -26,15 +26,20 @@ import { fmt, phaseLabel } from "@/lib/format";
 import { describeDevice, form } from "@/stores/config";
 import { connect, disconnect, station } from "@/stores/station";
 
-const cfg = computed(() => station.state.config ?? {});
-const phase = computed(() =>
-  phaseLabel(station.state.phase, station.status, Boolean(station.lsl?.live)),
-);
+const cfg = computed(() => station.config ?? {});
+const phase = computed(() => {
+  if (station.status === "idle" && station.outcome) {
+    if (station.outcome === "finished") return "已结束";
+    if (station.outcome === "failed") return "运行失败";
+    return "已中止";
+  }
+  return phaseLabel(station.state.phase ?? station.startup.phase, station.status, Boolean(station.lsl?.live));
+});
 const message = useMessage();
 let lastError = "";
 
 watch(
-  () => station.state.error,
+  () => station.runError,
   (error) => {
     if (!error) {
       lastError = "";
@@ -55,19 +60,19 @@ const tagType = computed(() => {
   const value = String(station.state.phase ?? "");
   if (station.status === "idle") return "default";
   if (value === "done" || value === "finished") return "info";
-  if (station.state.aborted) return "error";
+  if (station.outcome === "aborted") return "error";
   return "success";
 });
 
 const where = computed(() =>
-  station.state.subject
-    ? `${station.state.subject} · ses-${station.state.session_id ?? ""}`
+  station.config?.subject
+    ? `${station.config?.subject} · ses-${station.sessionId ?? ""}`
     : "",
 );
 
 // The panel serves one paradigm; show which one is running the session.
 const paradigmLabel = computed(() => {
-  const paradigm = station.paradigm;
+  const paradigm = form.paradigm;
   if (!paradigm) return "…";
   return `${paradigm.title}（${paradigm.name}）`;
 });
@@ -102,8 +107,8 @@ const info = computed(() => {
         : "关闭",
     ],
     ["奖励", sessionDevice("reward")],
-    ["数据目录", String(station.state.data_dir ?? "–")],
-    ["错误", String(station.state.error ?? "–")],
+    ["数据目录", String(station.dataDir ?? "–")],
+    ["错误", String(station.runError ?? "–")],
   ];
 });
 
@@ -122,7 +127,7 @@ onBeforeUnmount(disconnect);
           round
           :bordered="false"
           type="info"
-          :title="station.paradigm?.description ?? ''"
+          :title="form.paradigm?.description ?? ''"
         >
           范式：{{ paradigmLabel }}
         </n-tag>
@@ -137,8 +142,8 @@ onBeforeUnmount(disconnect);
       <n-alert v-if="station.error" type="warning" closable @close="station.error = ''">
         {{ station.error }}
       </n-alert>
-      <n-alert v-if="station.state.error" type="error" class="run-error">
-        实验失败：{{ station.state.error }}
+      <n-alert v-if="station.runError" type="error" class="run-error">
+        实验失败：{{ station.runError }}
       </n-alert>
 
       <main class="layout">

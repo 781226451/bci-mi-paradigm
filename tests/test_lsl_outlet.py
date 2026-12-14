@@ -6,6 +6,7 @@ import json
 import os
 import subprocess
 import sys
+import threading
 import time
 from typing import Any
 
@@ -238,3 +239,75 @@ def test_a_sample_built_after_the_close_request_is_not_pushed() -> None:
     assert publisher.join(timeout=3)
     assert [doc["seq"] for doc in outlet.pushed] == [1, 2, "final"]
     assert publisher.sent == 3
+
+class RecordingOutlet:
+    instances = []
+
+    def __init__(self, name, metadata, **kwargs):
+        self.sent = 0
+        self.closed = False
+        self.pushed = []
+        self.threads = {threading.current_thread().name}
+        type(self).instances.append(self)
+
+    def push(self, sample):
+        self.sent += 1
+        self.pushed.append(sample)
+        self.threads.add(threading.current_thread().name)
+
+    def close(self):
+        self.closed = True
+        self.threads.add(threading.current_thread().name)
+
+    def consumers(self):
+        return 0
+
+
+def _publisher(factory, **kwargs):
+    return LslStatePublisher(lambda: {"phase": "ready"}, "T", 50.0, outlet_factory=factory, **kwargs)
+
+
+def test_no_outlet_exists_when_the_publisher_thread_cannot_start(monkeypatch) -> None:
+    RecordingOutlet.instances = []
+    publisher = _publisher(RecordingOutlet)
+
+    def no_thread() -> None:
+        raise RuntimeError("can't start new thread")
+
+    monkeypatch.setattr(publisher._thread, "start", no_thread)
+    with pytest.raises(RuntimeError, match="can't start new thread"):
+        publisher.start()
+    assert RecordingOutlet.instances == []  # nothing was ever advertised
+    assert publisher.join(timeout=0) is True  # and nothing to wait for
+
+
+def test_start_raises_what_kept_the_outlet_from_being_created() -> None:
+    def broken(*args: Any, **kwargs: Any):
+        raise OSError("no network interface")
+
+    publisher = _publisher(broken)
+    with pytest.raises(OSError, match="no network interface"):
+        publisher.start()
+    assert publisher.join(timeout=1) is True
+
+
+def test_an_outlet_created_after_the_timeout_is_closed_at_once() -> None:
+    RecordingOutlet.instances = []
+
+    def slow(*args: Any, **kwargs: Any) -> RecordingOutlet:
+        time.sleep(0.3)  # liblsl took too long
+        return RecordingOutlet(*args, **kwargs)
+
+    publisher = _publisher(slow, open_timeout=0.05)
+    with pytest.raises(TimeoutError):
+        publisher.start()
+    assert publisher.join(timeout=3) is True
+    outlet = RecordingOutlet.instances[0]
+    assert outlet.closed and outlet.pushed == []  # abandoned: never published
+    assert outlet.threads == {"bcimi-lsl-state"}
+
+
+
+
+# ---------------------------------------------------------------------------
+# the page's log never waits for the Station lock

@@ -158,13 +158,13 @@ class CenterOutApp:
         try:
             self._loop()
         except BaseException as exc:
-            now = exc.when if isinstance(exc, VelocitySourceLost) else core.getTime()
+            now = exc.when if isinstance(exc, VelocitySourceLost) else float(core.getTime())
             try:
                 if isinstance(exc, VelocitySourceLost) and self.rec is not None:
                     self.rec.input_failed(
                         now, source=exc.source, reason=exc.reason, error=exc.detail
                     )
-                self._finalize(now, aborted=True)
+                self._finalize(now, aborted=True, publish_end=False)
             except Exception:  # noqa: BLE001  # pragma: no cover - never mask the original error
                 logger.exception("could not write the abort summary")
             raise
@@ -173,7 +173,7 @@ class CenterOutApp:
 
     def render_preview(self, path: str | Path) -> Path:
         """Render one representative trial frame (used for docs/visual QC)."""
-        now = core.getTime()
+        now = float(core.getTime())
         self.state = "run"
         index = self.cfg.target_count // 4
         target = Target(
@@ -208,7 +208,7 @@ class CenterOutApp:
     def _loop(self) -> None:
         self._last_frame = core.getTime()
         while not self._exit:
-            now = core.getTime()
+            now = float(core.getTime())
             dt = min(0.1, max(0.0, now - self._last_frame))
             self._last_frame = now
             self._publish(now, dt)
@@ -292,7 +292,8 @@ class CenterOutApp:
 
     def _center_step(self, now: float) -> None:
         self.renderer.draw_countdown(0.0)
-        flip_time = self.win.flip()
+        flipped = self.win.flip()
+        flip_time = float(flipped) if flipped is not None else None
         if self.input.center_cursor(core.getTime()):
             self._cursor_centered = True
             self._start_countdown(flip_time)
@@ -419,7 +420,8 @@ class CenterOutApp:
             self._handle_outcome(self.engine.update(now, x, y, clicks))
 
         self.renderer.draw_run(now, self.engine, self.input.cursor_px)
-        flip_time = self.win.flip()
+        flipped = self.win.flip()
+        flip_time = float(flipped) if flipped is not None else None
 
         if self._pending_cue:
             self._mark_cue(flip_time)
@@ -448,7 +450,10 @@ class CenterOutApp:
         if outcome.armed:
             self._pending_armed = True
         if outcome.trial is not None:
-            self.reporter.trial(outcome.trial, block=self.block)
+            next_phase = "iti"
+            if self.engine.phase is Phase.DONE:
+                next_phase = "done" if self.block >= self.cfg.blocks else "rest"
+            self.reporter.trial(outcome.trial, block=self.block, next_phase=next_phase)
             self._maybe_recenter(outcome.trial)
             self.reporter.reward_trial(
                 outcome.trial.offset, outcome.trial, block=self.block
@@ -545,25 +550,25 @@ class CenterOutApp:
         )
         flash_until = self.renderer.cursor_flash_until
         self.monitor.update(
-            phase=phase,
-            block=self.block,
-            trials_done=engine.stats.attempts,
-            target=target_info,
-            dwell_progress=round(engine.dwell_progress, 3),
-            block_elapsed=(
-                round(block_elapsed, 2) if block_elapsed is not None else None
-            ),
-            flash_until=(
-                time.time() + (flash_until - now) if flash_until > now else None
-            ),
-            aborted=engine.aborted and self.state == "done",
+            state={
+                "cursor": tuple(round(value, 1) for value in self.input.cursor_px),
+                "fps": round(self._fps, 1) if self._fps is not None else None,
+                'phase': phase,
+                'target': target_info,
+                'dwell_progress': round(engine.dwell_progress, 3),
+                'flash_until': time.time() + (flash_until - now) if flash_until > now else None,
+            },
+            progress={
+                'block': self.block,
+                'trials_done': engine.stats.attempts,
+                'block_elapsed': round(block_elapsed, 2) if block_elapsed is not None else None,
+            },
         )
-        self.monitor.cursor(*self.input.cursor_px, fps=self._fps)
 
     # ------------------------------------------------------------------
     # finalisation
     # ------------------------------------------------------------------
-    def _finalize(self, now: float, aborted: bool) -> None:
+    def _finalize(self, now: float, aborted: bool, *, publish_end: bool = True) -> None:
         if self._finalized:
             return
         self._finalized = True
@@ -592,7 +597,7 @@ class CenterOutApp:
         self._summary = summary
         self._done_at = now
         self.state = "done"
-        self.reporter.session_end(now, summary, aborted=aborted)
+        self.reporter.session_end(now, summary, aborted=aborted, publish_end=publish_end)
         logger.info(
             "session {}: blocks={}/{} attempts={} hits={} misclicks={} "
             "mean_rt={}",

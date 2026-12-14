@@ -9,6 +9,7 @@ export const TARGET_COLORS: Record<number, string> = {
 export const PHASE_LABELS: Record<string, string> = {
   pending: "等待启动",
   starting: "启动中",
+  opening: "正在开启 LSL",
   testing: "奖励自检",
   closed: "已关闭",
   locked: "配置已锁定",

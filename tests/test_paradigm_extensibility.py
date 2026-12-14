@@ -19,7 +19,7 @@ from bci_mi_paradigm.core.config_resolve import resolve
 from bci_mi_paradigm.core.params import CONDITION, EXPERIMENT, ConfigError, Form, param
 from bci_mi_paradigm.panel import form_groups, form_schema
 from bci_mi_paradigm.recording.recorder import SessionRecorder
-from conftest import begin_run, make_station
+from conftest import current_view, finish_run, begin_run, make_station
 
 SHARED_TASK_FIELDS = (
     "blocks", "block_rest", "max_seconds", "countdown_seconds", "seed", "require_clean_git",
@@ -126,10 +126,10 @@ def test_panel_composes_and_records_the_paradigm() -> None:
         assert payload["values"]["threshold"] == 0.5
 
         run_id = begin_run(station, station.draft, "test")
-        station.controller.finish(run_id, "finished", summary={})  # noqa: SLF001
+        finish_run(station, run_id, "finished", summary={})  # noqa: SLF001
         record = station.snapshot()["runs"][-1]  # noqa: SLF001
         assert record["paradigm"] == "dummy"
-        assert (record["blocks"], record["trials_per_block"]) == (1, 1)
+        assert (record["plan"]["blocks"], record["plan"]["trials_per_block"]) == (1, 1)
         assert "rows" not in record
     finally:
         station.close()

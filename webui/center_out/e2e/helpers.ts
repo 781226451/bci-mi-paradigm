@@ -45,7 +45,7 @@ export async function openDevice(page: Page, family: string): Promise<void> {
 
 export async function stopCurrentRun(request: APIRequestContext): Promise<void> {
   const state = await (await request.get("/api/state")).json();
-  if (["pending", "starting", "running"].includes(state.status)) {
+  if (["pending", "starting", "running"].includes(state.status) && !state.outcome) {
     await request.post("/api/stop", { data: { run_id: state.run_id } });
   }
 }

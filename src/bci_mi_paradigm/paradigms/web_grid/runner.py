@@ -167,7 +167,11 @@ class WebGridApp:
             psychopy_version=psychopy.__version__,
             python_version=platform.python_version(),
         )
-        self.monitor.update(phase="intro")
+        self.monitor.update(
+            state={
+                'phase': 'intro',
+            },
+        )
 
     # ------------------------------------------------------------------
     # public entry points
@@ -176,13 +180,13 @@ class WebGridApp:
         try:
             self._loop()
         except BaseException as exc:
-            now = exc.when if isinstance(exc, VelocitySourceLost) else core.getTime()
+            now = exc.when if isinstance(exc, VelocitySourceLost) else float(core.getTime())
             try:
                 if isinstance(exc, VelocitySourceLost) and self.rec is not None:
                     self.rec.input_failed(
                         now, source=exc.source, reason=exc.reason, error=exc.detail
                     )
-                self._finalize(now, aborted=True)
+                self._finalize(now, aborted=True, publish_end=False)
             except Exception:  # noqa: BLE001  # pragma: no cover - never mask the original error
                 logger.exception("could not write the abort summary")
             raise
@@ -191,7 +195,7 @@ class WebGridApp:
 
     def render_preview(self, path: str | Path) -> Path:
         """Render one representative trial frame (used for docs/visual QC)."""
-        now = core.getTime()
+        now = float(core.getTime())
         self.state = "run"
         cell = Cell(self.cfg.rows // 2, min(self.cfg.cols - 1, self.cfg.cols // 2 + 1))
         self.engine.target = Target(
@@ -229,7 +233,7 @@ class WebGridApp:
     def _loop(self) -> None:
         self._last_frame = core.getTime()
         while not self._exit:
-            now = core.getTime()
+            now = float(core.getTime())
             dt = min(0.1, max(0.0, now - self._last_frame))
             self._last_frame = now
             self._publish_panel(now, dt)
@@ -308,13 +312,19 @@ class WebGridApp:
         self._cursor_centered = False
         self._centering_started = now
         self.monitor.update(
-            phase="countdown",
-            block=self.block,
-            trials_done=0,
-            target=None,
-            dwell_progress=0.0,
-            block_elapsed=None,
-            block_bps=None,
+            state={
+                'phase': 'countdown',
+                'target': None,
+                'dwell_progress': 0.0,
+            },
+            progress={
+                'block': self.block,
+                'trials_done': 0,
+                'block_elapsed': None,
+            },
+            metrics={
+                'block_bps': None,
+            },
         )
         logger.info(
             "block {}/{}: centring the cursor before the countdown",
@@ -333,7 +343,8 @@ class WebGridApp:
         blocks take the same path, so a block never starts off-centre.
         """
         self.renderer.draw_countdown(now, (0.0, 0.0))
-        flip_time = self.win.flip()
+        flipped = self.win.flip()
+        flip_time = float(flipped) if flipped is not None else None
         if self.input.center_cursor(core.getTime()):
             self._cursor_centered = True
             self._start_countdown(flip_time)
@@ -412,10 +423,14 @@ class WebGridApp:
         self.state = "rest"
         self._rest_until = now + self.cfg.block_rest
         self.monitor.update(
-            phase="rest",
-            target=None,
-            dwell_progress=0.0,
-            block_elapsed=round(self.engine.elapsed(now), 2),
+            state={
+                'phase': 'rest',
+                'target': None,
+                'dwell_progress': 0.0,
+            },
+            progress={
+                'block_elapsed': round(self.engine.elapsed(now), 2),
+            },
         )
         logger.info("rest {} s before block {}", self.cfg.block_rest, self.block + 1)
         self.reporter.rest_start(now)
@@ -464,7 +479,8 @@ class WebGridApp:
             self._handle_outcome(self.engine.update(now, x, y, clicks))
 
         self.renderer.draw_run(now, self.engine, self.input.cursor_px)
-        flip_time = self.win.flip()
+        flipped = self.win.flip()
+        flip_time = float(flipped) if flipped is not None else None
 
         if self._pending_target_onset:
             self._mark_target_onset(flip_time)
@@ -523,19 +539,16 @@ class WebGridApp:
             return
         self.engine.retime_onset(flip_time)
         self.monitor.update(
-            phase="run",
-            block=self.block,
-            trials_done=self.engine.stats.attempts,
-            target={
-                "row": target.cell.row,
-                "col": target.cell.col,
-                "label": target.cell.label,
-                "button": target.required_button,
-                "index": target.index,
-                "onset_s": flip_time,
+            state={
+                'phase': 'run',
+                'target': {'row': target.cell.row, 'col': target.cell.col, 'label': target.cell.label, 'button': target.required_button, 'index': target.index, 'onset_s': flip_time},
+                'dwell_progress': 0.0,
             },
-            dwell_progress=0.0,
-            block_elapsed=round(self.engine.elapsed(flip_time), 2),
+            progress={
+                'block': self.block,
+                'trials_done': self.engine.stats.attempts,
+                'block_elapsed': round(self.engine.elapsed(flip_time), 2),
+            },
         )
         logger.debug(
             "block {} target {} onset cell={} button={} t={:.4f}",
@@ -568,25 +581,24 @@ class WebGridApp:
         )
         flash_until = self.renderer.cursor_flash_until
         self.monitor.update(
-            dwell_progress=round(engine.dwell_progress, 3),
-            block_elapsed=(
-                round(block_elapsed, 2) if block_elapsed is not None else None
-            ),
-            block_bps=(
-                round(engine.summary(now)["bps"], 3)
-                if engine.stats.attempts
-                else None
-            ),
-            flash_until=(
-                time.time() + (flash_until - now) if flash_until > now else None
-            ),
+            state={
+                "cursor": tuple(round(value, 1) for value in self.input.cursor_px),
+                "fps": round(self._fps, 1) if self._fps is not None else None,
+                'dwell_progress': round(engine.dwell_progress, 3),
+                'flash_until': time.time() + (flash_until - now) if flash_until > now else None,
+            },
+            progress={
+                'block_elapsed': round(block_elapsed, 2) if block_elapsed is not None else None,
+            },
+            metrics={
+                'block_bps': round(engine.summary(now)['bps'], 3) if engine.stats.attempts else None,
+            },
         )
-        self.monitor.cursor(*self.input.cursor_px, fps=self._fps)
 
     # ------------------------------------------------------------------
     # finalisation
     # ------------------------------------------------------------------
-    def _finalize(self, now: float, aborted: bool) -> None:
+    def _finalize(self, now: float, aborted: bool, *, publish_end: bool = True) -> None:
         if self._finalized:
             return
         self._finalized = True
@@ -625,6 +637,7 @@ class WebGridApp:
         self.reporter.session_end(
             now,
             summary,
+            publish_end=publish_end,
             aborted=aborted,
             block=self.block,
             trials_done=self.engine.stats.attempts,
