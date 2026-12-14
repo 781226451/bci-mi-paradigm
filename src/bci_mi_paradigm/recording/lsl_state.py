@@ -1,6 +1,6 @@
 """LSL state stream publisher: one outlet per run, owned by one thread.
 
-The panel opens the outlet once per run, in the run's startup step 2 ("开启
+Session startup opens the outlet once per run, in the run's startup step 2 ("开启
 LSL"), with the configuration locked at step 1; it cannot be switched during the
 run.  The publisher's own thread owns the outlet for its whole life: it creates
 it, pushes the periodic snapshots, queries the consumers, pushes the final
@@ -140,6 +140,7 @@ class LslStatePublisher:
                     if self._final_linger > 0 and outlet.consumers():
                         time.sleep(self._final_linger)
                 except Exception as exc:  # noqa: BLE001 - closing anyway
+                    self.error = f"{type(exc).__name__}: {exc}"
                     logger.debug("final LSL state push failed: {}", exc)
         finally:
             try:

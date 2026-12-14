@@ -39,7 +39,7 @@ from ..core.params import (
     plain,
 )
 
-STATE_SCHEMA = "bcimi.state/2"
+STATE_SCHEMA = "bcimi.state/3"
 
 __all__ = [
     "STATE_SCHEMA",
@@ -51,9 +51,9 @@ __all__ = [
 ]
 
 
-def state_source_id(session_id: str) -> str:
-    """The LSL ``source_id`` of one run's state stream (unique per session)."""
-    return f"bcimi-state-{session_id}" if session_id else "bcimi-state"
+def state_source_id(run_id: str) -> str:
+    """The unique LSL source identifier of an accepted run."""
+    return f"bcimi-state-{run_id}"
 
 
 def _exported(item: Param) -> bool:
@@ -97,6 +97,7 @@ def state_metadata(
     families: DeviceFamilies,
     *,
     session_id: str,
+    run_id: str,
 ) -> dict[str, Any]:
     """The ``desc`` content of one run's state stream."""
     meta: dict[str, Any] = {
@@ -105,6 +106,7 @@ def state_metadata(
             "paradigm": paradigm.name,
             "subject": config.subject,
             "session_id": session_id,
+            "run_id": run_id,
         },
         "condition": condition_values(config),
     }
@@ -132,7 +134,7 @@ def check_state_metadata(
     from .lsl import validate_desc
 
     try:
-        validate_desc(state_metadata(paradigm, config, families, session_id="check"))
+        validate_desc(state_metadata(paradigm, config, families, session_id="check", run_id="check"))
     except Exception as exc:  # noqa: BLE001 - any failure here blocks the run
         raise ConfigError(
             f"LSL 状态流 metadata 无效（{type(exc).__name__}: {exc}）；"

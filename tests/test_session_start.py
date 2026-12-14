@@ -110,17 +110,17 @@ def resolved_for(paradigm, tmp_path: Path, **values):
     return resolve(paradigm, build_device_families(), [layer])
 
 
-def run_session(resolved, monitor=None, *, publish_lsl=True):
+def run_session(resolved, monitor=None):
     families = build_device_families()
     if monitor is not None:
-        return start_session(resolved, monitor, families=families, publish_lsl=publish_lsl)
+        return start_session(resolved, monitor, families=families)
     station = Station(base=resolved, families=families)
     try:
         station.start({}, manual=False)
         return RunLoop(
             station.controller,
             lambda resolved, view: start_session(
-                resolved, view, families=families, publish_lsl=publish_lsl,
+                resolved, view, families=families,
             ),
         ).run_once()
     finally:
@@ -292,26 +292,3 @@ def test_a_state_stream_that_cannot_be_created_fails_the_run(tmp_path: Path, mon
     detail = json.loads(events[-1]["detail"])
     assert detail["stage"] == "lsl_state" and "no network interface" in detail["error"]
     assert "streams_opened" not in [row["event"] for row in events]
-
-
-def _warnings_while(action) -> list[str]:
-    lines: list[str] = []
-    sink = logger.add(lambda message: lines.append(str(message)), level="WARNING")
-    try:
-        action()
-    finally:
-        logger.remove(sink)
-    return lines
-
-
-def test_a_run_without_the_panel_warns_that_no_state_stream_is_published(tmp_path: Path) -> None:
-    """--no-dashboard: lsl_state is set, but only the panel publishes the stream."""
-    resolved = resolved_for(RecordingParadigm(), tmp_path, lsl_state=True)
-    lines = _warnings_while(lambda: run_session(resolved, publish_lsl=False))
-    assert any("no LSL state stream is published" in line for line in lines)
-
-
-def test_no_warning_when_the_panel_opened_the_state_stream(tmp_path: Path) -> None:
-    resolved = resolved_for(RecordingParadigm(), tmp_path, lsl_state=True)
-    lines = _warnings_while(lambda: run_session(resolved, Monitor()))  # opens "StateX"
-    assert not any("no LSL state stream is published" in line for line in lines)

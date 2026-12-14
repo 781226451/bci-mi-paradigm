@@ -184,7 +184,6 @@ def start_session(
     *,
     families: DeviceFamilies,
     reward_catalog: RewardCatalog | None = None,
-    publish_lsl: bool = True,
 ) -> ExperimentResult:
     """Run the locked configuration using the handle acquired for this run."""
     if monitor.stop_requested:
@@ -205,17 +204,17 @@ def start_session(
         if not monitor.wait_step(STREAMS):
             return _abort_before(locked, STREAMS)
         with startup_stage(recorder, "lsl_state"):
-            if config.lsl_state and publish_lsl:
+            if config.lsl_state:
                 from ..recording.lsl_state import LslStatePublisher
                 from ..recording.stream_meta import state_metadata, state_source_id
 
                 try:
                     metadata = state_metadata(
-                        paradigm, config, families, session_id=locked.session_id,
+                        paradigm, config, families, session_id=locked.session_id, run_id=monitor.run_id,
                     )
                     publisher = LslStatePublisher(
                         monitor.lsl_snapshot, config.lsl_state_stream, config.lsl_state_rate,
-                        metadata=metadata, source_id=state_source_id(locked.session_id),
+                        metadata=metadata, source_id=state_source_id(monitor.run_id),
                     )
                     publisher.start()
                 except Exception as exc:
@@ -227,8 +226,6 @@ def start_session(
         recorder.event("streams_opened", recorder.now(), detail={
             "state": publisher.stream_name if publisher is not None else None,
         })
-        if config.lsl_state and not publish_lsl:
-            logger.warning("lsl_state is set, but no LSL state stream is published without the panel")
         if not monitor.wait_step(PARADIGM) or not monitor.enter():
             return _abort_before(locked, PARADIGM)
         recorder.event("paradigm_entered", recorder.now())

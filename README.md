@@ -268,26 +268,19 @@ while True:
 | --- | --- |
 | 已启用、实验未开始 | 不存在（不会产生任何数据） |
 | 点“启动实验”（步骤 ① 锁定配置） | 还不存在 |
-| 点“开启 LSL”（步骤 ②） | 创建，按频率推送；样本 `status=running`、`phase=ready`，等待“进入范式”。创建失败时运行立即失败 |
-| 点“进入范式”（步骤 ③） | 继续推送；范式打开窗口和设备期间 `phase=entering`，之后跟随范式（`intro`、`countdown`、`run`……） |
-| **范式结束时**（结束页出现前） | 补推最后一条样本（`phase=done`、`final=true`）；有客户端连接时等约 0.3 s 让它发出，然后关闭流（见下方“已知限制”）。`phase=done` 只出现在这条样本里：写入 `done` 与关流请求在同一把锁内完成。Web Grid 在收尾开始时发出这条样本，并带上最后一个试次的结果，不等奖励队列排空和数据收尾。不等窗口关闭，等待和关流都在发布线程里，不占用渲染循环 |
-| 中止（Esc / 页面“中止”） | 同上，最后一条样本带 `final=true` |
-| 下一次运行 | 用同样的流名重新创建，`source_id` 随会话 ID 改变（例外见下方“已知限制”） |
+| 点“开启 LSL”（步骤 ②） | 按锁定配置创建流。等待进入范式时样本的 `status` 为 `starting` |
+| 点“进入范式”（步骤 ③） | 样本的 `status` 变为 `running`，范式开始上报自己的 `state.phase` |
+| 范式结束、出错或中止 | 发送一条 `final=true` 的样本。其 `status` 为 `finished`、`failed`、`aborted` 或 `stopped` |
+| 下一次运行 | 为新 UUID 开流，流名可复用 |
 
-状态流的 `source_id` 格式为 `bcimi-state-<session_id>`。LabRecorder 等录制软件会用它识别断线后重新出现的流。
-
-> ⚠️ **已知限制：不同被试用同一个会话标签时，`source_id` 会重复。**
->
-> - **原因**：`source_id` 只由会话 ID 决定，而会话 ID 只在“输出目录 / 被试”这一层不重复：同一被试再用同一标签会自动加后缀（`S1`、`S1-2`……），换了被试就不会。所以 `sub-01` 的 `--session S1` 和 `sub-02` 的 `--session S1` 都得到 `bcimi-state-S1`。
-> - 两次运行的本地文件分别保存在 `data/sub-01/ses-S1/` 和 `data/sub-02/ses-S1/`（默认输出目录）。即使由一名操作员在同一个面板上依次启动，若 LabRecorder 持续录入同一个 XDF，也可能把第二条状态流当作第一条流的重连，导致第二段数据沿用 `sub-01` 的流头信息。
-> - 每轮结束后停止 LabRecorder 录制，下一轮另存一个 XDF。若需要跨被试连续录制，请使用能区分各次运行的会话标签，例如 `--session sub01-S1` 和 `--session sub02-S1`。
+状态流的 `source_id` 为 `bcimi-state-<run_id>`。UUID 在启动受理时生成，同一会话标签的多个运行各有独立的流标识。`session_id` 用于对应会话目录。无面板运行同样按锁定配置开流，自动放行启动步骤。
 
 结束后不会再有任何数据；客户端在步骤 ② 之后 resolve 即可连上，实验结束时流随之结束：默认的 inlet 会在超时后返回 `None`，用 `recover=False` 打开的 inlet 会立即抛出 `LostError`（下方示例用的是后者）。建议在步骤 ② 和 ③ 之间确认 LabRecorder 已经连上状态流，再点“进入范式”。
 
 > ⚠️ **已知限制：最后一条样本（`final=true`）不保证送达。**
 >
 > - **原因**：liblsl 异步发送，`push_sample` 只是把数据放进发送队列；outlet 没有“等发送完毕”的接口，销毁 outlet 时还没发出的数据会被丢弃。在本机实测推送后立即关流，最后一条样本丢失 4/10～10/10。
-> - **现在的处理**：推送最后一条样本后，如果有客户端连接，发布线程等待 `FINAL_LINGER_S`（0.3 s，`panel/lsl_state.py`）再关流。本机实测等待 0.05 s 起即 10/10 送达，0.3 s 留了余量。这是经验值：录制软件在另一台机器上、网络较慢时仍可能丢失。
+> - **现在的处理**：推送最后一条样本后，如果有客户端连接，发布线程等待 `FINAL_LINGER_S`（0.3 s，`recording/lsl_state.py`）再关流。本机实测等待 0.05 s 起即 10/10 送达，0.3 s 留了余量。这是经验值：录制软件在另一台机器上、网络较慢时仍可能丢失。
 > - **为什么不能彻底解决**：liblsl 的同步模式（`transp_sync_blocking`，推送返回时数据已写入每个客户端的连接）只支持定长格式；状态流是变长的 `string`（JSON），创建同步 outlet 会失败。
 > - **客户端应当**：把“流结束”本身也当作运行结束的信号（`pull_sample` 返回 `None` 或抛出 `LostError`），不要只等 `final=true`。运行结束的准确时刻以会话目录的 `events.csv` 为准。
 
@@ -297,38 +290,46 @@ while True:
 
 ```powershell
 uv run webgrid --lsl-state
-uv run webgrid --lsl-state --lsl-state-stream MyRig --lsl-state-rate 20
+uv run webgrid --no-dashboard --lsl-state --lsl-state-stream MyRig --lsl-state-rate 20
 ```
 
 流属性：`name` 默认 `BcimiState`、`type="BciMiState"`、单通道 `string`、`nominal_srate=0`（不规则推送）。每个样本是一段 JSON，只含运行中会变化的状态：
 
 ```json
 {
-  "schema": "bcimi.state/2",
-  "status": "running",              // idle | running | stopping
-  "phase": "run",                   // locked|ready|entering|intro|countdown|run|iti|rest|done（center-out 另有 wait_center）
-  "session_id": "20261107-171124",  // 与 metadata 对齐用
-  "block": 1, "trial": 2,           // trial = 本 block 已完成的试次数
-  "target": {"index": 3, "row": 5, "col": 6, "label": "r6c7", "button": 1},
-  "dwell_progress": 0.0, "elapsed_s": 2.5, "fps": 60.1,
-  "hits": 2, "timeouts": 0, "misclicks": 0,
-  "last_trial": {"block": 1, "trial": 2, "cell": "r3c2", "outcome": "hit", "rt": 0.135, "misclicks": 0, "path_efficiency": 1.0},
-  "final": false                    // true = 最后一条，随后流关闭
+  "schema": "bcimi.state/3",
+  "run_id": "7d88c617-4e8a-42b6-9458-e71f3a147988",
+  "session_id": "20261107-171124",
+  "status": "running",
+  "error": null,
+  "final": false,
+  "state": {
+    "phase": "run",
+    "target": {"index": 3, "row": 5, "col": 6, "label": "r6c7", "button": 1},
+    "cursor": [27.9, 14.0],
+    "dwell_progress": 0.0,
+    "fps": 60.1
+  },
+  "progress": {"block": 1, "trials_done": 2, "block_elapsed": 2.5},
+  "metrics": {"hits": 2, "timeouts": 0, "misclicks": 0, "block_bps": 2.37},
+  "last_trial": {"block": 1, "trial": 2, "cell": "r3c2", "outcome": "hit", "rt": 0.135}
 }
 ```
 
+开流时三个命名空间可以为空。范式自行决定何时提交阶段、目标、进度和指标。只有已提交试次才有 `last_trial`。接收端可以用 `status` 区分启动、运行和收尾。
+
 Web Grid 的字段对应关系：
 
-| 阶段 | `trial` | `target` | `last_trial` |
+| 阶段 | `progress.trials_done` | `state.target` | `last_trial` |
 | --- | --- | --- | --- |
-| `run` | `target.index − 1` | 正在进行的目标 | 上一个试次（block 内第一个目标时为上一 block 的或 `null`） |
+| `run` | `state.target.index − 1` | 正在进行的目标 | 上一个试次（block 内第一个目标时为上一 block 的试次，首轮首试次前省略） |
 | `iti` | 刚结束的试次编号 | 保留刚结束的目标 | 刚结束的试次，`trial` 相同 |
 | `rest` | 该 block 已完成的试次数 | `null` | 该 block 的最后一个试次 |
 | `done` | 最后一个 block 已完成的试次数 | `null` | 会话的最后一个试次；正常结束时它只出现在最终样本中 |
 
 试次结果与随后的阶段一起出现：命中或超时后，同一条快照里已是 `iti`、`rest` 或 `done`，不会出现目标已有结果但仍标记为 `run` 的快照。
 
-样本的发送时刻使用 LSL 自带的时间戳（`pull_sample()` 返回的第二个值，LabRecorder 也会写进 XDF）。LabRecorder 用流的时钟校正把样本与其他流对齐。Web Grid 的状态可额外携带 `target.onset_s`（目标翻帧）和 `last_trial.offset_s`（试次结束）。这两个值与 `events.csv` 的 `monotonic_s` 使用同一个 PsychoPy 时钟，流描述中的 `<event_clock>` 标明时钟来源。
+样本的发送时刻使用 LSL 自带的时间戳（`pull_sample()` 返回的第二个值，LabRecorder 也会写进 XDF）。LabRecorder 用流的时钟校正把样本与其他流对齐。Web Grid 的状态可额外携带 `state.target.onset_s`（目标翻帧）和 `last_trial.offset_s`（试次结束）。这两个值与 `events.csv` 的 `monotonic_s` 使用同一个 PsychoPy 时钟，流描述中的 `<event_clock>` 标明时钟来源。
 
 会话的 `summary.json` 在 `results.lsl_clock_alignment` 保存首尾的 PsychoPy 与 LSL 时钟配对。计算事件到首条快照的延迟时，先用配对将事件时间转到 LSL 时钟。如果分析使用了 XDF 流时钟校正，也给换算后的事件时间应用同一校正。墙上时钟见 `events.csv` 的 `utc` 列。
 
@@ -339,8 +340,8 @@ Web Grid 的字段对应关系：
 ```xml
 <desc>
   <manufacturer>bci-mi-paradigm</manufacturer>
-  <schema>bcimi.state/2</schema>
-  <session><paradigm>web_grid</paradigm><subject>sub-01</subject><session_id>20261107-171124</session_id></session>
+  <schema>bcimi.state/3</schema>
+  <session><paradigm>web_grid</paradigm><subject>sub-01</subject><session_id>20261107-171124</session_id><run_id>7d88c617-4e8a-42b6-9458-e71f3a147988</run_id></session>
   <condition><blocks>2</blocks><block_rest>10.0</block_rest>…<seed>20261107</seed><input>joystick</input>…
              <selection>dwell</selection><dwell_time>1.0</dwell_time><trial_timeout>15.0</trial_timeout><iti>0.0</iti></condition>
   <devices><input><feedback_duration>2.0</feedback_duration>…</input></devices>
@@ -353,16 +354,40 @@ Web Grid 的字段对应关系：
 - 结构是固定的（`recording/lsl.py` 的 `create_desc`）：`session`、`condition`、`paradigm` 各是一层“名字 → 标量”，`devices` 下每个设备族一层；不支持列表和更深的嵌套。
 - 值只能是字符串、数字、布尔或空：布尔值写作 `true`/`false`，空值写作空文本。
 - 快速失败：勾选了“发布 LSL 状态流”时，启动请求（“启动实验”或 `--run-now`）会先生成并检查这次运行的 metadata（`validate_desc`）。不合规，或范式的 `stream_extras` 本身出错，就直接拒绝启动，不创建会话目录；错误写明出错位置（如 `paradigm.order: not a scalar desc value (list)`），显示在表单的“发布 LSL 状态流”上，命令行则报错退出。修正范式或参数，或者关掉状态流，才能启动。
-- `<paradigm>` 是范式自己补充的派生信息（范式实现可选方法 `stream_extras(config)`，返回一层“名字 → 标量”；名字须以字母或 `_` 开头，只含字母、数字、`_`、`.`、`-`）。web-grid 的 `target.row`/`col` 从 0 开始计数（`grid_index_base`）。
+- `<paradigm>` 是范式自己补充的派生信息（范式实现可选方法 `stream_extras(config)`，返回一层“名字 → 标量”；名字须以字母或 `_` 开头，只含字母、数字、`_`、`.`、`-`）。Web Grid 的 `state.target.row` 和 `state.target.col` 从 0 开始计数（`grid_index_base`）。
 
-从 `bcimi.state/1` 升级：样本中的 `paradigm`、`subject` 移到 `session/*`，`blocks`、`trials_per_block` 对应 `condition/blocks`、`condition/trials`；`utc` 已删除，样本时刻改用 LSL 时间戳。v1 样本中的 `subject` 实际一直为 `null`，现在 metadata 从运行配置中取到了真实值。
+#### 从 `bcimi.state/2` 升级
+
+| `/2` 字段 | Web Grid `/3` | Center-Out `/3` |
+| --- | --- | --- |
+| `schema` | `bcimi.state/3` | `bcimi.state/3` |
+| `status` | `status`，末帧使用运行结果 | 同左 |
+| `session_id` | `session_id` | `session_id` |
+| `phase` | `state.phase` | `state.phase`，含 `wait_center` |
+| `block` | `progress.block` | `progress.block` |
+| `trial` | `progress.trials_done` | `progress.trials_done` |
+| `target` | `state.target`，含 `index/row/col/label/button/onset_s` | `state.target`，含 `index/target_index/label/angle_deg/x_px/y_px/active` |
+| `cursor` | `state.cursor` | `state.cursor` |
+| `dwell_progress` | `state.dwell_progress` | `state.dwell_progress` |
+| `elapsed_s` | `progress.block_elapsed` | `progress.block_elapsed` |
+| `fps` | `state.fps` | `state.fps` |
+| `hits` | `metrics.hits` | `metrics.hits` |
+| `timeouts` | `metrics.timeouts` | `metrics.timeouts` |
+| `misclicks` | `metrics.misclicks` | `metrics.misclicks` |
+| `last_trial` | `last_trial`，含 `offset_s` | `last_trial`，含 `angle_deg` 和 `path_efficiency` |
+| `error` | `error` | `error` |
+| `final` | `final` | `final` |
+| 新字段 | `run_id`、`state.cursor`、`metrics.block_bps` | `run_id`、`state.cursor`、`metrics.mean_rt_s`、`metrics.mean_path_efficiency` |
+
+历史行通过 `run_id` 下载对应的 `session-config.toml`。文件可以继续导入或用于锁定重跑。
 
 客户端示例（Python / pylsl）：
 
 ```python
 import json, pylsl
 streams = pylsl.resolve_byprop("name", "BcimiState", timeout=10)  # 步骤 ②“开启 LSL”之后
-inlet = pylsl.StreamInlet(streams[0], recover=False); inlet.open_stream()  # 流结束时抛 LostError
+inlet = pylsl.StreamInlet(streams[0], recover=False)
+inlet.open_stream()  # 流结束时抛 LostError
 info = inlet.info()  # 读取 XML 节点期间保留拥有该文档的 StreamInfo
 desc = info.desc()
 session, condition = desc.child("session"), desc.child("condition")
@@ -374,15 +399,17 @@ while True:
         break
     if sample is None:      # 5 s 内没有数据（状态流至少每 2 s 推送一次）：连接出了问题
         break
-    state = json.loads(sample[0])
-    print(ts, state["status"], state["phase"], state["block"], state["trial"], state["target"])
-    if state["final"]:      # 最后一条；不保证送达（见上文“已知限制”），所以不能只靠它判断结束
+    document = json.loads(sample[0])
+    state, progress = document["state"], document["progress"]
+    print(ts, document["run_id"], document["status"], state.get("phase"),
+          progress.get("block"), progress.get("trials_done"), state.get("target"))
+    if document["final"]:      # 最后一条；不保证送达（见上文“已知限制”），所以不能只靠它判断结束
         break
 ```
 
 MATLAB（`lsl_loadlib`）、Unity、C#、C++ 等任何 LSL 客户端都能同样读取，只是把字符串解析成 JSON。
 
-配置文件中对应 `lsl_state` / `lsl_state_stream` / `lsl_state_rate`。状态流由控制台进程发布（`--no-dashboard` 模式下没有）。
+配置文件中对应 `lsl_state` / `lsl_state_stream` / `lsl_state_rate`。启用后，实验进程在手动和自动启动时都发布状态流。
 
 状态流按固定频率采样，不适合做逐事件的 EEG 对齐。`events.csv` 中的 `target_onset` 在 `win.flip()` 返回之后记录，反应时也从该 flip 的时间戳计算；严格的 EEG 同步建议使用硬件触发或光电校验。
 
@@ -899,7 +926,7 @@ LSL 事件标记流（`BcimiMarkers`）连同它的参数 `lsl`、`lsl_stream`�
 - **已录的数据与新数据的差别**：
   - 会话目录里各 CSV 的列不变；`events.csv` 新增启动事件 `session_locked`、`streams_opened`、`paradigm_entered`（在启动步骤中止时为 `aborted_before_paradigm`，`summary.json` 带 `aborted_before`），见“快速开始”中的三步启动。
   - 以前录的 XDF 里可能有 `BcimiMarkers` 流，新数据里不再有；逐个事件的时刻一直以 `events.csv` 为准。
-  - 状态流样本的格式也变了，见上文“从 `bcimi.state/1` 升级”。
+  - 状态流样本的格式也变了，见上文“从 `bcimi.state/2` 升级”。
 
 ## 注意事项
 

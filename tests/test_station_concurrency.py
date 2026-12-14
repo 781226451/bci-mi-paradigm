@@ -6,6 +6,7 @@ import threading
 import pytest
 
 from bci_mi_paradigm.app.run_state import SessionView
+from bci_mi_paradigm.core.monitor import STREAMS
 from bci_mi_paradigm.panel.log_buffer import LogBuffer
 from bci_mi_paradigm.panel.sse import stream
 
@@ -56,6 +57,35 @@ def test_reward_self_test_reserves_the_station(monkeypatch):
         release.set()
         worker.join(5)
         station.start({})
+    finally:
+        release.set()
+        worker.join(5)
+        station.close()
+
+
+def test_close_waits_for_reward_self_test_to_release_device(monkeypatch):
+    station = make_station()
+    testing, release = threading.Event(), threading.Event()
+
+    def run_test(config, catalog):
+        testing.set()
+        assert release.wait(5)
+        return {"ok": True}
+
+    monkeypatch.setattr("bci_mi_paradigm.app.station.test_reward", run_test)
+    worker = threading.Thread(target=station.reward_self_test, args=({},))
+    worker.start()
+    try:
+        assert testing.wait(5)
+        station.close()
+        station.close()
+        assert station.snapshot()["status"] == "testing"
+        assert not station.controller.wait_closed(0)
+        with pytest.raises(RuntimeError):
+            station.start({})
+        release.set()
+        assert station.controller.wait_closed(5)
+        assert station.snapshot()["status"] == "closed"
     finally:
         release.set()
         worker.join(5)
@@ -127,6 +157,41 @@ def test_sse_resets_the_trial_offset_when_the_run_changes(monkeypatch):
         logs.close()
 
 
+def test_sse_encoding_recovers_without_losing_trials(monkeypatch):
+    station = make_station()
+    logs = LogBuffer()
+    closed = threading.Event()
+    frames = []
+    monkeypatch.setattr("bci_mi_paradigm.panel.sse.PUSH_INTERVAL", 0)
+    run_id = begin_run(station)
+    view = current_view(station)
+    view.enter()
+    view.add_trial({"score": 0})
+    view.update(state={"phase": "\ud800"})
+    logs.append("starting")
+
+    def write(message):
+        frame = json.loads(message.removeprefix(b"data: "))
+        frames.append(frame)
+        if len(frames) == 1:
+            view.update(state={"phase": "ready"})
+            logs.append("recovered")
+        else:
+            closed.set()
+
+    try:
+        stream(station, logs, closed, write)
+        error, recovered = frames
+        assert error["sse_error"] and error["logs"][-1] == "starting"
+        assert recovered["sse_error"] is None and recovered["reset"]
+        assert recovered["run_id"] == run_id and recovered["trial_offset"] == 0
+        assert recovered["trials"] == [{"score": 0}]
+        assert recovered["logs"] == ["recovered"]
+    finally:
+        station.close()
+        logs.close()
+
+
 def test_pending_cancel_and_late_commands_are_bound_to_run_id():
     station = make_station()
     try:
@@ -168,3 +233,41 @@ def test_late_producer_cannot_write_to_another_run():
         assert len(station.snapshot()["runs"]) == 1
     finally:
         station.close()
+
+
+def test_confirmation_publishes_next_phase_before_the_waiter_resumes(monkeypatch):
+    station = make_station()
+    waiting, resume = threading.Event(), threading.Event()
+    decision = []
+
+    def pause_after_announcing(*args):
+        waiting.set()
+        assert resume.wait(5)
+
+    monkeypatch.setattr("bci_mi_paradigm.app.run_controller.logger.info", pause_after_announcing)
+    old_run_id = station.start({})["run_id"]
+    station.stop(old_run_id)
+    run_id = begin_run(station, station.resolve_edits({"values": {"lsl_state": True}}))
+    view = current_view(station)
+    worker = threading.Thread(target=lambda: decision.append(view.wait_step(STREAMS)))
+    worker.start()
+    try:
+        assert waiting.wait(5)
+        with pytest.raises(RuntimeError):
+            station.advance(old_run_id, STREAMS)
+        assert station.snapshot()["startup"]["await"] == STREAMS
+        with pytest.raises(RuntimeError):
+            station.advance(run_id, "paradigm")
+        station.advance(run_id, STREAMS)
+        snapshot = station.snapshot()
+        assert snapshot["startup"]["await"] is None
+        assert snapshot["startup"]["phase"] == "opening"
+        assert snapshot["lsl"]["opening"]
+        with pytest.raises(RuntimeError):
+            station.advance(run_id, STREAMS)
+        station.stop(run_id)
+    finally:
+        resume.set()
+        worker.join(5)
+        station.close()
+    assert decision == [False]

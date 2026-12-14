@@ -7,20 +7,17 @@ import time
 from collections import deque
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 from loguru import logger
 
 from ..core.config_resolve import ResolvedConfig
 from ..core.control import TrialCursor
-from ..core.monitor import STREAMS, STEPS
+from ..core.monitor import STREAMS, STEPS, StateStream
 from ..core.params import plain
 from .draft import ConfigDraft
 from .startup_gate import StartupGate
 from .run_state import RunRequest, RunState, SessionView, validate_value
-
-if TYPE_CHECKING:
-    from ..recording.lsl_state import LslStatePublisher
 
 
 @dataclass(frozen=True)
@@ -133,27 +130,22 @@ class RunController:
             if not self._can_start(run):
                 return False
             assert run is not None
-            wants_stream = run.request.resolved.config.lsl_state
-            if step == STREAMS and not wants_stream:
+            if step == STREAMS and not run.request.resolved.config.lsl_state:
+                return True
+            if not run.request.manual:
+                run.gate.allow(step)
+                self._bump()
                 return True
             if step != STREAMS:
                 run.gate.phase = "ready"
-            if run.request.manual:
-                run.gate.wait_for(step)
-                self._bump()
-        if run.request.manual:
-            logger.info("run {} waiting for the experimenter: {}", run_id, step)
-        with self._cond:
-            if run.request.manual:
-                self._cond.wait_for(
-                    lambda: not self._can_start(self._active(run_id)) or run.gate.allowed == step
-                )
-            if not self._can_start(self._active(run_id)):
-                return False
-            run.gate.clear()
-            run.gate.phase = "opening" if step == STREAMS else "entering"
+            run.gate.wait_for(step)
             self._bump()
-            return True
+        logger.info("run {} waiting for the experimenter: {}", run_id, step)
+        with self._cond:
+            self._cond.wait_for(
+                lambda: not self._can_start(self._active(run_id)) or run.gate.allowed == step
+            )
+            return self._can_start(self._active(run_id))
 
     def advance(self, run_id: str, step: str) -> None:
         with self._cond:
@@ -164,7 +156,7 @@ class RunController:
             run.gate.confirm(step)
             self._bump()
 
-    def streams_opened(self, run_id: str, publisher: LslStatePublisher | None) -> bool:
+    def streams_opened(self, run_id: str, publisher: StateStream | None) -> bool:
         with self._cond:
             run = self._active(run_id)
             if not self._can_start(run):

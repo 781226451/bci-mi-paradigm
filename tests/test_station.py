@@ -137,8 +137,9 @@ def contradictions(samples: list[dict]) -> list[tuple[str, dict]]:
     """Samples whose fields disagree with each other (Web Grid semantics)."""
     found = []
     for s in samples:
-        phase, target, last, trial = s["phase"], s["target"], s["last_trial"], s["trial"]
-        same_block = last is not None and last.get("block") == s["block"]
+        phase, target = s["state"].get("phase"), s["state"].get("target")
+        last, trial = s.get("last_trial"), s["progress"].get("trials_done")
+        same_block = last is not None and last.get("block") == s["progress"].get("block")
         if phase == "done":
             found.append(("done before the final sample", s))
         if phase == "run" and target is not None:
@@ -1008,9 +1009,9 @@ def test_web_grid_publishes_flipped_targets_and_complete_trial_progress(station,
         app._start_countdown(start)
         app._publish_panel(start, 0.02)
         pending = publisher.snapshot()
-        assert pending["phase"] == "countdown"
-        assert pending["block"] == block and pending["trial"] == 0
-        assert pending["target"] is None
+        assert pending["state"]["phase"] == "countdown"
+        assert pending["progress"]["block"] == block and pending["progress"]["trials_done"] == 0
+        assert pending["state"]["target"] is None
 
         for index in (1, 2):
             onset = start + (index - 1) + 0.125
@@ -1018,23 +1019,23 @@ def test_web_grid_publishes_flipped_targets_and_complete_trial_progress(station,
             app.win.flip.return_value = onset
             app._run_frame(onset - 0.025)
             active = publisher.snapshot()
-            assert active["phase"] == "run"
-            assert active["block"] == block and active["trial"] == index - 1
-            assert active["target"]["index"] == index
-            assert active["target"]["onset_s"] == onset
+            assert active["state"]["phase"] == "run"
+            assert active["progress"]["block"] == block and active["progress"]["trials_done"] == index - 1
+            assert active["state"]["target"]["index"] == index
+            assert active["state"]["target"]["onset_s"] == onset
             target = app.engine.target
             app.input.read.return_value = (*target.centre_px, [target.required_button])
             app._run_frame(offset)
 
             finished = (block, index) == (2, 2)
             result = publisher.final if finished else publisher.snapshot()
-            assert result["phase"] == ("done" if finished else "rest" if index == 2 else "iti")
+            assert result["state"]["phase"] == ("done" if finished else "rest" if index == 2 else "iti")
             assert result["final"] is finished
-            assert result["trial"] == result["last_trial"]["trial"] == index
-            assert result["block"] == result["last_trial"]["block"] == block
+            assert result["progress"]["trials_done"] == result["last_trial"]["trial"] == index
+            assert result["progress"]["block"] == result["last_trial"]["block"] == block
             assert result["last_trial"]["offset_s"] == offset
-            assert result["hits"] == (block - 1) * 2 + index
-            assert result["target"] == (active["target"] if index == 1 else None)
+            assert result["metrics"]["hits"] == (block - 1) * 2 + index
+            assert result["state"]["target"] == (active["state"]["target"] if index == 1 else None)
 
     # No moment a periodic sample could be taken shows contradicting fields,
     # including between a block's last result and its rest/done; the last
@@ -1042,7 +1043,7 @@ def test_web_grid_publishes_flipped_targets_and_complete_trial_progress(station,
     assert observable.samples
     assert contradictions(observable.samples) == []
     assert not any(
-        (s["last_trial"] or {}).get("block") == 2 and (s["last_trial"] or {}).get("trial") == 2
+        (s.get("last_trial") or {}).get("block") == 2 and (s.get("last_trial") or {}).get("trial") == 2
         for s in observable.samples
     )
     assert publisher.rate == 50.0
@@ -1057,8 +1058,8 @@ def test_done_is_only_ever_in_the_final_sample(station, fake_lsl) -> None:
     view = current_view(station)
     view.update(state={"phase": "run"}, progress={"block": 1, "trials_done": 0})
     view.complete(state={"phase": "done", "target": None}, aborted=True)
-    assert [s["phase"] for s in observable.samples] == ["run"]
-    assert publisher.closed and publisher.final["phase"] == "done"
+    assert [s["state"].get("phase") for s in observable.samples] == ["run"]
+    assert publisher.closed and publisher.final["state"]["phase"] == "done"
     assert publisher.final["final"] is True
     finish_run(station, run_id, "aborted")
 
@@ -1074,11 +1075,11 @@ def test_a_result_published_with_done_is_in_the_final_sample(station, fake_lsl) 
         state={"phase": "done", "target": None}, progress={"block": 1, "trials_done": 1},
         metrics={"hits": 1},
     )
-    assert [s["phase"] for s in observable.samples] == ["run"]
+    assert [s["state"].get("phase") for s in observable.samples] == ["run"]
     assert publisher.closed
-    assert publisher.final["phase"] == "done" and publisher.final["final"] is True
-    assert publisher.final["trial"] == publisher.final["last_trial"]["trial"] == 1
-    assert publisher.final["hits"] == 1
+    assert publisher.final["state"]["phase"] == "done" and publisher.final["final"] is True
+    assert publisher.final["progress"]["trials_done"] == publisher.final["last_trial"]["trial"] == 1
+    assert publisher.final["metrics"]["hits"] == 1
     finish_run(station, run_id, "finished")
 
 
@@ -1289,7 +1290,7 @@ def test_both_steps_wait_for_the_experimenter(station, fake_lsl) -> None:
     # Entered: no longer "ready" while the paradigm opens its window and
     # devices, on the panel and on the state stream alike.
     assert station.snapshot()["startup"]["phase"] == "entering"
-    assert station.controller.lsl_snapshot(run_id)["phase"] == "entering"
+    assert station.controller.lsl_snapshot(run_id)["status"] == "starting"
     finish_run(station, run_id, "finished")
     assert station.snapshot()["startup"]["await"] is None
 

@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 from copy import deepcopy
+import csv
 from dataclasses import dataclass
 import json
+from pathlib import Path
 import threading
 
 import pytest
@@ -101,13 +103,15 @@ def execute(station):
 
 
 @pytest.mark.parametrize("name", ["timed", "score", "custom"])
-def test_minimal_paradigm_collects_its_own_metrics(tmp_path, name):
+def test_minimal_paradigm_collects_its_own_metrics(tmp_path, name, state_outlets):
     ready = threading.Event()
     release = threading.Event()
     release.set()
     paradigm = MinimalParadigm(name, ready, release)
     families = build_device_families()
-    resolved = resolve(paradigm, families, [Layer("cli", {"output_dir": str(tmp_path)}, "test")])
+    resolved = resolve(paradigm, families, [
+        Layer("cli", {"output_dir": str(tmp_path), "lsl_state": True}, "test"),
+    ])
     station = Station(base=resolved, families=families)
     try:
         run_id = station.start({}, manual=False)["run_id"]
@@ -118,13 +122,21 @@ def test_minimal_paradigm_collects_its_own_metrics(tmp_path, name):
         assert snapshot["plan"] == snapshot["runs"][0]["plan"] == {}
         assert snapshot["blocks"] == []
         assert snapshot["metrics"] == snapshot["runs"][0]["metrics"]
+        outlet, = state_outlets
+        assert outlet.closed.is_set()
+        final = outlet.samples[-1]
+        assert final["final"] and final["run_id"] == run_id
+        for namespace in ("state", "progress", "metrics"):
+            assert final[namespace] == snapshot[namespace]
         if name == "timed":
             assert snapshot["trials"] == []
+            assert "last_trial" not in final
             assert snapshot["state"] == {"phase": "resting"}
             assert snapshot["progress"]["remaining_s"] == 2
             assert snapshot["runs"][0]["duration_s"] == 3
         else:
             assert snapshot["trials"][0]["score"] == 0
+            assert final["last_trial"] == snapshot["trials"][0]
             assert snapshot["metrics"] == {"score": 0}
             assert json.dumps(snapshot, allow_nan=False)
         filename, contents = station.session_config_file(run_id)
@@ -134,12 +146,13 @@ def test_minimal_paradigm_collects_its_own_metrics(tmp_path, name):
 
 
 @pytest.mark.parametrize("name", ["web_grid", "center_out"])
-def test_builtin_demo_passes_strict_monitor(tmp_path, monkeypatch, name):
+def test_builtin_demo_passes_strict_monitor(tmp_path, monkeypatch, name, state_outlets):
     original = InputReader.start_requested
     monkeypatch.setattr(InputReader, "start_requested", lambda self, now, keys: original(self, now, ["space"]))
     resolved = make_resolved(
         name, input="demo", reward="off", fullscreen=False, trials=1, blocks=1,
         countdown_seconds=0, iti=0, auto_exit=True, output_dir=str(tmp_path),
+        lsl_state=True, lsl_state_rate=50,
     )
     station = Station(base=resolved, families=build_device_families())
     try:
@@ -151,10 +164,29 @@ def test_builtin_demo_passes_strict_monitor(tmp_path, monkeypatch, name):
         assert snapshot["trials"][0]["outcome"] == "hit"
         assert snapshot["metrics"]["hits"] == 1
         assert snapshot["runs"][0]["metrics"] == result.metrics
+        outlet, = state_outlets
+        assert outlet.closed.is_set()
+        *periodic, final = outlet.samples
+        assert all(not sample["final"] and sample["state"].get("phase") != "done" for sample in periodic)
+        targets = [sample["state"]["target"] for sample in periodic if sample["state"].get("target")]
+        assert targets and all(type(target["index"]) is int for target in targets)
+        assert final["schema"] == "bcimi.state/3" and final["final"]
+        assert final["state"]["phase"] == "done"
+        assert final["progress"]["trials_done"] == final["last_trial"]["trial"] == 1
+        assert type(final["metrics"]["hits"]) is int and final["metrics"]["hits"] == 1
+        assert final["last_trial"] == snapshot["trials"][0]
+        directory = Path(snapshot["data_dir"])
+        with (directory / "trials.csv").open(encoding="utf-8-sig", newline="") as file:
+            trial, = csv.DictReader(file)
+        assert trial["outcome"] == final["last_trial"]["outcome"]
+        summary = json.loads((directory / "summary.json").read_text(encoding="utf-8"))["results"]
+        assert summary["hits"] == final["metrics"]["hits"]
         if name == "center_out":
+            assert all(type(target["angle_deg"]) is float for target in targets)
             assert result.metrics["mean_rt_s"] is not None
             assert result.metrics["mean_path_efficiency"] is not None
         else:
+            assert all(type(target["row"]) is int for target in targets)
             assert result.metrics["bps"] > 0
     finally:
         station.close()

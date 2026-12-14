@@ -10,11 +10,11 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from ..core.config_resolve import ResolvedConfig
+from ..core.monitor import StateStream
 from ..recording.stream_meta import STATE_SCHEMA
 from .startup_gate import StartupGate
 
 if TYPE_CHECKING:
-    from ..recording.lsl_state import LslStatePublisher
     from .run_controller import RunController
 
 
@@ -57,7 +57,7 @@ class RunState:
     metrics: dict[str, Any] = field(default_factory=dict)
     trials: list[dict[str, Any]] = field(default_factory=list)
     blocks: list[dict[str, Any]] = field(default_factory=list)
-    publisher: LslStatePublisher | None = None
+    publisher: StateStream | None = None
     sealed: bool = False
     outcome: str | None = None
     error: str | None = None
@@ -69,28 +69,13 @@ class RunState:
         }
 
     def sample(self, status: str, *, final: bool) -> dict[str, Any]:
-        # The current outlet still publishes the phase-4 sample format.
-        fields = {**self.state, **self.progress, **self.metrics}
-        return {
-            "schema": STATE_SCHEMA,
-            "status": "running" if status == "starting" else status,
-            "phase": self.state.get("phase", self.gate.phase),
-            "session_id": self.session_id or "",
-            "subject": self.request.resolved.config.subject,
-            "paradigm": self.request.resolved.paradigm.name,
-            "block": fields.get("block"),
-            "trial": fields.get("trials_done"),
-            "target": fields.get("target"),
-            "cursor": fields.get("cursor"),
-            "fps": fields.get("fps"),
-            "dwell_progress": fields.get("dwell_progress"),
-            "hits": fields.get("hits", 0),
-            "timeouts": fields.get("timeouts", 0),
-            "misclicks": fields.get("misclicks", 0),
-            "last_trial": self.trials[-1] if self.trials else None,
-            "final": final,
+        sample = {
+            "schema": STATE_SCHEMA, "run_id": self.request.run_id, "session_id": self.session_id,
+            "status": status, "error": self.error, "final": final, **self.dynamic(),
         }
-
+        if self.trials:
+            sample["last_trial"] = self.trials[-1]
+        return sample
 
 
 class SessionView:
@@ -98,8 +83,12 @@ class SessionView:
 
     def __init__(self, controller: RunController, run: RunState) -> None:
         self._controller = controller
-        self.run_id = run.request.run_id
+        self._run_id = run.request.run_id
         self._stop = run.stop
+
+    @property
+    def run_id(self) -> str:
+        return self._run_id
 
     @property
     def stop_requested(self) -> bool:
@@ -114,7 +103,7 @@ class SessionView:
     def enter(self) -> bool:
         return self._controller.enter(self.run_id)
 
-    def streams_opened(self, publisher: LslStatePublisher | None) -> bool:
+    def streams_opened(self, publisher: StateStream | None) -> bool:
         return self._controller.streams_opened(self.run_id, publisher)
 
     def stream_failed(self, error: str) -> None:
@@ -123,19 +112,29 @@ class SessionView:
     def lsl_snapshot(self) -> dict[str, Any] | None:
         return self._controller.lsl_snapshot(self.run_id)
 
-    def update(self, **fields: Any) -> None:
-        self._controller.report(self.run_id, **fields)
+    def update(
+        self, *, state: Mapping[str, Any] | None = None,
+        progress: Mapping[str, Any] | None = None, metrics: Mapping[str, Any] | None = None,
+    ) -> None:
+        self._controller.report(self.run_id, state=state, progress=progress, metrics=metrics)
 
-    def add_trial(self, row: Mapping[str, Any], **fields: Any) -> None:
-        self._controller.report(self.run_id, row=row, **fields)
+    def add_trial(
+        self, row: Mapping[str, Any], *, state: Mapping[str, Any] | None = None,
+        progress: Mapping[str, Any] | None = None, metrics: Mapping[str, Any] | None = None,
+    ) -> None:
+        self._controller.report(self.run_id, row=row, state=state, progress=progress, metrics=metrics)
 
     def set_blocks(self, blocks: list[dict[str, Any]]) -> None:
         self._controller.report(self.run_id, blocks=blocks)
 
-    def complete(self, row: Mapping[str, Any] | None = None, *, aborted: bool = False,
-                 **fields: Any) -> None:
+    def complete(
+        self, row: Mapping[str, Any] | None = None, *, state: Mapping[str, Any] | None = None,
+        progress: Mapping[str, Any] | None = None, metrics: Mapping[str, Any] | None = None,
+        aborted: bool = False,
+    ) -> None:
         self._controller.report(
-            self.run_id, row=row, outcome="aborted" if aborted else "finished", **fields,
+            self.run_id, row=row, state=state, progress=progress, metrics=metrics,
+            outcome="aborted" if aborted else "finished",
         )
 
     def seal(self, outcome: str, error: str | None = None) -> None:

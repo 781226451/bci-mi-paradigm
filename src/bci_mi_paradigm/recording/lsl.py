@@ -158,7 +158,7 @@ class LslStateOutlet:
         logger.info("LSL state stream {!r} started (source_id {})", stream_name, source_id)
 
     def push(self, payload: dict[str, Any]) -> None:
-        self._outlet.push_sample([json.dumps(payload, ensure_ascii=False, default=str)])
+        self._outlet.push_sample([json.dumps(payload, ensure_ascii=False, allow_nan=False)])
         self.sent += 1
 
     def consumers(self) -> int:

@@ -11,7 +11,9 @@ TrialCursor = tuple[str | None, int]
 
 
 class RunQuery(Protocol):
-    def snapshot(self, trials_from: TrialCursor | None = None) -> dict[str, Any]: ...
+    def snapshot(self, trials_from: TrialCursor | None = None) -> dict[str, Any]:
+        """Read a consistent view. Nested values must be treated as read-only."""
+        ...
     def wait_for_change(self, version: int, timeout: float) -> int: ...
 
 

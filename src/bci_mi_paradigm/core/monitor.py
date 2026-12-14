@@ -10,7 +10,24 @@ PARADIGM = "paradigm"
 STEPS = (STREAMS, PARADIGM)
 
 
+class StateStream(Protocol):
+    """Status and non-blocking close operation handed off to the run controller."""
+
+    @property
+    def sent(self) -> int: ...
+
+    @property
+    def consumers(self) -> int: ...
+
+    @property
+    def error(self) -> str | None: ...
+
+    def close(self, final: Mapping[str, Any] | None = None) -> None: ...
+
+
 class SessionMonitor(Protocol):
+    """Report JSON values. Replace nested objects instead of editing them after submission."""
+
     @property
     def stop_requested(self) -> bool: ...
 

@@ -7,7 +7,13 @@ with :func:`make_config` instead of calling the dataclass directly.
 
 from __future__ import annotations
 
+from functools import partial
+import json
+import threading
 from typing import Any
+from uuid import uuid4
+
+import pytest
 
 from bci_mi_paradigm.app.families import build_device_families, resolve_defaults
 from bci_mi_paradigm.core.config import BaseConfig
@@ -17,7 +23,46 @@ from bci_mi_paradigm.panel.schema import config_payload
 from bci_mi_paradigm.app.station import Station
 from bci_mi_paradigm.app.run_controller import RunOutcome
 from bci_mi_paradigm.app.run_state import RunRequest, SessionView
-from uuid import uuid4
+
+
+class RecordingStateOutlet:
+    def __init__(self, name, metadata, *, source_id):
+        self.name, self.metadata, self.source_id = name, metadata, source_id
+        self.owner = threading.get_ident()
+        self.samples = []
+        self.sent = 0
+        self.closed = threading.Event()
+        self.first_sample = threading.Event()
+
+    def push(self, sample):
+        assert threading.get_ident() == self.owner
+        self.samples.append(json.loads(json.dumps(sample, allow_nan=False)))
+        self.sent += 1
+        self.first_sample.set()
+
+    def consumers(self):
+        assert threading.get_ident() == self.owner
+        return 0
+
+    def close(self):
+        assert threading.get_ident() == self.owner
+        self.closed.set()
+
+
+@pytest.fixture
+def state_outlets(monkeypatch):
+    from bci_mi_paradigm.recording import lsl_state
+
+    outlets = []
+
+    def create(*args, **kwargs):
+        outlet = RecordingStateOutlet(*args, **kwargs)
+        outlets.append(outlet)
+        return outlet
+
+    publisher = partial(lsl_state.LslStatePublisher, outlet_factory=create)
+    monkeypatch.setattr(lsl_state, "LslStatePublisher", publisher)
+    return outlets
 
 
 def make_resolved(paradigm: str = "web_grid", **overrides: Any) -> ResolvedConfig:

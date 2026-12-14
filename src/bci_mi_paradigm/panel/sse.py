@@ -34,12 +34,12 @@ def stream(query: RunQuery, logs: LogBuffer, closed: Event, write: Callable[[byt
                 body = json.dumps(
                     {**snapshot, "reset": cursor is None, "logs": lines, "sse_error": None},
                     ensure_ascii=False, allow_nan=False,
-                )
-            except (TypeError, ValueError) as exc:
-                body = json.dumps({"sse_error": str(exc), "logs": lines})
+                ).encode()
+            except (TypeError, ValueError, RecursionError) as exc:
+                body = json.dumps({"sse_error": str(exc), "logs": lines}).encode()
             else:
                 cursor = (snapshot["run_id"], snapshot["trial_offset"] + len(snapshot["trials"]))
-            write(f"data: {body}\n\n".encode())
+            write(b"data: " + body + b"\n\n")
             last_sent = time.monotonic()
             if closed.wait(PUSH_INTERVAL):
                 return

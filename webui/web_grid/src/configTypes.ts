@@ -1,5 +1,5 @@
 // Wire types for the configuration API (GET /api/config and friends).
-// Shape: bci_mi_paradigm.panel.state.Station.config_payload and
+// Shape: bci_mi_paradigm.panel.schema.config_payload and
 // bci_mi_paradigm.core.params.Param.to_schema / core.devices.DeviceSpec.to_schema.
 
 export type FieldValue = string | number | boolean;

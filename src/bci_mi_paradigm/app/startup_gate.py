@@ -3,6 +3,8 @@
 from dataclasses import dataclass
 import time
 
+from ..core.monitor import STREAMS
+
 
 @dataclass
 class StartupGate:
@@ -18,10 +20,15 @@ class StartupGate:
         self.allowed = None
 
     def confirm(self, step: str) -> None:
-        if self.awaiting != step or self.allowed is not None:
+        if self.awaiting != step:
             label = {"streams": "开启 LSL", "paradigm": "进入范式"}.get(step, step)
             raise RuntimeError(f"当前不在等待“{label}”")
+        self.allow(step)
+
+    def allow(self, step: str) -> None:
+        self.clear()
         self.allowed = step
+        self.phase = "opening" if step == STREAMS else "entering"
 
     def clear(self) -> None:
         self.awaiting = self.since = self.allowed = None

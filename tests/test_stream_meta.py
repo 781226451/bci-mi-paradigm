@@ -1,4 +1,4 @@
-"""Metadata of the LSL state stream (bcimi.state/2)."""
+"""Metadata of the LSL state stream (bcimi.state/3)."""
 
 from __future__ import annotations
 
@@ -19,7 +19,7 @@ from conftest import make_config
 def _web_grid_meta(**overrides):
     config = make_config("web_grid", **overrides)
     meta = state_metadata(
-        get_paradigm("web_grid"), config, build_device_families(), session_id="sess-1"
+        get_paradigm("web_grid"), config, build_device_families(), session_id="sess-1", run_id="test-run"
     )
     return config, meta
 
@@ -27,11 +27,12 @@ def _web_grid_meta(**overrides):
 def test_web_grid_metadata_holds_the_session_and_the_condition() -> None:
     config, meta = _web_grid_meta(selection="dwell", dwell_time=0.8, rows=6, cols=7)
     assert list(meta) == ["schema", "session", "condition", "state_rate", "paradigm"]
-    assert meta["schema"] == STATE_SCHEMA == "bcimi.state/2"
+    assert meta["schema"] == STATE_SCHEMA == "bcimi.state/3"
     assert meta["session"] == {
         "paradigm": "web_grid",
         "subject": config.subject,
         "session_id": "sess-1",
+        "run_id": "test-run",
     }
 
     condition = meta["condition"]
@@ -88,7 +89,7 @@ def test_devices_hold_only_condition_parameters_of_the_selected_device() -> None
 def test_a_paradigm_without_extras_gets_no_paradigm_node() -> None:
     config = make_config("web_grid")
     bare = SimpleNamespace(name="bare")
-    meta = state_metadata(bare, config, build_device_families(), session_id="")
+    meta = state_metadata(bare, config, build_device_families(), session_id="", run_id="test-run")
     assert "paradigm" not in meta
     assert meta["session"]["paradigm"] == "bare"
 
@@ -98,8 +99,9 @@ def test_create_desc_builds_the_lsl_xml_tree() -> None:
     info = pylsl.StreamInfo("MetaTest", "BciMiState", 1, 0, "string", "meta-test")
     create_desc(info.desc(), meta)
     desc = info.desc()
-    assert desc.child_value("schema") == "bcimi.state/2"
+    assert desc.child_value("schema") == "bcimi.state/3"
     assert desc.child("session").child_value("session_id") == "sess-1"
+    assert desc.child("session").child_value("run_id") == "test-run"
     assert desc.child("condition").child_value("selection") == "dwell"
     assert desc.child("condition").child_value("clamp_cursor_to_grid") == "false"
 
@@ -124,7 +126,7 @@ def test_the_desc_of_every_paradigm_is_well_formed_xml(paradigm, input_kind) -> 
     create_desc agree on the layout and the XML parses."""
     families = build_device_families()
     config = make_config(paradigm, input=input_kind, **_INPUT_SETUP.get(input_kind, {}))
-    meta = state_metadata(get_paradigm(paradigm), config, families, session_id="sess-1")
+    meta = state_metadata(get_paradigm(paradigm), config, families, session_id="sess-1", run_id="test-run")
     info = pylsl.StreamInfo("MetaTest", "BciMiState", 1, 0, "string", "meta-test")
     create_desc(info.desc(), meta)
     desc = ET.fromstring(info.as_xml()).find("desc")
@@ -140,7 +142,7 @@ def test_the_desc_of_every_paradigm_is_well_formed_xml(paradigm, input_kind) -> 
 
 def _minimal_meta(**changes):
     meta = {
-        "schema": "bcimi.state/2",
+        "schema": "bcimi.state/3",
         "session": {"paradigm": "p", "subject": "s", "session_id": "x"},
         "condition": {"rows": 2},
         "state_rate": 10.0,

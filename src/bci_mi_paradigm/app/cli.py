@@ -146,7 +146,7 @@ def _serve(
     loop = RunLoop(
         station.controller,
         lambda run, view: start_session(
-            run, view, families=families, reward_catalog=reward_catalog, publish_lsl=panel is not None,
+            run, view, families=families, reward_catalog=reward_catalog,
         ),
     )
     try:
