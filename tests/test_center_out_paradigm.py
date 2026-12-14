@@ -241,7 +241,7 @@ def test_panel_start_resolves_center_out_edits() -> None:
     station = make_station("center_out")
     try:
         station.start({"values": {"target_count": 6, "angle_offset_deg": 30.0}})
-        resolved, source = station._next_request()  # noqa: SLF001
+        resolved, source, _ = station._next_request()  # noqa: SLF001
         assert source == "web"
         assert isinstance(resolved.config, CenterOutConfig)
         assert resolved.config.target_count == 6

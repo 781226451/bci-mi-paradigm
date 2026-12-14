@@ -518,7 +518,8 @@ def test_readonly_panel_blocks_reward_operations(monkeypatch: pytest.MonkeyPatch
         state = _get(board, "/api/state")
         assert state["control"] is False
         assert state["reward_device"]["params"]["port"] == "COM3"
-        assert state["reward_device"]["ports"] == ports
+        assert "ports" not in state["reward_device"]
+        assert _get(board, "/api/config")["options"]["serial_ports"] == ports
     finally:
         board.close()
 

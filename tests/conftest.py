@@ -50,4 +50,4 @@ def begin_run(station: Any, resolved: Any = None, source: str = "test") -> int:
     station.request_start(resolved if resolved is not None else station.draft, source)
     request = station._next_request()  # noqa: SLF001
     assert request is not None
-    return station._begin_run(*request)  # noqa: SLF001
+    return request[2]

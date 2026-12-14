@@ -207,9 +207,11 @@ def _start_and_run(station, payload: dict) -> Any:
     station.start(payload)
     request = station._next_request()
     assert request is not None
-    resolved, source = request
+    resolved, source, run_id = request
     assert source == "web"
-    run_id = _fake_run(station, resolved)
+    view = SessionView(station, run_id)
+    view.session_locked(FakeRecorder())
+    view.streams_opened()
     station._end_run(run_id, "finished", summary={})
     return resolved
 
@@ -402,13 +404,12 @@ def test_start_queues_a_validated_run(station) -> None:
     # The queued request is what serve() will pick up first.
     request = station._next_request()
     assert request is not None
-    resolved, source = request
+    resolved, source, run_id = request
     assert (resolved.config.blocks, resolved.config.trials, source) == (2, 5, "web")
     assert resolved.sources["blocks"].text() == "webui"
     assert resolved.sources["dashboard_host"].text() == "default"
     assert resolved.files == {}
     # A second start while one is queued/running is refused.
-    begin_run(station, resolved, "web")
     status, payload = _post(station, "/api/start", {})
     assert status == 409
     station._end_run(station._current["id"], "finished")
@@ -421,7 +422,7 @@ def test_webui_source_marks_only_changed_fields() -> None:
         assert status == 200
         request = board._next_request()
         assert request is not None
-        resolved, _ = request
+        resolved, _, _ = request
         assert resolved.config.rows == 8
         assert resolved.sources["rows"].text() == "cli"
         assert resolved.sources["cols"].text() == "webui"
@@ -438,7 +439,7 @@ def test_webui_device_edit_drops_file_provenance(tmp_path) -> None:
         assert status == 200
         request = board._next_request()
         assert request is not None
-        resolved, _ = request
+        resolved, _, _ = request
         assert resolved.config.device("input")["port"] == "COM9"
         assert resolved.sources["input_devices.joystick.port"].text() == "webui"
         assert resolved.files == {}
@@ -453,7 +454,7 @@ def test_webui_unchanged_device_field_keeps_file_provenance(tmp_path) -> None:
         assert status == 200
         request = board._next_request()
         assert request is not None
-        resolved, _ = request
+        resolved, _, _ = request
         source = resolved.sources["input_devices.joystick.port"]
         assert source.kind == "device"
         assert resolved.file_for("input_devices.joystick.port") is not None
@@ -730,9 +731,8 @@ def test_locked_panel_only_starts_and_stops() -> None:
         assert status == 409
 
         board.start({})
-        resolved, _ = board._next_request()
+        resolved, _, run_id = board._next_request()
         assert resolved is board.base
-        run_id = _fake_run(board, resolved)
         board._end_run(run_id, "finished")
         assert board.draft is board.base
         status, _ = _post(board, "/api/start", {"values": {}})
@@ -1357,7 +1357,7 @@ def test_an_import_between_queueing_and_running_is_kept() -> None:
         station.start({"values": {"rows": 5}})
         station.import_config("exp.toml", b"cols = 4\n")
         request = station._next_request()  # noqa: SLF001
-        station._begin_run(*request)  # noqa: SLF001
+        assert request is not None
         assert (station.draft.config.rows, station.draft.config.cols) == (5, 4)
     finally:
         station.close()

@@ -165,7 +165,7 @@ class Station:
         self._log_lock = threading.Lock()
         self._logs: deque[tuple[int, str]] = deque(maxlen=400)
         self._log_seq = 0
-        self._pending: list[tuple[ResolvedConfig, str]] = []
+        self._pending: list[tuple[ResolvedConfig, str, dict[str, Any]]] = []
         self._stop = threading.Event()
         self._current: dict[str, Any] | None = None
         self._runs: list[dict[str, Any]] = []
@@ -426,25 +426,26 @@ class Station:
     # --- control (called from HTTP threads) -------------------------------
     def request_start(self, resolved: ResolvedConfig, source: str = "web") -> None:
         self._check_stream_metadata(resolved)
+        initial = self._initial_state(resolved)
         with self._cond:
-            self._queue(resolved, source)
+            self._queue(resolved, source, initial)
 
     def _check_stream_metadata(self, resolved: ResolvedConfig) -> None:
         """Fail fast on a state-stream description that cannot be written."""
         if resolved.config.lsl_state:
             check_state_metadata(self.paradigm, resolved.config, self.families)
 
-    def _queue(self, resolved: ResolvedConfig, source: str) -> None:
+    def _queue(self, resolved: ResolvedConfig, source: str, initial: dict[str, Any]) -> None:
         """Queue a run; it becomes the draft at once.  The caller holds the lock.
 
         Updating the draft here, not when the run loop picks the request up,
         keeps an import made in between from being overwritten later.
         """
-        if self._status != "idle" or self._pending:
+        if self._closed or self._status != "idle" or self._pending:
             # A second click before the run loop picks up the first request
             # must not queue a second session.
             raise RuntimeError("已有实验在运行或等待启动，请先中止或等待结束")
-        self._pending.append((resolved, source))
+        self._pending.append((resolved, source, initial))
         if not self.locked:
             self._set_draft(resolved)
         self._cond.notify_all()
@@ -457,9 +458,10 @@ class Station:
         draft, version = self._draft_state()
         resolved = self.resolve_edits(payload, draft=draft)
         self._check_stream_metadata(resolved)
+        initial = self._initial_state(resolved)
         with self._cond:
             self._check_draft_version(version)
-            self._queue(resolved, "web")
+            self._queue(resolved, "web", initial)
         return resolved.config.to_dict()
 
     def request_stop(self) -> bool:
@@ -483,16 +485,25 @@ class Station:
             "kind": config.reward,
             "params": plain(config.device("reward")),
             "error": error,
-            "ports": serial_ports(),
         }
 
     def reward_self_test(self, payload: Mapping[str, Any]) -> dict[str, Any]:
         """Open a temporary backend, send one pulse, then close it."""
         self._require_control()
-        with self._cond:
-            if self._status != "idle" or self._pending:
-                raise RuntimeError("实验运行中，奖励设备由会话占用，不能自检")
         resolved = self.resolve_edits(payload)
+        with self._cond:
+            if self._closed or self._status != "idle" or self._pending:
+                raise RuntimeError("实验运行中，奖励设备由会话占用，不能自检")
+            self._status = "testing"
+            self._bump()
+        try:
+            return self._test_reward(resolved)
+        finally:
+            with self._cond:
+                self._status = "idle"
+                self._bump()
+
+    def _test_reward(self, resolved: ResolvedConfig) -> dict[str, Any]:
         config = resolved.config
         if not self.reward_catalog.schemas[config.reward].active:
             return {"ok": True, "backend": config.reward, "detail": "奖励已关闭，未发送"}
@@ -929,8 +940,7 @@ class Station:
             request = self._next_request()
             if request is None:
                 return
-            resolved, source = request
-            run_id = self._begin_run(resolved, source)
+            resolved, source, run_id = request
             view = SessionView(self, run_id)
             try:
                 with use_reward_catalog(self.reward_catalog):
@@ -947,17 +957,20 @@ class Station:
                 stopped = self._stop.is_set() or bool((result or {}).get("aborted"))
                 self._end_run(run_id, "aborted" if stopped else "finished", summary=result)
 
-    def _next_request(self) -> tuple[ResolvedConfig, str] | None:
+    def _initial_state(self, resolved: ResolvedConfig) -> dict[str, Any]:
+        config = resolved.config
+        return {
+            "phase": "starting", "block": 1, "trials_done": 0,
+            "paradigm": self.paradigm.name, "progress": dict(self.paradigm.progress(config)),
+            "config": config.to_dict(),
+        }
+
+    def _next_request(self) -> tuple[ResolvedConfig, str, int] | None:
         with self._cond:
-            while not self._pending and not self._closed:
-                self._cond.wait(0.5)
+            self._cond.wait_for(lambda: self._pending or self._closed)
             if self._closed:
                 return None
-            return self._pending.pop(0)
-
-    def _begin_run(self, resolved: ResolvedConfig, source: str) -> int:
-        config = resolved.config
-        with self._cond:
+            resolved, source, initial = self._pending.pop(0)
             self._run_counter += 1
             run_id = self._run_counter
             self._trials = []
@@ -965,19 +978,9 @@ class Station:
             self._lsl_counts = {"hits": 0, "timeouts": 0, "misclicks": 0}
             self._lsl_last = None
             self._lsl_error = None
-            self._session = {
-                "phase": "starting",
-                "block": 1,
-                "trials_done": 0,
-                "paradigm": self.paradigm.name,
-                "progress": dict(self.paradigm.progress(config)),
-                "config": config.to_dict(),
-            }
+            self._session = initial
             self._current = {
-                "id": run_id,
-                "source": source,
-                "resolved": resolved,
-                "started": time.time(),
+                "id": run_id, "source": source, "resolved": resolved, "started": time.time(),
             }
             self._status = "running"
             self._stop.clear()
@@ -986,9 +989,9 @@ class Station:
             "run #{} started from the web panel ({}): {}",
             run_id,
             source,
-            self.paradigm.describe(config),
+            self.paradigm.describe(resolved.config),
         )
-        return run_id
+        return resolved, source, run_id
 
     def _end_run(
         self,
@@ -1068,6 +1071,7 @@ class Station:
         """Feed one SSE client until the station closes or it disconnects."""
         version = -1
         trials_sent = 0
+        run_counter = -1
         log_seq = 0
         lsl_key: tuple[Any, ...] | None = None
         first = True
@@ -1095,6 +1099,9 @@ class Station:
                 key = self._lsl_change_key()
                 if self._version != version or newest != log_seq or key != lsl_key:
                     version = self._version
+                    if run_counter != self._run_counter:
+                        run_counter = self._run_counter
+                        trials_sent = 0
                     payload = self._payload(trials_sent, lines, reset=first)
                     trials_sent = len(self._trials)
                     log_seq = newest
