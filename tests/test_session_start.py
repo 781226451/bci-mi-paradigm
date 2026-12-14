@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import csv
+import inspect
 import json
 from pathlib import Path
 
@@ -14,6 +15,8 @@ from bci_mi_paradigm.app.families import build_device_families
 from bci_mi_paradigm.app.session import allocate_session, start_session
 from bci_mi_paradigm.core.config_io import load_session_config, read_session_config
 from bci_mi_paradigm.core.config_resolve import Layer, resolve
+from bci_mi_paradigm.core.monitor import NullMonitor
+from bci_mi_paradigm.panel.state import SessionView
 from bci_mi_paradigm.paradigms.web_grid.paradigm import WebGridParadigm
 
 CLEAN = {"branch": "dev", "commit": "abc1234", "commit_short": "abc1234",
@@ -65,9 +68,26 @@ class Monitor:
 
     def update(self, **fields): ...
     def cursor(self, *args, **kwargs): ...
-    def add_trial(self, row): ...
+    def add_trial(self, row, **fields): ...
     def set_blocks(self, blocks): ...
     def close(self): ...
+
+
+@pytest.mark.parametrize("cls", [NullMonitor, SessionView, Monitor], ids=lambda cls: cls.__name__)
+def test_monitors_accept_the_state_published_with_a_trial(cls) -> None:
+    """``SessionMonitor`` is a Protocol and no type checker runs: check the
+    signatures here, or a monitor whose ``add_trial`` takes only ``row`` fails
+    with ``TypeError`` at the end of the first Web Grid trial."""
+    inspect.signature(cls.add_trial).bind(
+        object(),
+        {"trial": 1},
+        phase="iti",
+        block=1,
+        trials_done=1,
+        dwell_progress=0.0,
+        block_elapsed=1.0,
+        target=None,
+    )
 
 
 @pytest.fixture(autouse=True)
