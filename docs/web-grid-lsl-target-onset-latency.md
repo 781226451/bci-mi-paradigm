@@ -10,10 +10,13 @@
 2. 试次结果、计数、已完成试次数和相关阶段在同一个锁内更新。`target.index` 表示当前目标试次，快照顶层的 `trial` 表示当前 block 已完成的试次数。ITI 保留刚结束试次的目标，倒计时、休息和结束清空目标。最终快照包含末次结果和最终进度。
 3. 将常规刷新移到 `_publish_panel()`。LSL 快照与面板共用 FPS、停留进度和区块耗时，关键事件由对应的事件函数提交。`BcimiState` 使用现有的定时发送和最终样本流程。
 4. Web Grid 的 `target.onset_s` 和 `last_trial.offset_s` 使用 PsychoPy 单调时钟，与 `events.csv` 的 `monotonic_s` 同源。启用 LSL 并记录数据时，`summary.json` 的 `results.lsl_clock_alignment` 保存首尾的双时钟配对。配对时间是 `psychopy_s` 与 `lsl_s`，`uncertainty_s` 是对应 LSL 夹读间隔的一半。原始 XDF 样本时间使用 `lsl_s - psychopy_s` 估计偏移。若读取器还应用了 XDF 的流时钟校正，给换算后的事件时刻应用同一校正。
+5. block 的最后一个试次没有 ITI，结束后引擎直接进入 `DONE`。此时试次结果与随后的阶段一起提交，不再标记为 `run`。如果后面还有 block，结果与 `rest` 一起提交，并清空目标。会话最后一个试次的结果先暂存，由 `session_end` 在收尾开始时与 `done`、最终进度和会话汇总一起提交。之后才关闭奖励系统、写 `summary.json` 和事件，所以奖励队列排空不会推迟最终样本。在此之前，流保持“尚未收到该结果”的状态，各字段一致。
+6. 面板收到 `phase="done"` 时，无论来自 `update` 还是 `add_trial`，都在写入状态的同一把锁内拍下最终样本并请求关流。定时样本无法在两步之间生成，因此 `done` 只出现在 `final: true` 的样本中。此前写入 `done` 与关流分两次加锁，中间可能多推送一条 `done`、`final: false` 的样本。Center-out 结束时同样受益。
 
 ## 验收
 
 - 自动回归覆盖零秒倒计时、首次翻帧、ITI、跨 block、最终结果、LSL 定时发布、Center-out 和无面板路径。
+- 测试包装面板的锁，在每次最外层释放锁（定时样本可能读取状态的时刻）时检查快照。快照需满足以下约束：运行中 `trial` 等于 `target.index − 1`；ITI 中 `trial` 等于 `last_trial.trial`；`trial` 不落后于 `last_trial`；`done` 只出现在最终样本中。测试同时覆盖最后一个试次后转为中止时，暂存的结果仍随最终样本提交。
 - 使用相同配置复录。按会话、block 和试次，匹配 `events.csv` 与 XDF 中的第一条对应目标或结果快照。单列漏配数量，以及匹配延迟的 P50、P95 和最大值。同步检查实测采样间隔、翻帧间隔和校准误差。
 - 改动前历史记录的目标快照最大滞后约 59.4 ms。改动后，预计延迟主要来自实际 LSL 采样间隔。极短的目标可能落在两个定时样本之间。
 
@@ -99,6 +102,8 @@ python bench_run.py --label <label> --expect-src <worktree>/src \
 - `dev` 上的不一致快照有两种。439 条出现在试次结束后：`last_trial` 已是该试次，但 `phase` 仍为 `run`，`target` 和 `trial` 仍停留在该试次开始时。另外 5 条是每轮的最终样本：`trial` 为 19，`last_trial` 已是第 20 个试次。修复分支的最终样本中，`trial` 为 20，与末次结果一致。修复分支的 10 次 block 结束中，也没有采到不一致快照。
 - 时钟线性拟合残差不超过 20 µs，漂移小于 0.11 ppm。修复分支的 `target.onset_s` 与 `events.csv` 中 `target_onset` 的时刻一致。`summary.json` 中 `results.lsl_clock_alignment` 得到的偏移，与测试脚本的配对相差不超过 0.002 ms。
 - 10 轮中有 9 轮，PsychoPy 窗口大部分时间约以 30 Hz 翻帧，只有修复分支第 1 轮约为 60 Hz。两个版本都出现了这种情况，应为窗口所在环境的原因。修复分支在 60 Hz（最大 18.9 ms）和 30 Hz（最大 20.6 ms）下结果一致。
+
+该复测针对 `58c18d4`。之后的提交修复了 block 结束时的过渡快照和 `done` 的加锁顺序（见实现第 5、6 条），已由自动测试覆盖，尚未用 LabRecorder 复测。
 
 原始数据保存在测试机的 `C:\Users\78122\lsl-bench`，不在仓库中：`runs/main/` 为 XDF、会话目录、日志和 `analysis.json`，`tools/` 为测试脚本 `bench_run.py`、分析脚本 `analyze.py`、批量运行脚本 `run_all.sh` 和 `lsl_api.cfg`。
 

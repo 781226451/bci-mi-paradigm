@@ -72,6 +72,9 @@ class Reporter:
                     "trial_fields=<paradigm>.trial_fields"
                 )
         self.monitor = monitor or NullMonitor()
+        # The result of the session's last trial: published with phase=done
+        # by session_end, so the final sample carries it.
+        self._held_trial: dict[str, Any] | None = None
         backend = reward_backend or build_reward_backend(
             config, recorder.dir if recorder is not None else None
         )
@@ -249,29 +252,42 @@ class Reporter:
             return False
         return True
 
-    def trial(self, trial: TrialResult, *, block: int, phase: str, block_elapsed: float) -> None:
-        self.monitor.add_trial(
-            {
-                "block": block,
-                "trial": trial.index,
-                "cell": trial.cell.label,
-                "outcome": trial.outcome,
-                "reason": trial.reason,
-                "rt": round(trial.rt, 4),
-                "offset_s": trial.offset,
-                "misclicks": trial.misclicks,
-                "path_efficiency": (
-                    round(trial.path_efficiency, 4)
-                    if trial.path_efficiency is not None
-                    else None
-                ),
-            },
-            phase=phase,
-            block=block,
-            trials_done=trial.index,
-            dwell_progress=0.0,
-            block_elapsed=block_elapsed,
-        )
+    def trial(
+        self, trial: TrialResult, *, block: int, next_phase: str, block_elapsed: float
+    ) -> None:
+        """Log a finished trial and publish it with the phase that follows.
+
+        ``next_phase`` is ``iti`` (the target stays shown), ``rest`` (the block
+        is over) or ``done`` (the session is over: the result is held for
+        :meth:`session_end`, which publishes it with the final sample).
+        """
+        row = {
+            "block": block,
+            "trial": trial.index,
+            "cell": trial.cell.label,
+            "outcome": trial.outcome,
+            "reason": trial.reason,
+            "rt": round(trial.rt, 4),
+            "offset_s": trial.offset,
+            "misclicks": trial.misclicks,
+            "path_efficiency": (
+                round(trial.path_efficiency, 4)
+                if trial.path_efficiency is not None
+                else None
+            ),
+        }
+        if next_phase == "done":
+            self._held_trial = row
+        else:
+            self.monitor.add_trial(
+                row,
+                phase=next_phase,
+                block=block,
+                trials_done=trial.index,
+                dwell_progress=0.0,
+                block_elapsed=block_elapsed,
+                **({} if next_phase == "iti" else {"target": None}),
+            )
         logger.info(
             "block {} trial {}/{} {} cell={} rt={:.3f}s misclicks={}",
             block,
@@ -378,6 +394,29 @@ class Reporter:
         trials_done: int,
         block_elapsed: float | None,
     ) -> None:
+        # phase=done tells the web panel that the session is over; it closes
+        # the LSL state stream with a final sample in the same step.  It goes
+        # first, so the last result is not held back by the reward backend
+        # draining its queue or by the files written below, and it carries
+        # that result: the final sample is the only one that shows it.
+        state = {
+            "phase": "done",
+            "aborted": bool(aborted),
+            "block": block,
+            "trials_done": trials_done,
+            "target": None,
+            "dwell_progress": 0.0,
+            "block_elapsed": block_elapsed,
+            "session_summary": {
+                key: summary[key]
+                for key in ("attempts", "hits", "misclicks", "timeouts", "bps", "duration_s")
+            },
+        }
+        held, self._held_trial = self._held_trial, None
+        if held is not None:
+            self.monitor.add_trial(held, **state)
+        else:
+            self.monitor.update(**state)
         self.reward_system.close(aborted=aborted)
         summary["reward"] = self.reward_system.state().as_dict()
         if self.rec is not None:
@@ -390,28 +429,6 @@ class Reporter:
                 "hits": summary["hits"],
                 "misclicks": summary["misclicks"],
                 "bps": round(summary["bps"], 4),
-            },
-        )
-        # Setting phase=done is what tells the web panel that the end screen
-        # is up (it uses that instant to close the LSL state stream).
-        self.monitor.update(
-            phase="done",
-            aborted=bool(aborted),
-            block=block,
-            trials_done=trials_done,
-            target=None,
-            dwell_progress=0.0,
-            block_elapsed=block_elapsed,
-            session_summary={
-                key: summary[key]
-                for key in (
-                    "attempts",
-                    "hits",
-                    "misclicks",
-                    "timeouts",
-                    "bps",
-                    "duration_s",
-                )
             },
         )
 

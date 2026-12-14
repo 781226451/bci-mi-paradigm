@@ -631,14 +631,26 @@ class Station:
         never blocks and takes no other lock, so this cannot deadlock.
         """
         with self._cond:
-            publisher = self._lsl_publisher
-            if publisher is None:
-                return
-            self._lsl_publisher = None
-            final = self.lsl_snapshot(final=True) if final_sample else None
-            publisher.close(final)
-            self._bump()
-        logger.info("LSL state stream {!r} closing", publisher.stream_name)
+            publisher = self._request_lsl_close(final_sample=final_sample)
+        if publisher is not None:
+            logger.info("LSL state stream {!r} closing", publisher.stream_name)
+
+    def _request_lsl_close(self, *, final_sample: bool) -> LslStatePublisher | None:
+        """Take the final sample and ask the publisher to close; the caller
+        holds the lock and logs the returned publisher after releasing it.
+
+        A producer that sets ``phase="done"`` calls this in the same locked
+        section, so no periodic sample can be built in between: ``done`` only
+        ever goes out in the final sample.
+        """
+        publisher = self._lsl_publisher
+        if publisher is None:
+            return None
+        self._lsl_publisher = None
+        final = self.lsl_snapshot(final=True) if final_sample else None
+        publisher.close(final)
+        self._bump()
+        return publisher
 
     def lsl_status(self) -> dict[str, Any]:
         with self._cond:
@@ -846,6 +858,7 @@ class Station:
     # --- producer (render loop, via SessionView) -------------------------
 
     def _view_update(self, run_id: int, **fields: Any) -> None:
+        closing = None
         with self._cond:
             if not self._owns(run_id):
                 return
@@ -856,11 +869,13 @@ class Station:
                     changed = True
             if changed:
                 self._bump()
-            # The end screen has appeared: stop the LSL state stream right
-            # here (outside the lock) instead of waiting for the teardown.
-            finished = fields.get("phase") == "done" and self._lsl_publisher is not None
-        if finished:
-            self._close_lsl_state(final_sample=True)
+            # The run is over: stop the LSL state stream right here instead
+            # of waiting for the teardown, in this locked section so that no
+            # periodic sample shows ``done`` before the final one.
+            if fields.get("phase") == "done":
+                closing = self._request_lsl_close(final_sample=True)
+        if closing is not None:
+            logger.info("LSL state stream {!r} closing", closing.stream_name)
 
     def _view_cursor(self, run_id: int, x_px: float, y_px: float, fps: float | None) -> None:
         with self._cond:
@@ -872,6 +887,7 @@ class Station:
             self._bump()
 
     def _view_trial(self, run_id: int, row: dict[str, Any], **fields: Any) -> None:
+        closing = None
         with self._cond:
             if not self._owns(run_id):
                 return
@@ -885,6 +901,12 @@ class Station:
             self._lsl_counts["misclicks"] += int(row.get("misclicks") or 0)
             self._session.update(fields)
             self._bump()
+            # The last result together with the end of the run: the final
+            # sample carries it, and nothing shows ``done`` before it.
+            if fields.get("phase") == "done":
+                closing = self._request_lsl_close(final_sample=True)
+        if closing is not None:
+            logger.info("LSL state stream {!r} closing", closing.stream_name)
 
     def _view_blocks(self, run_id: int, blocks: list[dict[str, Any]]) -> None:
         with self._cond:

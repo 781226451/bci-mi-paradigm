@@ -88,6 +88,67 @@ class FakePublisher:
         return True
 
 
+class ObservableStates:
+    """Record what a periodic LSL sample could show, at every moment it could.
+
+    The publisher builds a sample under the station's lock, so it can only
+    see the state as it is when the outermost holder releases the lock.
+    This wraps the lock and records the run's snapshot at each such release
+    while the stream is still open (a closed stream sends no periodic sample).
+    """
+
+    def __init__(self, station, run_id: int) -> None:
+        self.station = station
+        self.run_id = run_id
+        self.samples: list[dict] = []
+        self._cond = station._cond
+        self._depth = 0
+        self._probing = False
+        station._cond = self
+
+    def __enter__(self):
+        self._cond.__enter__()
+        self._depth += 1
+        return self
+
+    def __exit__(self, *exc):
+        self._depth -= 1
+        try:
+            if self._depth == 0 and not self._probing and self.station._lsl_publisher is not None:
+                self._probing = True
+                try:
+                    sample = self.station.lsl_snapshot(run_id=self.run_id)
+                finally:
+                    self._probing = False
+                if sample is not None:
+                    self.samples.append(sample)
+        finally:
+            return self._cond.__exit__(*exc)
+
+    def __getattr__(self, name):
+        return getattr(self._cond, name)
+
+
+def contradictions(samples: list[dict]) -> list[tuple[str, dict]]:
+    """Samples whose fields disagree with each other (Web Grid semantics)."""
+    found = []
+    for s in samples:
+        phase, target, last, trial = s["phase"], s["target"], s["last_trial"], s["trial"]
+        same_block = last is not None and last.get("block") == s["block"]
+        if phase == "done":
+            found.append(("done before the final sample", s))
+        if phase == "run" and target is not None:
+            if trial != target["index"] - 1:
+                found.append(("run: trial != target.index - 1", s))
+            if same_block and last["trial"] >= target["index"]:
+                found.append(("run: the target already has a result", s))
+        if phase == "iti" and (not same_block or trial != last["trial"]):
+            found.append(("iti: trial != last_trial.trial", s))
+        if same_block and trial is not None and trial < last["trial"]:
+            found.append(("trial behind last_trial", s))
+    return found
+
+
 @pytest.fixture
 def fake_lsl(monkeypatch):
     FakePublisher.instances = []
@@ -1078,6 +1139,7 @@ def test_web_grid_publishes_flipped_targets_and_complete_trial_progress(station,
     app._next_publish = 0.0
     app._fps = 0.0
     app._lsl_clock_start = None
+    observable = ObservableStates(station, run_id)
 
     app._begin_countdown(10.0)
     for block in (1, 2):
@@ -1115,8 +1177,87 @@ def test_web_grid_publishes_flipped_targets_and_complete_trial_progress(station,
             assert result["hits"] == (block - 1) * 2 + index
             assert result["target"] == (active["target"] if index == 1 else None)
 
+    # No moment a periodic sample could be taken shows contradicting fields,
+    # including between a block's last result and its rest/done; the last
+    # result reaches the stream only with the final sample.
+    assert observable.samples
+    assert contradictions(observable.samples) == []
+    assert not any(
+        (s["last_trial"] or {}).get("block") == 2 and (s["last_trial"] or {}).get("trial") == 2
+        for s in observable.samples
+    )
     assert publisher.rate == 50.0
     station._end_run(run_id, "finished")
+
+
+def test_done_is_only_ever_in_the_final_sample(station, fake_lsl) -> None:
+    """``phase=done`` and the close request share one locked section."""
+    run_id = _fake_run(station, make_resolved(lsl_state=True))
+    publisher = fake_lsl.instances[-1]
+    observable = ObservableStates(station, run_id)
+    view = SessionView(station, run_id)
+    view.update(phase="run", block=1, trials_done=0)
+    view.update(phase="done", aborted=True, target=None)
+    assert [s["phase"] for s in observable.samples] == ["run"]
+    assert publisher.closed and publisher.final["phase"] == "done"
+    assert publisher.final["final"] is True
+    station._end_run(run_id, "aborted")
+
+
+def test_a_result_published_with_done_is_in_the_final_sample(station, fake_lsl) -> None:
+    run_id = _fake_run(station, make_resolved(lsl_state=True))
+    publisher = fake_lsl.instances[-1]
+    observable = ObservableStates(station, run_id)
+    view = SessionView(station, run_id)
+    view.update(phase="run", block=1, trials_done=0)
+    view.add_trial(
+        {"block": 1, "trial": 1, "outcome": "hit", "misclicks": 0},
+        phase="done", block=1, trials_done=1, target=None,
+    )
+    assert [s["phase"] for s in observable.samples] == ["run"]
+    assert publisher.closed
+    assert publisher.final["phase"] == "done" and publisher.final["final"] is True
+    assert publisher.final["trial"] == publisher.final["last_trial"]["trial"] == 1
+    assert publisher.final["hits"] == 1
+    station._end_run(run_id, "finished")
+
+
+def test_web_grid_publishes_a_held_last_result_when_the_session_aborts() -> None:
+    """A failure after the session's last trial still publishes its result."""
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    from bci_mi_paradigm.paradigms.web_grid.geometry import Cell
+    from bci_mi_paradigm.paradigms.web_grid.reporting import Reporter
+    from bci_mi_paradigm.paradigms.web_grid.session import TrialResult
+
+    calls = Mock()  # records the order of calls across the monitor and the reward system
+    reporter = object.__new__(Reporter)
+    reporter.cfg = SimpleNamespace(trials=1)
+    reporter.rec = None
+    reporter.monitor = calls.monitor
+    reporter._held_trial = None
+    reporter.reward_system = calls.reward
+    reporter.reward_system.state.return_value.as_dict.return_value = {}
+    reporter._event = Mock()
+    trial = TrialResult(
+        index=1, cell=Cell(0, 0), required_button=1, onset=2.5, offset=3.0,
+        outcome="hit", reason="click", correct=True, rt=0.5, misclicks=0,
+        button=1, path_px=0.0, straight_px=0.0, path_efficiency=None, dwell=False,
+    )
+    reporter.trial(trial, block=1, next_phase="done", block_elapsed=3.0)
+    reporter.monitor.add_trial.assert_not_called()
+
+    summary = {"attempts": 1, "hits": 1, "misclicks": 0, "timeouts": 0, "bps": 1.0, "duration_s": 3.0}
+    reporter.session_end(4.0, summary, aborted=True, block=1, trials_done=1, block_elapsed=3.0)
+    (row,), fields = reporter.monitor.add_trial.call_args
+    assert row["trial"] == 1 and row["offset_s"] == 3.0
+    assert fields["phase"] == "done" and fields["aborted"] is True
+    assert fields["trials_done"] == 1 and fields["target"] is None
+    reporter.monitor.update.assert_not_called()
+    # Published before the reward backend is drained.
+    order = [name for name, *_ in calls.mock_calls]
+    assert order.index("monitor.add_trial") < order.index("reward.close")
 
 
 def test_sse_delivers_runs_and_trials(station) -> None:

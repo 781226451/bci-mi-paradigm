@@ -482,11 +482,20 @@ class WebGridApp:
             if misclick:
                 self.renderer.flash_miss(click.cell, click.time)
         if outcome.trial is not None:
+            # A finished trial leaves the engine in ITI or, when the block is
+            # over, DONE (no ITI follows a block's last trial).  The result is
+            # published with the phase that follows, never as still running.
             in_iti = self.engine.phase is Phase.ITI
+            if in_iti:
+                next_phase = "iti"
+            elif self.block < self.cfg.blocks:
+                next_phase = "rest"
+            else:
+                next_phase = "done"
             self.reporter.trial(
                 outcome.trial,
                 block=self.block,
-                phase="iti" if in_iti else "run",
+                next_phase=next_phase,
                 block_elapsed=round(self.engine.elapsed(outcome.trial.offset), 2),
             )
             self.reporter.reward_trial(

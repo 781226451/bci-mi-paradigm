@@ -262,7 +262,7 @@ while True:
 2. 这三个值和其他参数一样写入本次会话的 `session-config.toml`；
 3. 状态流在步骤 ②（“开启 LSL”）按本次锁定的配置打开，运行中不能开关：要改，请中止后修改表单再启动。“LSL 状态流”卡片只显示状态（是否发布、已推送条数、是否已有客户端连接）。
 
-**生命周期：流只在实验运行期间存在，结束页一出现立即关闭。**
+**生命周期：流只在实验运行期间存在，范式一结束立即关闭。**
 
 | 时刻 | 流状态 |
 | --- | --- |
@@ -270,7 +270,7 @@ while True:
 | 点“启动实验”（步骤 ① 锁定配置） | 还不存在 |
 | 点“开启 LSL”（步骤 ②） | 创建，按频率推送；样本 `status=running`、`phase=ready`，等待“进入范式”。创建失败时运行立即失败 |
 | 点“进入范式”（步骤 ③） | 继续推送；范式打开窗口和设备期间 `phase=entering`，之后跟随范式（`intro`、`countdown`、`run`……） |
-| **结束页出现时** | 补推最后一条样本（`phase=done`、`final=true`）；有客户端连接时等约 0.3 s 让它发出，然后关闭流（见下方“已知限制”）。不等窗口关闭/数据收尾，等待和关流都在发布线程里，不占用渲染循环 |
+| **范式结束时**（结束页出现前） | 补推最后一条样本（`phase=done`、`final=true`）；有客户端连接时等约 0.3 s 让它发出，然后关闭流（见下方“已知限制”）。`phase=done` 只出现在这条样本里：写入 `done` 与关流请求在同一把锁内完成。Web Grid 在收尾开始时发出这条样本，并带上最后一个试次的结果，不等奖励队列排空和数据收尾。不等窗口关闭，等待和关流都在发布线程里，不占用渲染循环 |
 | 中止（Esc / 页面“中止”） | 同上，最后一条样本带 `final=true` |
 | 下一次运行 | 用同样的流名重新创建，`source_id` 随会话 ID 改变（例外见下方“已知限制”） |
 
@@ -308,14 +308,25 @@ uv run webgrid --lsl-state --lsl-state-stream MyRig --lsl-state-rate 20
   "status": "running",              // idle | running | stopping
   "phase": "run",                   // locked|ready|entering|intro|countdown|run|iti|rest|done（center-out 另有 wait_center）
   "session_id": "20261107-171124",  // 与 metadata 对齐用
-  "block": 1, "trial": 3,
+  "block": 1, "trial": 2,           // trial = 本 block 已完成的试次数
   "target": {"index": 3, "row": 5, "col": 6, "label": "r6c7", "button": 1},
   "dwell_progress": 0.0, "elapsed_s": 2.5, "fps": 60.1,
-  "hits": 3, "timeouts": 0, "misclicks": 0,
-  "last_trial": {"block": 1, "trial": 3, "cell": "r6c7", "outcome": "hit", "rt": 0.135, "misclicks": 0, "path_efficiency": 1.0},
+  "hits": 2, "timeouts": 0, "misclicks": 0,
+  "last_trial": {"block": 1, "trial": 2, "cell": "r3c2", "outcome": "hit", "rt": 0.135, "misclicks": 0, "path_efficiency": 1.0},
   "final": false                    // true = 最后一条，随后流关闭
 }
 ```
+
+Web Grid 的字段对应关系：
+
+| 阶段 | `trial` | `target` | `last_trial` |
+| --- | --- | --- | --- |
+| `run` | `target.index − 1` | 正在进行的目标 | 上一个试次（block 内第一个目标时为上一 block 的或 `null`） |
+| `iti` | 刚结束的试次编号 | 保留刚结束的目标 | 刚结束的试次，`trial` 相同 |
+| `rest` | 该 block 已完成的试次数 | `null` | 该 block 的最后一个试次 |
+| `done` | 最后一个 block 已完成的试次数 | `null` | 会话的最后一个试次；正常结束时它只出现在最终样本中 |
+
+试次结果与随后的阶段一起出现：命中或超时后，同一条快照里已是 `iti`、`rest` 或 `done`，不会出现目标已有结果但仍标记为 `run` 的快照。
 
 样本的发送时刻使用 LSL 自带的时间戳（`pull_sample()` 返回的第二个值，LabRecorder 也会写进 XDF）。LabRecorder 用流的时钟校正把样本与其他流对齐。Web Grid 的状态可额外携带 `target.onset_s`（目标翻帧）和 `last_trial.offset_s`（试次结束）。这两个值与 `events.csv` 的 `monotonic_s` 使用同一个 PsychoPy 时钟，流描述中的 `<event_clock>` 标明时钟来源。
 
