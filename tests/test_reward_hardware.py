@@ -12,7 +12,7 @@ from typing import Any
 from unittest.mock import Mock
 
 import pytest
-from conftest import make_config, make_resolved, make_station
+from conftest import StationHarness, make_config, make_resolved, make_station
 
 from bci_mi_paradigm.app.families import build_device_families, resolve_defaults
 from bci_mi_paradigm.core.config_resolve import EXPERIMENT_FILE_SCOPES, Layer, ResolvedConfig
@@ -74,10 +74,7 @@ def station_for_catalog(**overrides: Any) -> Station:
     catalog = reward_sink.get_reward_catalog()
     families = build_device_families(catalog)
     base = resolve_defaults("web_grid", overrides, families=families)
-    return Station(
-        "127.0.0.1", 0, base=base, families=families, reward_catalog=catalog,
-        open_browser=False,
-    )
+    return StationHarness(base=base, families=families, reward_catalog=catalog)
 
 
 def serial_devices(**params: Any) -> dict[str, Any]:
@@ -265,7 +262,7 @@ def station() -> Iterator[Station]:
 
 
 def _url(station: Station, path: str) -> str:
-    return f"http://127.0.0.1:{station.port}{path}"
+    return f"http://127.0.0.1:{station.panel.port}{path}"
 
 
 def _get(station: Station, path: str) -> dict:
@@ -498,10 +495,10 @@ def test_readonly_panel_blocks_reward_operations(monkeypatch: pytest.MonkeyPatch
     log_simulated_reward = Mock()
     monkeypatch.setattr("bci_mi_paradigm.reward.sink._open_serial", open_serial)
     monkeypatch.setattr(
-        "bci_mi_paradigm.panel.state.log_simulated_reward", log_simulated_reward
+        "bci_mi_paradigm.reward.self_test.log_simulated_reward", log_simulated_reward
     )
     ports = [{"device": "COM7", "description": "Test device"}]
-    monkeypatch.setattr("bci_mi_paradigm.panel.state.serial_ports", lambda: ports)
+    monkeypatch.setattr("bci_mi_paradigm.panel.schema.serial_ports", lambda: ports)
     board = make_station(control=False)
     try:
         for path, request in (

@@ -12,6 +12,7 @@ from typing import Any
 from bci_mi_paradigm.app.families import build_device_families, resolve_defaults
 from bci_mi_paradigm.core.config import BaseConfig
 from bci_mi_paradigm.core.config_resolve import ResolvedConfig
+from bci_mi_paradigm.panel import PanelServer, Station
 
 
 def make_resolved(paradigm: str = "web_grid", **overrides: Any) -> ResolvedConfig:
@@ -27,18 +28,32 @@ def make_config(paradigm: str = "web_grid", **overrides: Any) -> BaseConfig:
     return make_resolved(paradigm, **overrides).config
 
 
-def make_station(paradigm: str = "web_grid", host: str = "127.0.0.1", **kwargs: Any):
-    """A panel on a free port whose draft is the resolved defaults."""
-    from bci_mi_paradigm.panel import Station
+class StationHarness(Station):
+    """An in-memory station with a listener created only by HTTP tests."""
 
+    def __init__(self, *, host: str = "127.0.0.1", **kwargs: Any) -> None:
+        super().__init__(**kwargs)
+        self._test_host = host
+        self._panel = None
+
+    @property
+    def panel(self) -> PanelServer:
+        if self._panel is None:
+            self._panel = PanelServer(self, self._test_host, 0)
+        return self._panel
+
+    def close(self) -> None:
+        try:
+            super().close()
+        finally:
+            if self._panel is not None:
+                self._panel.close()
+
+
+def make_station(paradigm: str = "web_grid", host: str = "127.0.0.1", **kwargs: Any):
     base = kwargs.pop("base", None) or make_resolved(paradigm)
-    return Station(
-        host,
-        0,
-        base=base,
-        families=build_device_families(),
-        open_browser=False,
-        **kwargs,
+    return StationHarness(
+        host=host, base=base, families=build_device_families(), **kwargs,
     )
 
 

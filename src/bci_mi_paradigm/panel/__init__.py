@@ -42,7 +42,7 @@ from __future__ import annotations
 
 from .lsl_state import LslStatePublisher
 from .schema import form_field_names, form_groups, form_schema
-from .server import start_station
+from .server import PanelServer, start_panel
 from .state import SessionView, Station
 
 __all__ = [
@@ -52,5 +52,5 @@ __all__ = [
     "form_field_names",
     "form_groups",
     "form_schema",
-    "start_station",
+    "PanelServer", "start_panel",
 ]

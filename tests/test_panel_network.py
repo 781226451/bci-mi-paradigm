@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from bci_mi_paradigm.panel.state import is_wildcard, lan_ipv4_addresses
+from bci_mi_paradigm.panel.server import is_wildcard, lan_ipv4_addresses
 from conftest import make_station
 
 
@@ -27,9 +27,9 @@ def test_lan_addresses_skip_loopback_and_link_local() -> None:
 def test_loopback_station_has_no_remote_url() -> None:
     station = make_station(host="127.0.0.1")
     try:
-        assert station.url == f"http://127.0.0.1:{station.port}/"
-        assert station.lan_urls == []
-        assert station.is_loopback and not station.is_wildcard
+        assert station.panel.url == f"http://127.0.0.1:{station.panel.port}/"
+        assert station.panel.lan_urls == []
+        assert station.panel.is_loopback and not station.panel.is_wildcard
     finally:
         station.close()
 
@@ -38,12 +38,12 @@ def test_wildcard_station_opens_locally_and_lists_lan_urls() -> None:
     station = make_station(host="0.0.0.0")
     try:
         # The browser on this machine keeps using loopback ...
-        assert station.url == f"http://127.0.0.1:{station.port}/"
-        assert station.is_wildcard and not station.is_loopback
+        assert station.panel.url == f"http://127.0.0.1:{station.panel.port}/"
+        assert station.panel.is_wildcard and not station.panel.is_loopback
         # ... while the console lists the addresses another computer can use.
-        for url in station.lan_urls:
+        for url in station.panel.lan_urls:
             assert url.startswith("http://")
-            assert url.endswith(f":{station.port}/")
+            assert url.endswith(f":{station.panel.port}/")
             assert "127.0.0.1" not in url
             assert "169.254." not in url
     finally:

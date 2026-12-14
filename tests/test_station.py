@@ -22,7 +22,8 @@ from bci_mi_paradigm.core.config_io import (
 from bci_mi_paradigm.core.config_resolve import resolve
 from bci_mi_paradigm.core.monitor import NullMonitor
 from bci_mi_paradigm.core.params import BOOTSTRAP, ConfigError, config_param_map
-from bci_mi_paradigm.panel import SessionView, form_schema, start_station
+from bci_mi_paradigm.panel import SessionView, form_schema, start_panel
+from bci_mi_paradigm.panel.sse import stream as stream_events
 from bci_mi_paradigm.paradigms import get_paradigm
 from conftest import begin_run, make_resolved, make_station
 
@@ -33,7 +34,7 @@ FAMILIES = build_device_families()
 @pytest.fixture
 def station():
     board = make_station()
-    board.attach_logs()
+    _ = board.panel
     yield board
     board.close()
 
@@ -157,7 +158,7 @@ def fake_lsl(monkeypatch):
 
 
 def _url(station, path: str) -> str:
-    return f"http://127.0.0.1:{station.port}{path}"
+    return f"http://127.0.0.1:{station.panel.port}{path}"
 
 
 def _get(station, path: str) -> tuple[int, dict]:
@@ -872,7 +873,7 @@ def test_session_config_download_without_data_dir(station) -> None:
 
 def test_port_in_use_falls_back(station) -> None:
     assert (
-        start_station("127.0.0.1", station.port, base=station.base, families=FAMILIES)
+        start_panel(station, "127.0.0.1", station.panel.port, open_browser=False)
         is None
     )
 
@@ -1719,17 +1720,20 @@ def test_logging_never_waits_for_the_station_lock(station) -> None:
         threading.Thread(target=other_thread, daemon=True).start()
         assert logged.wait(2), "logging waited for the Station lock"
     assert any(
-        "logged while the Station lock is held" in line for line in station.snapshot()["logs"]
+        "logged while the Station lock is held" in line for line in station.panel.logs.since(0)[0]
     )
 
 
 def test_a_new_log_line_reaches_an_idle_page(station) -> None:
     """Logging does not wake the SSE streams; they still pick it up within LOG_POLL."""
     messages: list[bytes] = []
-    threading.Thread(target=station.stream, args=(messages.append,), daemon=True).start()
+    threading.Thread(
+        target=stream_events, args=(station, station.panel.logs, threading.Event(), messages.append),
+        daemon=True,
+    ).start()
     _wait_for(lambda: messages)  # the first, full message
     first = len(messages)
-    station.log("a line while nothing else changes")
+    station.panel.logs.append("a line while nothing else changes")
     started = time.monotonic()
     _wait_for(lambda: any(b"a line while nothing else changes" in m for m in messages[first:]))
     assert time.monotonic() - started < 1.0
@@ -1856,7 +1860,10 @@ def test_the_page_sees_a_recorder_connect_while_step_3_waits(station, fake_lsl) 
     publisher = fake_lsl.instances[0]
 
     messages: list[bytes] = []
-    threading.Thread(target=station.stream, args=(messages.append,), daemon=True).start()
+    threading.Thread(
+        target=stream_events, args=(station, station.panel.logs, threading.Event(), messages.append),
+        daemon=True,
+    ).start()
 
     def lsl_seen() -> list[dict]:
         return [json.loads(m[len(b"data: "):])["lsl"] for m in messages if m.startswith(b"data:")]
@@ -1925,6 +1932,6 @@ def test_a_step_after_an_abort_is_not_announced(station, monkeypatch) -> None:
     state = station.snapshot()["state"]
     assert state.get("await") is None and state["phase"] == before
     assert not any(
-        "waiting for the experimenter: paradigm" in line for line in station.snapshot()["logs"]
+        "waiting for the experimenter: paradigm" in line for line in station.panel.logs.since(0)[0]
     )
     station._end_run(run_id, "aborted")

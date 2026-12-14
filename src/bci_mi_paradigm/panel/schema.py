@@ -15,7 +15,8 @@ from typing import Any
 
 from ..core.devices import DeviceFamilies
 from ..core.paradigm import Paradigm
-from ..core.params import config_params
+from ..core.params import BOOTSTRAP, config_param_map, config_params, section_field
+from ..reward.sink import serial_ports
 
 SESSION_GROUP = "会话"
 BASE_GROUPS: tuple[str, ...] = ("奖励设备", "奖励策略", "输入", "显示", "LSL 状态流")
@@ -75,3 +76,41 @@ def form_schema(paradigm: Paradigm, families: DeviceFamilies) -> dict[str, Any]:
 
 def form_field_names(paradigm: Paradigm) -> list[str]:
     return [name for _, members in form_groups(paradigm) for name in members]
+
+
+def config_payload(station) -> dict[str, Any]:
+    """Form schema, the draft's values and sources, and panel flags."""
+    draft, busy = station.config_state()
+    params = config_param_map(station.paradigm.config_class)
+    config = draft.config.to_dict()
+    families = [section_field(family.name) for family in station.families]
+    return {
+        "paradigm": {
+            "name": station.paradigm.name,
+            "title": station.paradigm.title,
+            "description": station.paradigm.description,
+        },
+        "schema": form_schema(station.paradigm, station.families),
+        "values": {key: value for key, value in config.items() if key not in families},
+        "devices": {family.name: config[section_field(family.name)] for family in station.families},
+        "sources": {path: source.text() for path, source in draft.sources.items()},
+        "files": {
+            key: {"path": ref.path, "sha256": ref.sha256} for key, ref in draft.files.items()
+        },
+        "editable": {
+            name: not station.locked and params[name].scope != BOOTSTRAP
+            for name in form_field_names(station.paradigm)
+        },
+        "locked": station.locked,
+        "replay_of": (
+            {
+                "session_id": draft.replay_of.session_id,
+                "path": draft.replay_of.path,
+            }
+            if draft.replay_of is not None
+            else None
+        ),
+        "busy": busy,
+        "control": station.control,
+        "options": {"serial_ports": serial_ports()},
+    }

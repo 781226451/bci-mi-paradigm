@@ -133,25 +133,30 @@ def _serve(
     locked: bool,
 ) -> int:
     """Start the web control panel and run whatever the page asks for."""
-    from ..panel import start_station
+    from ..panel import Station, start_panel
 
     config = resolved.config
-    station = start_station(
-        config.dashboard_host,
-        config.dashboard_port,
+    station = Station(
         base=resolved,
         families=families,
         reward_catalog=reward_catalog,
         control=True,
-        open_browser=config.dashboard_open,
         locked=locked,
         export_metadata=_export_metadata,
     )
-    if station is None:
+    panel = start_panel(
+        station, config.dashboard_host, config.dashboard_port, open_browser=config.dashboard_open,
+    )
+    if panel is None:
+        station.close()
         logger.warning("web panel unavailable; running once from the command line")
         start_session(resolved, reward_catalog=reward_catalog)
         return 0
-    logger.info("open {} and press 启动实验 (Ctrl+C quits)", station.url)
+    logger.info("open {} and press 启动实验 (Ctrl+C quits)", panel.url)
+    for url in panel.lan_urls:
+        logger.info("  reachable from another computer: {}", url)
+    if panel.is_wildcard:
+        logger.warning("the web panel is reachable from other computers")
     try:
         if run_now:
             station.request_start(resolved, source="cli")
@@ -159,7 +164,10 @@ def _serve(
             lambda run, view: start_session(run, view, reward_catalog=reward_catalog)
         )
     finally:
-        station.close()
+        try:
+            station.close()
+        finally:
+            panel.close()
     return 0
 
 

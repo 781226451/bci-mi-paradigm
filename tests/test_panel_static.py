@@ -22,7 +22,7 @@ def station():
 
 
 def _get(station: Station, path: str) -> tuple[int, str, bytes]:
-    url = f"http://127.0.0.1:{station.port}{path}"
+    url = f"http://127.0.0.1:{station.panel.port}{path}"
     with urllib.request.urlopen(url, timeout=5) as response:
         return response.status, response.headers["Content-Type"], response.read()
 
@@ -64,7 +64,7 @@ def test_legacy_path_is_gone(station: Station) -> None:
 
 
 def test_app_path_redirects_to_root(station: Station) -> None:
-    request = urllib.request.Request(f"http://127.0.0.1:{station.port}/app/")
+    request = urllib.request.Request(f"http://127.0.0.1:{station.panel.port}/app/")
     opener = urllib.request.build_opener(NoRedirect)
     with pytest.raises(urllib.error.HTTPError) as info:
         opener.open(request, timeout=5)

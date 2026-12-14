@@ -21,12 +21,8 @@ uses.
 
 from __future__ import annotations
 
-import json
-import socket
 import threading
 import time
-import webbrowser
-from collections import deque
 from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
 from pathlib import Path
@@ -58,57 +54,15 @@ from ..core.devices import DeviceFamilies
 from ..core.monitor import PARADIGM, STEPS, STREAMS
 from ..core.params import BOOTSTRAP, DEVICE, EXPERIMENT, ConfigError, config_param_map, plain, section_field
 from ..core.config_io import sha256_bytes
-from ..reward.sink import DeliveryStatus, RewardCatalog, get_reward_catalog, serial_ports, use_reward_catalog
-from ..reward.system import log_simulated_reward
+from ..reward.sink import RewardCatalog, get_reward_catalog, use_reward_catalog
+from ..reward.self_test import test_reward
 from .lsl_state import LslStatePublisher
-from .schema import form_field_names, form_schema
+from .schema import config_payload
 from .stream_meta import STATE_SCHEMA, check_state_metadata, state_metadata, state_source_id
-from .server import _make_handler, _Server
 
 MAX_IMPORT_BYTES = 256 * 1024
 
-# Addresses that make the server listen on every interface / only on loopback.
-_WILDCARD_HOSTS = frozenset({"", "0.0.0.0", "::", "[::]"})
-_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1", "[::1]"})
-
 ExportMetadata = Callable[[], Mapping[str, Any]]
-
-
-def is_wildcard(host: str) -> bool:
-    """True when ``host`` binds every interface, i.e. other computers can connect."""
-    return host.strip().lower() in _WILDCARD_HOSTS
-
-
-def lan_ipv4_addresses() -> list[str]:
-    """IPv4 addresses of this computer that another computer can reach.
-
-    The default-route address comes first.  A machine with Hyper-V, WSL or
-    VPN adapters resolves its own host name to several addresses, and the
-    virtual-switch ones cannot be reached from the lab network.  Loopback and
-    link-local (169.254/16) addresses are dropped: they never help a remote
-    browser.
-    """
-    found: list[str] = []
-
-    def add(address: str) -> None:
-        if address not in found and not address.startswith(("127.", "169.254.")):
-            found.append(address)
-
-    # A connected UDP socket reports the address of the default route without
-    # sending a single packet (192.0.2.0/24 is TEST-NET-1, never routed).
-    try:
-        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
-            probe.connect(("192.0.2.1", 9))
-            add(probe.getsockname()[0])
-    except OSError:
-        pass
-    try:
-        infos = socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET)
-    except OSError:
-        infos = []
-    for info in infos:
-        add(str(info[4][0]))
-    return found
 
 
 def _default_export_metadata() -> dict[str, Any]:
@@ -118,22 +72,13 @@ def _default_export_metadata() -> dict[str, Any]:
 class Station:
     """Control panel server plus the shared state it publishes."""
 
-    PUSH_INTERVAL = 0.1  # max ~10 SSE messages per second per browser
-    KEEPALIVE = 15.0
-    # How often an otherwise idle SSE stream looks for new log lines: logging
-    # does not wake it (see log()), so a line shows within this delay.
-    LOG_POLL = 0.2
-
     def __init__(
         self,
-        host: str = "127.0.0.1",
-        port: int = 8765,
         *,
         base: ResolvedConfig,
         families: DeviceFamilies,
         reward_catalog: RewardCatalog | None = None,
         control: bool = True,
-        open_browser: bool = False,
         locked: bool = False,
         export_metadata: ExportMetadata | None = None,
     ) -> None:
@@ -145,7 +90,6 @@ class Station:
         self.locked = locked
         self._export_metadata = export_metadata or _default_export_metadata
         self._params = config_param_map(self.paradigm.config_class)
-        self._form_fields = tuple(form_field_names(self.paradigm))
         self._cond = threading.Condition()
         self._version = 0
         self._closed = False
@@ -157,20 +101,11 @@ class Station:
         self._session: dict[str, Any] = {}
         self._trials: list[dict[str, Any]] = []
         self._blocks: list[dict[str, Any]] = []
-        # The page's log lines have their own lock, separate from self._cond:
-        # log() runs inside loguru while it holds its handler lock, so taking
-        # self._cond there could deadlock with a thread that logs while holding
-        # self._cond.  Nothing is done while holding _log_lock but touching
-        # these two fields, so it can never be part of a lock cycle.
-        self._log_lock = threading.Lock()
-        self._logs: deque[tuple[int, str]] = deque(maxlen=400)
-        self._log_seq = 0
         self._pending: list[tuple[ResolvedConfig, str, dict[str, Any]]] = []
         self._stop = threading.Event()
         self._current: dict[str, Any] | None = None
         self._runs: list[dict[str, Any]] = []
         self._run_counter = 0
-        self._sink_id: int | None = None
         self._lsl_publisher: LslStatePublisher | None = None
         self._lsl_last: LslStatePublisher | None = None  # this run's, for its counts
         self._lsl_error: str | None = None
@@ -178,42 +113,6 @@ class Station:
         self._reward_error: str | None = None
         # Startup steps of the current run (see core.monitor).
         self._gate: str | None = None  # the step the experimenter allowed
-
-        self._server = _Server((host, port), _make_handler(self))
-        self.host = host
-        self.port = int(self._server.server_address[1])
-        self._wildcard = is_wildcard(host)
-        self._loopback = host.strip().lower() in _LOOPBACK_HOSTS
-        self._thread = threading.Thread(
-            target=self._server.serve_forever, name="bcimi-station", daemon=True
-        )
-        self._thread.start()
-        if open_browser:
-            webbrowser.open(self.url)
-
-    # ------------------------------------------------------------------
-    @property
-    def url(self) -> str:
-        """The URL to use *on this computer* (loopback when bound to all interfaces)."""
-        host = "127.0.0.1" if self._wildcard else self.host.strip()
-        if ":" in host and not host.startswith("["):  # bare IPv6 literal
-            host = f"[{host}]"
-        return f"http://{host}:{self.port}/"
-
-    @property
-    def lan_urls(self) -> list[str]:
-        """URLs a browser on another computer can use (empty on loopback)."""
-        if not self._wildcard:
-            return []
-        return [f"http://{address}:{self.port}/" for address in lan_ipv4_addresses()]
-
-    @property
-    def is_wildcard(self) -> bool:
-        return self._wildcard
-
-    @property
-    def is_loopback(self) -> bool:
-        return self._loopback
 
     @property
     def draft(self) -> ResolvedConfig:
@@ -235,35 +134,6 @@ class Station:
         """The caller holds the lock."""
         if version != self._draft_version:
             raise RuntimeError("参数草稿已被其他操作更新（例如实验已启动或导入了文件），请刷新后重试")
-
-    def attach_logs(self, level: str = "INFO") -> None:
-        """Mirror loguru output into the page's log panel."""
-        if self._sink_id is None:
-            self._sink_id = logger.add(
-                lambda message: self.log(str(message).rstrip("\n")),
-                level=level,
-                format="{time:HH:mm:ss} | {level: <7} | {message}",
-                colorize=False,
-            )
-
-    def log(self, line: str) -> None:
-        """Add one line to the page's log (the loguru sink; any thread).
-
-        Takes only ``_log_lock`` and does not wake the SSE streams: they look
-        for new lines every ``LOG_POLL`` seconds.
-        """
-        with self._log_lock:
-            self._log_seq += 1
-            self._logs.append((self._log_seq, line))
-
-    def _logs_since(self, log_seq: int) -> tuple[list[str], int]:
-        """The lines after ``log_seq`` and the newest sequence number."""
-        with self._log_lock:
-            return [line for seq, line in self._logs if seq > log_seq], self._log_seq
-
-    def _newest_log(self) -> int:
-        with self._log_lock:
-            return self._log_seq
 
     def _require_control(self) -> None:
         if not self.control:
@@ -306,43 +176,12 @@ class Station:
             raise RuntimeError("按快照重跑：参数已锁定，只能启动或中止")
         return resolve(self.paradigm, self.families, [layer], base=draft)
 
-    def config_payload(self) -> dict[str, Any]:
-        """Form schema, the draft's values and sources, and panel flags."""
-        draft = self.draft
+    def config_state(self) -> tuple[ResolvedConfig, bool]:
         with self._cond:
-            busy = self._status != "idle"
-        config = draft.config.to_dict()
-        families = [section_field(family.name) for family in self.families]
-        return {
-            "paradigm": {
-                "name": self.paradigm.name,
-                "title": self.paradigm.title,
-                "description": self.paradigm.description,
-            },
-            "schema": form_schema(self.paradigm, self.families),
-            "values": {key: value for key, value in config.items() if key not in families},
-            "devices": {family.name: config[section_field(family.name)] for family in self.families},
-            "sources": {path: source.text() for path, source in draft.sources.items()},
-            "files": {
-                key: {"path": ref.path, "sha256": ref.sha256} for key, ref in draft.files.items()
-            },
-            "editable": {
-                name: not self.locked and self._params[name].scope != BOOTSTRAP
-                for name in self._form_fields
-            },
-            "locked": self.locked,
-            "replay_of": (
-                {
-                    "session_id": draft.replay_of.session_id,
-                    "path": draft.replay_of.path,
-                }
-                if draft.replay_of is not None
-                else None
-            ),
-            "busy": busy,
-            "control": self.control,
-            "options": {"serial_ports": serial_ports()},
-        }
+            return self._draft, self._status != "idle"
+
+    def config_payload(self) -> dict[str, Any]:
+        return config_payload(self)
 
     def reset_draft(self) -> dict[str, Any]:
         self._require_control()
@@ -496,76 +335,17 @@ class Station:
                 raise RuntimeError("实验运行中，奖励设备由会话占用，不能自检")
             self._status = "testing"
             self._bump()
+        error = None
         try:
-            return self._test_reward(resolved)
+            return test_reward(resolved.config, self.reward_catalog)
+        except Exception as exc:
+            error = str(exc)
+            raise ValueError(error) from exc
         finally:
             with self._cond:
+                self._reward_error = error
                 self._status = "idle"
                 self._bump()
-
-    def _test_reward(self, resolved: ResolvedConfig) -> dict[str, Any]:
-        config = resolved.config
-        if not self.reward_catalog.schemas[config.reward].active:
-            return {"ok": True, "backend": config.reward, "detail": "奖励已关闭，未发送"}
-        try:
-            backend = self.reward_catalog.create(config)
-        except Exception as exc:
-            with self._cond:
-                self._reward_error = str(exc)
-                self._bump()
-            raise ValueError(str(exc)) from exc
-
-        magnitude = float(config.reward_magnitude)
-        latency_ms: float | None = None
-        utc = ""
-        try:
-            command = backend.encode(magnitude)
-            status = backend.deliver(command.transport)
-            if backend.capabilities.async_delivery:
-                deadline = time.monotonic() + 1.0
-                while time.monotonic() < deadline:
-                    reports = backend.poll()
-                    if reports:
-                        status = reports[-1].status
-                        latency_ms = reports[-1].latency_ms
-                        utc = reports[-1].utc
-                        break
-                    time.sleep(0.01)
-        finally:
-            backend.close()
-        if backend.capabilities.async_delivery:
-            for report in backend.poll():
-                status = report.status
-                latency_ms = report.latency_ms
-                utc = report.utc
-        if status == DeliveryStatus.SIMULATED:
-            log_simulated_reward(
-                magnitude=magnitude, unit=backend.capabilities.unit, reason="self_test"
-            )
-        else:
-            logger.info(
-                "reward self-test: {} via {} ({} {}, {})",
-                command.audit.description,
-                backend.device_id,
-                magnitude,
-                backend.capabilities.unit,
-                status.value,
-            )
-        with self._cond:
-            self._reward_error = None
-            self._bump()
-        return {
-            "ok": True,
-            "backend": backend.device_id,
-            "params": plain(config.device("reward")),
-            "command": command.audit.wire,
-            "description": command.audit.description,
-            "magnitude": magnitude,
-            "unit": backend.capabilities.unit,
-            "status": status.value,
-            "latency_ms": latency_ms,
-            "utc": utc,
-        }
 
     # --- LSL state stream -------------------------------------------------
     # One outlet per run, opened in startup step 2 with the locked
@@ -1042,9 +822,9 @@ class Station:
     # --- consumers (HTTP threads) ----------------------------------------
     def snapshot(self) -> dict[str, Any]:
         with self._cond:
-            return self._payload(0, self._logs_since(0)[0], reset=True)
+            return self._payload(0, reset=True)
 
-    def _payload(self, trials_sent: int, logs: list[str], *, reset: bool) -> dict[str, Any]:
+    def _payload(self, trials_sent: int, *, reset: bool) -> dict[str, Any]:
         """Build one message; caller holds the lock."""
         return {
             "reset": reset,
@@ -1064,55 +844,23 @@ class Station:
             "runs": list(self._runs),
             "lsl": self.lsl_status(),
             "reward_device": self.reward_status(),
-            "logs": logs,
         }
 
-    def stream(self, write: Callable[[bytes], None]) -> None:
-        """Feed one SSE client until the station closes or it disconnects."""
-        version = -1
-        trials_sent = 0
-        run_counter = -1
-        log_seq = 0
-        lsl_key: tuple[Any, ...] | None = None
-        first = True
-        while True:
-            with self._cond:
-                # Wake for a state change (notified) or, every LOG_POLL, for
-                # what changes without a notification: new log lines and the
-                # publisher's counts (a recorder connecting while a startup
-                # step waits); a keepalive after KEEPALIVE.
-                deadline = time.monotonic() + self.KEEPALIVE
-                while not (
-                    self._closed
-                    or self._version != version
-                    or self._newest_log() != log_seq
-                    or self._lsl_change_key() != lsl_key
-                ):
-                    remaining = deadline - time.monotonic()
-                    if remaining <= 0:
-                        break
-                    self._cond.wait(min(self.LOG_POLL, remaining))
-                if self._closed:
-                    return
-                payload = None
-                lines, newest = self._logs_since(log_seq)
-                key = self._lsl_change_key()
-                if self._version != version or newest != log_seq or key != lsl_key:
-                    version = self._version
-                    if run_counter != self._run_counter:
-                        run_counter = self._run_counter
-                        trials_sent = 0
-                    payload = self._payload(trials_sent, lines, reset=first)
-                    trials_sent = len(self._trials)
-                    log_seq = newest
-                    lsl_key = key
-                    first = False
-            if payload is None:
-                write(b": keepalive\n\n")
-            else:
-                body = json.dumps(payload, ensure_ascii=False, default=str)
-                write(f"data: {body}\n\n".encode())
-            time.sleep(self.PUSH_INTERVAL)
+    def wait_for_change(self, version: int, timeout: float) -> None:
+        with self._cond:
+            self._cond.wait_for(lambda: self._closed or self._version != version, timeout)
+
+    def read_update(self, version, run_counter, offset, lsl_key, *, reset, log_changed):
+        with self._cond:
+            key = self._lsl_change_key()
+            if self._closed:
+                return None
+            if version == self._version and key == lsl_key and not log_changed:
+                return self._version, run_counter, offset, key, None
+            if run_counter != self._run_counter:
+                offset = 0
+            payload = self._payload(offset, reset=reset)
+            return self._version, self._run_counter, len(self._trials), key, payload
 
     # ------------------------------------------------------------------
     def close(self) -> None:
@@ -1129,14 +877,6 @@ class Station:
             last = self._lsl_last
         if last is not None:
             last.join(timeout=2.0)
-        if self._sink_id is not None:
-            try:
-                logger.remove(self._sink_id)
-            except ValueError:
-                pass
-            self._sink_id = None
-        self._server.shutdown()
-        self._server.server_close()
 
 
 class SessionView:

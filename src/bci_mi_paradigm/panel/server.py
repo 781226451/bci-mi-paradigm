@@ -6,6 +6,8 @@ import json
 import mimetypes
 import socket
 import sys
+import threading
+import webbrowser
 from urllib.parse import parse_qs
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -16,6 +18,8 @@ from loguru import logger
 
 from ..core.monitor import PARADIGM, STREAMS
 from ..core.params import ConfigError
+from .log_buffer import LogBuffer
+from .sse import stream
 
 if TYPE_CHECKING:
     from ..core.config_resolve import ResolvedConfig
@@ -31,6 +35,11 @@ class _Server(ThreadingHTTPServer):
     # bind the same port and silently steal connections; an exclusive bind
     # makes a port clash fail loudly instead.
     allow_reuse_address = sys.platform != "win32"
+
+    def __init__(self, address, handler):
+        if ":" in address[0]:
+            self.address_family = socket.AF_INET6
+        super().__init__(address, handler)
 
     def server_bind(self) -> None:
         if sys.platform == "win32" and hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
@@ -86,7 +95,7 @@ def _content_type(name: str) -> str:
     return guessed
 
 
-def _make_handler(station: Station) -> type[BaseHTTPRequestHandler]:
+def _make_handler(station: Station, logs: LogBuffer, closed: threading.Event) -> type[BaseHTTPRequestHandler]:
     class Handler(BaseHTTPRequestHandler):
         server_version = "bcimi-station"
 
@@ -111,7 +120,7 @@ def _make_handler(station: Station) -> type[BaseHTTPRequestHandler]:
                     self.send_header("Location", "/")
                     self.end_headers()
                 elif path == "/api/state":
-                    self._json(HTTPStatus.OK, station.snapshot())
+                    self._json(HTTPStatus.OK, {**station.snapshot(), "logs": logs.since(0)[0]})
                 elif path == "/api/config":
                     self._json(HTTPStatus.OK, station.config_payload())
                 elif path.startswith("/api/runs/") and path.endswith("/session-config"):
@@ -126,7 +135,7 @@ def _make_handler(station: Station) -> type[BaseHTTPRequestHandler]:
                     self._events()
                 else:
                     self._json(HTTPStatus.NOT_FOUND, {"error": "not found"})
-            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, TimeoutError):
                 return  # browser tab closed
 
         def do_POST(self) -> None:
@@ -172,7 +181,7 @@ def _make_handler(station: Station) -> type[BaseHTTPRequestHandler]:
                 self._json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
             except RuntimeError as exc:
                 self._json(HTTPStatus.CONFLICT, {"error": str(exc)})
-            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, TimeoutError):
                 return
 
         def _read_json(self) -> dict[str, Any]:
@@ -199,7 +208,8 @@ def _make_handler(station: Station) -> type[BaseHTTPRequestHandler]:
                 self.wfile.write(data)
                 self.wfile.flush()
 
-            station.stream(write)
+            self.connection.settimeout(5.0)
+            stream(station, logs, closed, write)
 
         def _json(self, status: HTTPStatus, payload: dict[str, Any]) -> None:
             try:
@@ -237,65 +247,119 @@ def _make_handler(station: Station) -> type[BaseHTTPRequestHandler]:
     return Handler
 
 
-def start_station(
-    host: str,
-    port: int,
-    *,
-    base: ResolvedConfig,
-    families: DeviceFamilies,
-    reward_catalog: RewardCatalog | None = None,
-    control: bool = True,
-    open_browser: bool = False,
-    locked: bool = False,
-    export_metadata: ExportMetadata | None = None,
-) -> Station | None:
-    """Start the panel; on failure log a warning and return ``None``."""
-    from .state import Station, lan_ipv4_addresses
+_WILDCARD_HOSTS = frozenset({"", "0.0.0.0", "::", "[::]"})
+_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1", "[::1]"})
 
+def is_wildcard(host: str) -> bool:
+    """True when ``host`` binds every interface, i.e. other computers can connect."""
+    return host.strip().lower() in _WILDCARD_HOSTS
+
+
+def lan_ipv4_addresses() -> list[str]:
+    """IPv4 addresses of this computer that another computer can reach.
+
+    The default-route address comes first.  A machine with Hyper-V, WSL or
+    VPN adapters resolves its own host name to several addresses, and the
+    virtual-switch ones cannot be reached from the lab network.  Loopback and
+    link-local (169.254/16) addresses are dropped: they never help a remote
+    browser.
+    """
+    found: list[str] = []
+
+    def add(address: str) -> None:
+        if address not in found and not address.startswith(("127.", "169.254.")):
+            found.append(address)
+
+    # A connected UDP socket reports the address of the default route without
+    # sending a single packet (192.0.2.0/24 is TEST-NET-1, never routed).
     try:
-        station = Station(
-            host,
-            port,
-            base=base,
-            families=families,
-            reward_catalog=reward_catalog,
-            control=control,
-            open_browser=open_browser,
-            locked=locked,
-            export_metadata=export_metadata,
-        )
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+            probe.connect(("192.0.2.1", 9))
+            add(probe.getsockname()[0])
+    except OSError:
+        pass
+    try:
+        infos = socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET)
+    except OSError:
+        infos = []
+    for info in infos:
+        add(str(info[4][0]))
+    return found
+
+
+class PanelServer:
+    """Own the listener, HTTP thread and panel log sink."""
+
+    def __init__(
+        self, station: Station, host: str = "127.0.0.1", port: int = 8765,
+        *, open_browser: bool = False,
+    ) -> None:
+        self.host = host
+        self._wildcard = is_wildcard(host)
+        self._loopback = host.strip().lower() in _LOOPBACK_HOSTS
+        self._closed = threading.Event()
+        self.logs = LogBuffer()
+        try:
+            self._server = _Server((host.strip("[]") or "0.0.0.0", port),
+                                   _make_handler(station, self.logs, self._closed))
+            self.port = int(self._server.server_address[1])
+            self._thread = threading.Thread(
+                target=self._server.serve_forever, name="bcimi-panel", daemon=True,
+            )
+            try:
+                self._thread.start()
+            except BaseException:
+                self._server.server_close()
+                raise
+        except BaseException:
+            self.logs.close()
+            raise
+        try:
+            if open_browser:
+                webbrowser.open(self.url)
+        except BaseException:
+            self.close()
+            raise
+
+    @property
+    def url(self) -> str:
+        """The URL to use *on this computer* (loopback when bound to all interfaces)."""
+        host = "127.0.0.1" if self._wildcard else self.host.strip()
+        if ":" in host and not host.startswith("["):  # bare IPv6 literal
+            host = f"[{host}]"
+        return f"http://{host}:{self.port}/"
+
+    @property
+    def lan_urls(self) -> list[str]:
+        """URLs a browser on another computer can use (empty on loopback)."""
+        if not self._wildcard:
+            return []
+        return [f"http://{address}:{self.port}/" for address in lan_ipv4_addresses()]
+
+    @property
+    def is_wildcard(self) -> bool:
+        return self._wildcard
+
+    @property
+    def is_loopback(self) -> bool:
+        return self._loopback
+
+    def close(self) -> None:
+        if self._closed.is_set():
+            return
+        self._closed.set()
+        try:
+            self._server.shutdown()
+            self._thread.join()
+        finally:
+            self._server.server_close()
+            self.logs.close()
+
+
+def start_panel(station: Station, host: str, port: int, *, open_browser: bool) -> PanelServer | None:
+    """Start the listener or allow the CLI to fall back to one session."""
+    try:
+        return PanelServer(station, host, port, open_browser=open_browser)
     except OSError as exc:
-        logger.warning(
-            "web panel not started on {}:{} ({}); the session can still run "
-            "from the command line",
-            host,
-            port,
-            exc,
-        )
+        logger.warning("web panel not started on {}:{} ({})", host, port, exc)
         return None
-    station.attach_logs()
-    logger.info("web control panel: {}", station.url)
-    lan_urls = station.lan_urls
-    for url in lan_urls:
-        logger.info("  reachable from another computer: {}", url)
-    if station.is_wildcard:
-        logger.warning("the web panel is reachable from other computers")
-        if not lan_urls:
-            logger.warning(
-                "no LAN IPv4 address was found; check the network connection"
-            )
-    elif station.is_loopback:
-        addresses = lan_ipv4_addresses()
-        if addresses:
-            logger.info(
-                "  only reachable on this computer; to open it from another one, "
-                "add --dashboard-host 0.0.0.0 and use http://{}:{}/",
-                addresses[0],
-                station.port,
-            )
-        else:
-            logger.info(
-                "  only reachable on this computer; add --dashboard-host 0.0.0.0 "
-                "to open it from another computer"
-            )
-    return station

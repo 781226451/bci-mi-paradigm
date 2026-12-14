@@ -430,12 +430,12 @@ def test_dwell_clicks_are_not_misclicks() -> None:
 def test_center_out_page_is_served_by_the_panel() -> None:
     station = make_station("center_out")
     try:
-        with urllib.request.urlopen(station.url, timeout=5) as response:
+        with urllib.request.urlopen(station.panel.url, timeout=5) as response:
             body = response.read().decode("utf-8")
         assert "BCI MI 控制台" in body
         assert "/assets/" in body
         with urllib.request.urlopen(
-            station.url + "api/config", timeout=5
+            station.panel.url + "api/config", timeout=5
         ) as response:
             payload = json.loads(response.read())
         assert payload["paradigm"]["name"] == "center_out"

@@ -6,6 +6,8 @@ import threading
 import pytest
 
 from bci_mi_paradigm.panel import SessionView
+from bci_mi_paradigm.panel.log_buffer import LogBuffer
+from bci_mi_paradigm.panel.sse import stream
 
 from conftest import begin_run, make_station
 
@@ -41,11 +43,11 @@ def test_reward_self_test_reserves_the_station(monkeypatch):
     station = make_station()
     testing, release = threading.Event(), threading.Event()
 
-    def test_reward(resolved):
+    def test_reward(config, catalog):
         testing.set()
         assert release.wait(5)
 
-    monkeypatch.setattr(station, "_test_reward", test_reward)
+    monkeypatch.setattr("bci_mi_paradigm.panel.state.test_reward", test_reward)
     worker = threading.Thread(target=station.reward_self_test, args=({},))
     worker.start()
     try:
@@ -72,7 +74,7 @@ def test_slow_port_enumeration_does_not_hold_up_a_run(monkeypatch):
         assert release.wait(5)
         return []
 
-    monkeypatch.setattr("bci_mi_paradigm.panel.state.serial_ports", serial_ports)
+    monkeypatch.setattr("bci_mi_paradigm.panel.schema.serial_ports", serial_ports)
     query = threading.Thread(target=station.config_payload)
     query.start()
     try:
@@ -91,12 +93,14 @@ def test_slow_port_enumeration_does_not_hold_up_a_run(monkeypatch):
 def test_sse_resets_the_trial_offset_when_the_run_changes(monkeypatch):
     station = make_station()
     received = []
-    monkeypatch.setattr(station, "PUSH_INTERVAL", 0)
+    monkeypatch.setattr("bci_mi_paradigm.panel.sse.PUSH_INTERVAL", 0)
+    logs = LogBuffer()
+    closed = threading.Event()
     run_id = begin_run(station)
     view = SessionView(station, run_id)
     view.add_trial({"trial": 1})
     view.add_trial({"trial": 2})
-    station.log("first")
+    logs.append("first")
 
     def write(message):
         frame = json.loads(message.removeprefix(b"data: "))
@@ -105,15 +109,17 @@ def test_sse_resets_the_trial_offset_when_the_run_changes(monkeypatch):
             station._end_run(run_id, "finished")
             next_view = SessionView(station, begin_run(station))
             next_view.add_trial({"trial": 1, "score": 8})
-            station.log("second")
+            logs.append("second")
         else:
             station.close()
 
     try:
-        station.stream(write)
+        stream(station, logs, closed, write)
         assert [frame["trial_offset"] for frame in received] == [0, 0]
         assert received[1]["trials"] == [{"trial": 1, "score": 8}]
-        assert received[1]["logs"] == ["second"]
+        assert received[1]["logs"][-1] == "second"
+        assert "first" not in received[1]["logs"]
         assert received[1]["reset"] is False
     finally:
         station.close()
+        logs.close()
