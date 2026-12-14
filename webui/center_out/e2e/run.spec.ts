@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 
-import { choose, numberInput, resetDraft, toggle } from "./helpers";
+import { choose, numberInput, resetDraft, stopCurrentRun, toggle } from "./helpers";
 
 test.beforeEach(async ({ request }) => {
   await resetDraft(request);
@@ -8,7 +8,7 @@ test.beforeEach(async ({ request }) => {
 
 test.afterEach(async ({ request }) => {
   // A failed test must not leave its run going: the next one could not start.
-  await request.post("/api/stop");
+  await stopCurrentRun(request);
   await expect
     .poll(async () => (await (await request.get("/api/state")).json()).status, { timeout: 60_000 })
     .toBe("idle");
@@ -71,7 +71,7 @@ test("a started run locks the form and can be aborted", async ({ page }) => {
   await expect(history.locator("table tbody tr")).toContainText("中止");
   const link = history.getByRole("link", { name: "下载配置" });
   const href = await link.getAttribute("href");
-  expect(href).toMatch(/^\/api\/runs\/\d+\/session-config$/);
+  expect(href).toMatch(/^\/api\/runs\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\/session-config$/);
   const snapshot = await page.request.get(href!);
   expect(snapshot.ok()).toBe(true);
   expect(snapshot.headers()["content-disposition"]).toContain("session-config.toml");
@@ -173,7 +173,7 @@ for (const gapMs of [5, 150]) {
   await expect.poll(async () => (await state()).await ?? null).toBeNull();
   expect((await state()).phase).not.toBe("ready");
 
-  await request.post("/api/stop");
+  await stopCurrentRun(request);
   await expect(page.getByRole("button", { name: "启动实验" })).toBeEnabled({ timeout: 30_000 });
 });
 }
@@ -248,7 +248,7 @@ test("中止 stays in place while the startup step buttons come and go", async (
   expect(await sampling).toEqual([left]);
   await expect(enter).toHaveCount(0);
 
-  await request.post("/api/stop");
+  await stopCurrentRun(request);
   await expect(page.getByRole("button", { name: "启动实验" })).toBeEnabled({ timeout: 30_000 });
 });
 

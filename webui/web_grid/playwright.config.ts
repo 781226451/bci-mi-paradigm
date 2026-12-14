@@ -2,7 +2,7 @@ import { defineConfig, devices } from "@playwright/test";
 
 const PORT = 8791;
 
-// The suite drives a real control panel: Playwright starts `webgrid` itself
+// The suite drives a real control panel: Playwright starts Web Grid with synthetic demo input
 // (windowed, temp data dir, fixed port) and talks to the same HTTP API the
 // page uses.  Chromium is taken from the installed Edge to avoid downloading
 // a browser on lab machines.
@@ -28,7 +28,7 @@ export default defineConfig({
   ],
   webServer: {
     command:
-      "uv run --frozen webgrid --debug --no-fullscreen --no-dashboard-open " +
+      "uv run --frozen python webui/web_grid/e2e/launch_demo_panel.py --debug --no-fullscreen --no-dashboard-open " +
       `--dashboard-port ${PORT} --output-dir .e2e-data --subject e2e-cli ` +
       "--device-config webui/web_grid/e2e/fixtures/device.toml " +
       "--lsl-state-stream E2EState --lsl-state-rate 25",

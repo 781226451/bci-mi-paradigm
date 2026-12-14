@@ -7,13 +7,13 @@ import { station } from "@/stores/station";
 const rows = computed(() => [...station.runs].reverse());
 
 function outcome(run: (typeof station.runs)[number]): string {
-  if (run.status === "aborted") return "中止";
-  if (run.status === "error" || run.status === "failed") return "出错";
+  if (["aborted", "cancelled", "stopped"].includes(run.status)) return "中止";
+  if (run.status === "failed") return "出错";
   return "完成";
 }
 
 function outcomeClass(run: (typeof station.runs)[number]): string {
-  return run.status === "aborted" || run.status === "error" || run.status === "failed" ? "bad" : "ok";
+  return ["aborted", "cancelled", "stopped"].includes(run.status) || run.status === "failed" ? "bad" : "ok";
 }
 </script>
 
@@ -31,8 +31,8 @@ function outcomeClass(run: (typeof station.runs)[number]): string {
       </tr>
     </thead>
     <tbody>
-      <tr v-for="run in rows" :key="run.id">
-        <td>{{ run.id }}</td>
+      <tr v-for="run in rows" :key="run.run_id">
+        <td :title="run.run_id">{{ run.run_id.slice(0, 8) }}</td>
         <td>{{ run.subject }}</td>
         <td>{{ run.blocks }} × {{ run.trials_per_block }}</td>
         <td>{{ run.target_count ?? "–" }}</td>
@@ -42,7 +42,7 @@ function outcomeClass(run: (typeof station.runs)[number]): string {
           <a
             v-if="run.data_dir"
             class="download"
-            :href="`/api/runs/${run.id}/session-config`"
+            :href="`/api/runs/${run.run_id}/session-config`"
             download
             :title="`${run.data_dir}（session-config.toml）`"
           >

@@ -1,11 +1,11 @@
-"""Send run and log updates using independent cursors per HTTP connection."""
+"""Send independent run and log increments to each connected browser."""
 
 import json
 import time
 from collections.abc import Callable
 from threading import Event
 
-from ..core.control import RunQuery
+from ..core.control import RunQuery, TrialCursor
 from .log_buffer import LogBuffer
 
 PUSH_INTERVAL = 0.1
@@ -13,29 +13,38 @@ LOG_POLL = 0.2
 KEEPALIVE = 15.0
 
 
-def stream(station: RunQuery, logs: LogBuffer, closed: Event, write: Callable[[bytes], None]) -> None:
-    version = run_counter = -1
-    offset = log_seq = 0
-    lsl_key = None
-    first = True
-    heartbeat = time.monotonic() + KEEPALIVE
+def stream(query: RunQuery, logs: LogBuffer, closed: Event, write: Callable[[bytes], None]) -> None:
+    version = -1
+    cursor: TrialCursor | None = None
+    log_seq = 0
+    last_lsl = None
+    last_sent = time.monotonic()
     while not closed.is_set():
-        lines, newest = logs.since(log_seq)
-        update = station.read_update(
-            version, run_counter, offset, lsl_key, reset=first, log_changed=newest != log_seq,
-        )
-        if update is None:
+        snapshot = query.snapshot(trials_from=cursor)
+        if snapshot["closing"]:
             return
-        version, run_counter, offset, lsl_key, payload = update
-        if payload is not None:
-            body = json.dumps({**payload, "logs": lines}, ensure_ascii=False, default=str)
+        lines, newest = logs.since(log_seq)
+        lsl = snapshot["lsl"]
+        sent = lsl["sent"] // max(1, int(lsl["rate"])) if lsl["live"] else lsl["sent"]
+        lsl_key = (sent, lsl["consumers"], lsl["error"])
+        observed = snapshot["version"]
+        if version != observed or newest != log_seq or lsl_key != last_lsl:
+            log_seq, last_lsl = newest, lsl_key
+            try:
+                body = json.dumps(
+                    {**snapshot, "reset": cursor is None, "logs": lines, "sse_error": None},
+                    ensure_ascii=False, allow_nan=False,
+                )
+            except (TypeError, ValueError) as exc:
+                body = json.dumps({"sse_error": str(exc), "logs": lines})
+            else:
+                cursor = (snapshot["run_id"], snapshot["trial_offset"] + len(snapshot["trials"]))
             write(f"data: {body}\n\n".encode())
-            log_seq = newest
-            first = False
-            heartbeat = time.monotonic() + KEEPALIVE
+            last_sent = time.monotonic()
             if closed.wait(PUSH_INTERVAL):
                 return
-        elif time.monotonic() >= heartbeat:
+        elif time.monotonic() - last_sent >= KEEPALIVE:
             write(b": keepalive\n\n")
-            heartbeat = time.monotonic() + KEEPALIVE
-        station.wait_for_change(version, LOG_POLL)
+            last_sent = time.monotonic()
+        version = observed
+        query.wait_for_change(version, LOG_POLL)

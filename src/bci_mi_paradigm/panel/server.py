@@ -8,6 +8,7 @@ import socket
 import sys
 import threading
 import webbrowser
+from uuid import UUID
 from urllib.parse import parse_qs
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -122,7 +123,7 @@ def _make_handler(station: PanelControl, logs: LogBuffer, closed: threading.Even
                 elif path.startswith("/api/runs/") and path.endswith("/session-config"):
                     run_id = path[len("/api/runs/") : -len("/session-config")]
                     try:
-                        name, body = station.session_config_file(int(run_id))
+                        name, body = station.session_config_file(str(UUID(run_id)))
                     except (ValueError, KeyError, OSError) as exc:
                         self._json(HTTPStatus.NOT_FOUND, {"error": str(exc)})
                     else:
@@ -139,14 +140,17 @@ def _make_handler(station: PanelControl, logs: LogBuffer, closed: threading.Even
             try:
                 if path == "/api/start":
                     payload = self._read_json()
-                    self._json(HTTPStatus.OK, {"ok": True, "config": station.start(payload)})
-                elif path == "/api/stop":
-                    stopped = station.request_stop()
-                    self._json(HTTPStatus.OK, {"ok": True, "stopping": stopped})
-                elif path == "/api/run/streams":
-                    self._json(HTTPStatus.OK, station.advance(STREAMS))
-                elif path == "/api/run/enter":
-                    self._json(HTTPStatus.OK, station.advance(PARADIGM))
+                    self._json(HTTPStatus.OK, station.start(payload))
+                elif path in ("/api/stop", "/api/run/streams", "/api/run/enter"):
+                    raw_id = self._read_json().get("run_id")
+                    if not isinstance(raw_id, str):
+                        raise ValueError("run_id 必须是 UUID 字符串")
+                    run_id = str(UUID(raw_id))
+                    if path == "/api/stop":
+                        self._json(HTTPStatus.OK, {"ok": True, "stopping": station.stop(run_id)})
+                    else:
+                        step = STREAMS if path == "/api/run/streams" else PARADIGM
+                        self._json(HTTPStatus.OK, station.advance(run_id, step))
                 elif path == "/api/devices/validate":
                     self._json(HTTPStatus.OK, station.validate_devices(self._read_json()))
                 elif path == "/api/reward/test":

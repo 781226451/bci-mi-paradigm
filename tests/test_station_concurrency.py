@@ -32,7 +32,7 @@ def test_claim_is_busy_before_the_run_loop_can_proceed(monkeypatch):
             station.start({})
         with pytest.raises(RuntimeError):
             station.reward_self_test({})
-        assert station.controller._run_counter == 1
+        assert station.snapshot()["status"] == "starting"
     finally:
         release.set()
         worker.join(5)
@@ -82,7 +82,7 @@ def test_slow_port_enumeration_does_not_hold_up_a_run(monkeypatch):
         view = SessionView(station.controller, begin_run(station))
         view.cursor(12, 34)
         assert station.snapshot()["state"]["cursor"] == (12, 34)
-        assert station.request_stop()
+        assert station.stop(view._run_id)
         assert view.stop_requested
     finally:
         release.set()
@@ -123,3 +123,23 @@ def test_sse_resets_the_trial_offset_when_the_run_changes(monkeypatch):
     finally:
         station.close()
         logs.close()
+
+
+def test_pending_cancel_and_late_commands_are_bound_to_run_id():
+    station = make_station()
+    try:
+        first = station.start({})["run_id"]
+        assert station.snapshot()["status"] == "pending"
+        assert station.stop(first)
+        assert station.snapshot()["runs"][0]["status"] == "cancelled"
+        assert not station.snapshot()["runs"][0]["data_dir"]
+        second = station.start({})["run_id"]
+        assert second != first
+        with pytest.raises(RuntimeError):
+            station.stop(first)
+        with pytest.raises(RuntimeError):
+            station.advance(first, "streams")
+        assert station.snapshot()["run_id"] == second
+        assert station.snapshot()["status"] == "pending"
+    finally:
+        station.close()

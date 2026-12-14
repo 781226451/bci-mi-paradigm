@@ -6,10 +6,12 @@ import threading
 import time
 from collections import deque
 from typing import Any
+from uuid import uuid4
 
 from loguru import logger
 
 from ..core.config_resolve import ResolvedConfig
+from ..core.control import TrialCursor
 from ..core.devices import DeviceFamilies
 from ..core.monitor import PARADIGM, STEPS, STREAMS
 from ..core.params import plain
@@ -42,11 +44,11 @@ class RunController:
         self._session: dict[str, Any] = {}
         self._trials: list[dict[str, Any]] = []
         self._blocks: list[dict[str, Any]] = []
-        self._pending: list[tuple[ResolvedConfig, str, dict[str, Any]]] = []
+        self._pending = False
         self._stop = threading.Event()
         self._current: dict[str, Any] | None = None
         self._runs: list[dict[str, Any]] = []
-        self._run_counter = 0
+        self._run_id: str | None = None
         self._lsl_publisher: LslStatePublisher | None = None
         self._lsl_last: LslStatePublisher | None = None  # this run's, for its counts
         self._lsl_error: str | None = None
@@ -73,7 +75,7 @@ class RunController:
         """The caller holds the lock."""
         self._config.check(version)
 
-    def _queue(self, resolved: ResolvedConfig, source: str, initial: dict[str, Any]) -> None:
+    def _queue(self, resolved: ResolvedConfig, source: str, initial: dict[str, Any]) -> str:
         """Queue a run; it becomes the draft at once.  The caller holds the lock.
 
         Updating the draft here, not when the run loop picks the request up,
@@ -83,20 +85,39 @@ class RunController:
             # A second click before the run loop picks up the first request
             # must not queue a second session.
             raise RuntimeError("已有实验在运行或等待启动，请先中止或等待结束")
-        self._pending.append((resolved, source, initial))
+        run_id = str(uuid4())
+        self._run_id = run_id
+        self._pending = True
+        self._trials = []
+        self._blocks = []
+        self._lsl_counts = {"hits": 0, "timeouts": 0, "misclicks": 0}
+        self._lsl_last = None
+        self._lsl_error = None
+        self._session = initial
+        self._current = {
+            "run_id": run_id, "source": source, "resolved": resolved, "started": time.time(),
+        }
+        self._stop = threading.Event()
         if not self.locked:
             self._set_draft(resolved)
         self._status = "pending"
         self._bump()
+        return run_id
 
-    def request_stop(self) -> bool:
+    def stop(self, run_id: str) -> bool:
         with self._cond:
-            if self._status not in ("starting", "running"):
-                return False
-            self._status = "stopping"
+            if not self._owns(run_id):
+                raise RuntimeError("此实验已结束或已切换")
             self._stop.set()
-            self._bump()
-        logger.warning("stop requested from the web panel")
+            if self._pending:
+                self._pending = False
+                self._finish_locked(run_id, "cancelled")
+            else:
+                self._status = "stopping"
+                self._session["await"] = self._session["await_since"] = None
+                self._gate.allowed = None
+                self._bump()
+        logger.warning("stop requested for run {}", run_id)
         return True
 
     def reward_status(self) -> dict[str, Any]:
@@ -121,7 +142,7 @@ class RunController:
         with self._cond:
             if self._lsl_publisher is not None or self._current is None:
                 return
-            run_id = self._current["id"]
+            run_id = self._current["run_id"]
             config = self._current["resolved"].config
             name, hz = config.lsl_state_stream, config.lsl_state_rate
             session_id = str(self._session.get("session_id") or "")
@@ -248,7 +269,7 @@ class RunController:
         )
 
     def lsl_snapshot(
-        self, *, final: bool = False, run_id: int | None = None
+        self, *, final: bool = False, run_id: str | None = None
     ) -> dict[str, Any] | None:
         """The JSON document published on the LSL state stream.
 
@@ -286,7 +307,7 @@ class RunController:
                 "final": bool(final),
             }
 
-    def _view_locked(self, run_id: int, recorder: Any) -> None:
+    def _view_locked(self, run_id: str, recorder: Any) -> None:
         """Step 1 done: the run's configuration is frozen and on disk."""
         with self._cond:
             if not self._owns(run_id):
@@ -296,7 +317,7 @@ class RunController:
             self._session["phase"] = "locked"
             self._bump()
 
-    def _view_wait(self, run_id: int, step: str) -> bool:
+    def _view_wait(self, run_id: str, step: str) -> bool:
         """Hold the session until the experimenter allows ``step``.
 
         Passes at once when there is nothing to confirm: no LSL stream to open
@@ -344,7 +365,7 @@ class RunController:
                 or not self._owns(run_id)
             ):
                 self._cond.wait(0.5)
-            passed = self._gate.allowed == step and not self._stop.is_set() and not self._closed
+            passed = self._gate.allowed == step and not self._stop.is_set() and not self._closed and self._owns(run_id)
             if self._owns(run_id):
                 self._gate.allowed = None
                 self._session["await"] = None
@@ -374,7 +395,7 @@ class RunController:
             self._session["phase"] = "entering"
             self._status = "running"
 
-    def _view_streams_opened(self, run_id: int) -> dict[str, str | None]:
+    def _view_streams_opened(self, run_id: str) -> dict[str, str | None]:
         """Step 2: open the LSL state stream (when the run has ``lsl_state``)."""
         with self._cond:
             if not self._owns(run_id):
@@ -391,10 +412,10 @@ class RunController:
             self._bump()
         return {"state": publisher.stream_name if publisher is not None else None}
 
-    def advance(self, step: str) -> dict[str, Any]:
+    def advance(self, run_id: str, step: str) -> dict[str, Any]:
         """Allow the startup step the running session is waiting for."""
         with self._cond:
-            waiting = self._session.get("await") if self._current is not None else None
+            waiting = self._session.get("await") if self._owns(run_id) else None
             if waiting != step or self._stop.is_set() or self._closed or self._gate.allowed is not None:
                 expected = {STREAMS: "开启 LSL", PARADIGM: "进入范式"}.get(step, step)
                 raise RuntimeError(f"当前不在等待“{expected}”")
@@ -403,7 +424,7 @@ class RunController:
         logger.info("startup step {!r} allowed from the web panel", step)
         return {"ok": True, "step": step}
 
-    def _view_update(self, run_id: int, **fields: Any) -> None:
+    def _view_update(self, run_id: str, **fields: Any) -> None:
         closing = None
         with self._cond:
             if not self._owns(run_id):
@@ -423,7 +444,7 @@ class RunController:
         if closing is not None:
             logger.info("LSL state stream {!r} closing", closing.stream_name)
 
-    def _view_cursor(self, run_id: int, x_px: float, y_px: float, fps: float | None) -> None:
+    def _view_cursor(self, run_id: str, x_px: float, y_px: float, fps: float | None) -> None:
         with self._cond:
             if not self._owns(run_id):
                 return
@@ -432,7 +453,7 @@ class RunController:
                 self._session["fps"] = round(fps, 1)
             self._bump()
 
-    def _view_trial(self, run_id: int, row: dict[str, Any], **fields: Any) -> None:
+    def _view_trial(self, run_id: str, row: dict[str, Any], **fields: Any) -> None:
         closing = None
         with self._cond:
             if not self._owns(run_id):
@@ -454,15 +475,15 @@ class RunController:
         if closing is not None:
             logger.info("LSL state stream {!r} closing", closing.stream_name)
 
-    def _view_blocks(self, run_id: int, blocks: list[dict[str, Any]]) -> None:
+    def _view_blocks(self, run_id: str, blocks: list[dict[str, Any]]) -> None:
         with self._cond:
             if not self._owns(run_id):
                 return
             self._blocks = list(blocks)
             self._bump()
 
-    def _owns(self, run_id: int) -> bool:
-        return self._current is not None and self._current["id"] == run_id
+    def _owns(self, run_id: str) -> bool:
+        return self._current is not None and self._current["run_id"] == run_id
 
     def _bump(self) -> None:
         self._version += 1
@@ -476,25 +497,17 @@ class RunController:
             "config": config.to_dict(),
         }
 
-    def acquire(self) -> tuple[ResolvedConfig, str, int] | None:
+    def acquire(self) -> tuple[ResolvedConfig, str, str] | None:
         with self._cond:
             self._cond.wait_for(lambda: self._pending or self._closed)
             if self._closed:
                 return None
-            resolved, source, initial = self._pending.pop(0)
-            self._run_counter += 1
-            run_id = self._run_counter
-            self._trials = []
-            self._blocks = []
-            self._lsl_counts = {"hits": 0, "timeouts": 0, "misclicks": 0}
-            self._lsl_last = None
-            self._lsl_error = None
-            self._session = initial
-            self._current = {
-                "id": run_id, "source": source, "resolved": resolved, "started": time.time(),
-            }
+            assert self._current is not None
+            run_id, resolved, source = (
+                self._current["run_id"], self._current["resolved"], self._current["source"],
+            )
+            self._pending = False
             self._status = "starting"
-            self._stop = threading.Event()
             self._bump()
         logger.info(
             "run #{} started from the web panel ({}): {}",
@@ -506,59 +519,70 @@ class RunController:
 
     def finish(
         self,
-        run_id: int,
+        run_id: str,
         status: str,
         *,
         summary: dict[str, Any] | None = None,
         error: str | None = None,
     ) -> None:
         with self._cond:
-            if self._current is None or self._current["id"] != run_id:
+            if self._current is None or self._current["run_id"] != run_id:
                 return
-            config = self._current["resolved"].config
-            record = {
-                "id": run_id,
-                "status": status,
-                "subject": config.subject,
-                "session_id": self._session.get("session_id", ""),
-                "paradigm": self.paradigm.name,
-                **dict(self.paradigm.progress(config)),
-                "data_dir": self._session.get("data_dir", ""),
-                "started": self._current["started"],
-                "finished": time.time(),
-                "error": error,
-            }
-            for key in ("attempts", "hits", "misclicks", "timeouts", "bps", "duration_s"):
-                record[key] = (summary or {}).get(key)
-            self._runs.append(record)
-            self._session["phase"] = "done"
-            self._session["aborted"] = status != "finished"
-            self._session["run_status"] = status
-            self._session["error"] = error
-            self._session["target"] = None
-            self._session["await"] = None
-            self._session["await_since"] = None
-            self._session["streams_open"] = False
-            self._session["streams_opening"] = False
-            self._gate.allowed = None
-            self._current = None
-            self._status = "closed" if self._closed else "idle"
-            self._stop.set()
-            self._bump()
+            self._finish_locked(run_id, status, summary, error)
         logger.info("run #{} {}", run_id, status)
         # The state stream lives only as long as the run.
         self._close_lsl_state(final_sample=True)
 
-    def snapshot(self) -> dict[str, Any]:
-        with self._cond:
-            return self._payload(0, reset=True)
+    def _finish_locked(
+        self, run_id: str, status: str, summary: dict[str, Any] | None = None,
+        error: str | None = None,
+    ) -> None:
+        config = self._current["resolved"].config
+        record = {
+            "run_id": run_id,
+            "status": status,
+            "subject": config.subject,
+            "session_id": self._session.get("session_id", ""),
+            "paradigm": self.paradigm.name,
+            **self._session["progress"],
+            "data_dir": self._session.get("data_dir", ""),
+            "started": self._current["started"],
+            "finished": time.time(),
+            "error": error,
+        }
+        for key in ("attempts", "hits", "misclicks", "timeouts", "bps", "duration_s"):
+            record[key] = (summary or {}).get(key)
+        self._runs.append(record)
+        self._session["phase"] = "done"
+        self._session["aborted"] = status != "finished"
+        self._session["run_status"] = status
+        self._session["error"] = error
+        self._session["target"] = None
+        self._session["await"] = None
+        self._session["await_since"] = None
+        self._session["streams_open"] = False
+        self._session["streams_opening"] = False
+        self._gate.allowed = None
+        self._current = None
+        self._status = "closed" if self._closed else "idle"
+        self._stop.set()
+        self._bump()
 
-    def _payload(self, trials_sent: int, *, reset: bool) -> dict[str, Any]:
+    def snapshot(self, trials_from: TrialCursor | None = None) -> dict[str, Any]:
+        with self._cond:
+            offset = 0
+            if trials_from is not None and trials_from[0] == self._run_id:
+                offset = min(max(0, trials_from[1]), len(self._trials))
+            return self._payload(offset)
+
+    def _payload(self, trials_sent: int) -> dict[str, Any]:
         """Build one message; caller holds the lock."""
         return {
-            "reset": reset,
+            "run_id": self._run_id,
+            "version": self._version,
+            "closing": self._closed,
             "server_time": time.time(),
-            "status": {"pending": "idle", "starting": "running", "closed": "idle"}.get(self._status, self._status),
+            "status": self._status,
             "control": self.control,
             "locked": self.locked,
             "paradigm": {
@@ -575,28 +599,20 @@ class RunController:
             "reward_device": self.reward_status(),
         }
 
-    def wait_for_change(self, version: int, timeout: float) -> None:
+    def wait_for_change(self, version: int, timeout: float) -> int:
         with self._cond:
             self._cond.wait_for(lambda: self._closed or self._version != version, timeout)
-
-    def read_update(self, version, run_counter, offset, lsl_key, *, reset, log_changed):
-        with self._cond:
-            key = self._lsl_change_key()
-            if self._closed:
-                return None
-            if version == self._version and key == lsl_key and not log_changed:
-                return self._version, run_counter, offset, key, None
-            if run_counter != self._run_counter:
-                offset = 0
-            payload = self._payload(offset, reset=reset)
-            return self._version, self._run_counter, len(self._trials), key, payload
+            return self._version
 
     def close(self) -> None:
         with self._cond:
             if self._closed:
                 return
             self._closed = True
-            self._pending.clear()
+            if self._pending:
+                self._pending = False
+                assert self._run_id is not None
+                self._finish_locked(self._run_id, "cancelled")
             if self._status != "testing":
                 self._status = "closed" if self._current is None else "stopping"
             self._stop.set()
@@ -613,7 +629,7 @@ class RunController:
 
     def config_state(self) -> tuple[ResolvedConfig, bool]:
         with self._cond:
-            return self._config.current, self._status not in ("idle", "pending")
+            return self._config.current, self._status != "idle"
 
     def reset_draft(self) -> None:
         with self._cond:
@@ -630,11 +646,11 @@ class RunController:
         if self._closed:
             raise RuntimeError("应用正在关闭")
 
-    def submit(self, resolved: ResolvedConfig, source: str, version: int) -> None:
+    def submit(self, resolved: ResolvedConfig, source: str, version: int) -> str:
         initial = self._initial_state(resolved)
         with self._cond:
             self._check_draft_version(version)
-            self._queue(resolved, source, initial)
+            return self._queue(resolved, source, initial)
 
     def begin_test(self, version: int) -> None:
         with self._cond:
@@ -654,17 +670,17 @@ class RunController:
         with self._cond:
             return self._cond.wait_for(lambda: self._status != "testing", timeout)
 
-    def session_dir(self, run_id: int) -> str | None:
+    def session_dir(self, run_id: str) -> str | None:
         with self._cond:
             if self._owns(run_id):
                 return self._session.get("data_dir")
-            return next((run["data_dir"] for run in self._runs if run["id"] == run_id), None)
+            return next((run["data_dir"] for run in self._runs if run["run_id"] == run_id), None)
 
 
 class SessionView:
     """Per-run monitoring handle handed to the session and the renderer."""
 
-    def __init__(self, controller: RunController, run_id: int) -> None:
+    def __init__(self, controller: RunController, run_id: str) -> None:
         self._controller = controller
         self._stop = controller._stop
         self._run_id = run_id

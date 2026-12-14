@@ -23,7 +23,7 @@ import { serverNow, station } from "@/stores/station";
 const busy = computed(() => isBusy());
 const idle = computed(() => form.control && !busy.value && form.loaded && !form.starting);
 const canStart = computed(() => idle.value);
-const canStop = computed(() => form.control && busy.value && station.status !== "stopping");
+const canStop = computed(() => form.control && ["pending", "starting", "running"].includes(station.status));
 // Import and reset rewrite the server draft: not in replay mode.
 const canEditDraft = computed(() => idle.value && !form.locked && !form.working);
 const canExport = computed(() => form.loaded && !form.working);
@@ -32,7 +32,7 @@ const canExport = computed(() => form.loaded && !form.working);
 // LSL streams), then with the streams open (enter the paradigm).
 const awaiting = computed(() => awaitingStep());
 const stepBusy = ref(false);
-const canStep = computed(() => form.control && !stepBusy.value && station.status === "running");
+const canStep = computed(() => form.control && !stepBusy.value && station.status === "starting");
 
 const now = ref(serverNow());
 const timer = window.setInterval(() => {
@@ -89,22 +89,27 @@ onBeforeUnmount(() => window.clearTimeout(settleTimer));
 // catches a forgotten check, and a double click on “开启 LSL” whose second
 // click lands on “进入范式” (no recorder can have connected that fast).
 const confirmEnter = ref(false);
+let confirmationRunId: string | null = null;
 
 function onEnter(): void {
+  const runId = station.runId;
+  if (!runId) return;
   if (station.lsl?.live && !station.lsl.consumers) {
+    confirmationRunId = runId;
     confirmEnter.value = true;
     return;
   }
-  void step(enterParadigm);
+  void step(() => enterParadigm(runId));
 }
 
 function enterAnyway(): void {
+  const runId = confirmationRunId;
   confirmEnter.value = false;
-  void step(enterParadigm);
+  if (runId) void step(() => enterParadigm(runId));
 }
 
-watch(awaiting, (value) => {
-  if (value !== "paradigm") confirmEnter.value = false; // entered elsewhere or aborted
+watch([awaiting, () => station.runId], ([value, runId]) => {
+  if (value !== "paradigm" || runId !== confirmationRunId) confirmEnter.value = false;
 });
 
 const fileInput = ref<HTMLInputElement | null>(null);

@@ -610,15 +610,16 @@ export async function startRun(): Promise<void> {
 // configuration locked (step 2 opens the LSL streams) and once with the
 // streams open (step 3 enters the paradigm).  See docs/run-startup-gates.md.
 export function awaitingStep(): "streams" | "paradigm" | null {
-  return station.status === "running" ? (station.state.await ?? null) : null;
+  return station.status === "starting" ? (station.state.await ?? null) : null;
 }
 
 /** True when the server allowed the step (an error is shown otherwise). */
-async function allowStep(url: string): Promise<boolean> {
+async function allowStep(url: string, runId: string | null): Promise<boolean> {
+  if (!runId) return false;
   // Success needs no message: the live state moves on and the button changes.
   clearError();
   try {
-    await postJson<{ ok: boolean }>(url, {});
+    await postJson<{ ok: boolean }>(url, { run_id: runId });
     return true;
   } catch (err) {
     fail("操作失败：", err);
@@ -627,17 +628,19 @@ async function allowStep(url: string): Promise<boolean> {
 }
 
 export async function openStreams(): Promise<boolean> {
-  return allowStep("/api/run/streams");
+  return allowStep("/api/run/streams", station.runId);
 }
 
-export async function enterParadigm(): Promise<boolean> {
-  return allowStep("/api/run/enter");
+export async function enterParadigm(runId: string): Promise<boolean> {
+  return allowStep("/api/run/enter", runId);
 }
 
 export async function stopRun(): Promise<void> {
+  const runId = station.runId;
+  if (!runId) return;
   clearError();
   try {
-    const data = await postJson<{ stopping?: boolean }>("/api/stop", {});
+    const data = await postJson<{ stopping?: boolean }>("/api/stop", { run_id: runId });
     form.message = data.stopping ? "已请求中止（等同按 Esc）" : "当前没有运行中的实验";
   } catch (err) {
     fail("中止失败：", err);

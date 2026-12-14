@@ -161,7 +161,7 @@ def _serve(
         logger.warning("the web panel is reachable from other computers")
     try:
         if run_now:
-            station.request_start(resolved, source="cli")
+            station.start({}, manual=False)
         RunLoop(
             station.controller, lambda run, view: start_session(run, view, reward_catalog=reward_catalog),
             reward_catalog,

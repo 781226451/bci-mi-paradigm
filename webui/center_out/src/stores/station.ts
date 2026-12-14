@@ -18,6 +18,7 @@ const MAX_LOGS = 400;
 interface StationStore {
   connected: boolean;
   status: string;
+  runId: string | null;
   control: boolean;
   locked: boolean;
   paradigm: ParadigmInfo | null;
@@ -36,6 +37,7 @@ interface StationStore {
 export const station = reactive<StationStore>({
   connected: false,
   status: "idle",
+  runId: null,
   control: true,
   locked: false,
   paradigm: null,
@@ -57,6 +59,7 @@ function apply(message: Snapshot): void {
   station.serverOffset = message.server_time - Date.now() / 1000;
   station.receivedAt = performance.now();
   station.status = message.status;
+  station.runId = message.run_id;
   station.control = message.control;
   station.locked = Boolean(message.locked);
   station.paradigm = message.paradigm ?? station.paradigm ?? null;

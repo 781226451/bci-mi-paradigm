@@ -6,6 +6,8 @@ import { expect, test } from "@playwright/test";
 
 const payload = {
   reset: true,
+  run_id: "00000000-0000-4000-8000-000000000001",
+  version: 1,
   server_time: Date.now() / 1000,
   status: "running",
   control: true,
@@ -40,7 +42,6 @@ const payload = {
     kind: "test",
     params: {},
     error: null,
-    ports: [],
   },
 };
 

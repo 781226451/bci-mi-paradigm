@@ -42,3 +42,10 @@ export async function resetDraft(request: APIRequestContext): Promise<void> {
 export async function openDevice(page: Page, family: string): Promise<void> {
   await page.locator(`.device[data-device=${family}]`).getByRole("button", { name: "配置…" }).click();
 }
+
+export async function stopCurrentRun(request: APIRequestContext): Promise<void> {
+  const state = await (await request.get("/api/state")).json();
+  if (["pending", "starting", "running"].includes(state.status)) {
+    await request.post("/api/stop", { data: { run_id: state.run_id } });
+  }
+}

@@ -108,7 +108,7 @@ export interface BlockResult {
 }
 
 export interface RunResult {
-  id: number;
+  run_id: string;
   status: string;
   subject: string;
   blocks: number;
@@ -144,10 +144,11 @@ export interface RewardDeviceStatus {
   kind: string;
   params: Record<string, unknown>;
   error: string | null;
-  ports: { device: string; description: string }[];
 }
 
 export interface Snapshot {
+  run_id: string | null;
+  version: number;
   reset: boolean;
   server_time: number;
   status: string;

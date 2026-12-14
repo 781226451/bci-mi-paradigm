@@ -7,7 +7,10 @@ export const TARGET_COLORS: Record<number, string> = {
 };
 
 export const PHASE_LABELS: Record<string, string> = {
+  pending: "等待启动",
   starting: "启动中",
+  testing: "奖励自检",
+  closed: "已关闭",
   locked: "配置已锁定",
   // Waiting for step 3; "LSL 已就绪" only when a state stream is really open.
   ready: "等待进入范式",
@@ -38,8 +41,8 @@ export function phaseLabel(
   status: string,
   lslLive = false,
 ): string {
-  if (status === "stopping") {
-    return PHASE_LABELS.stopping;
+  if (["stopping", "pending", "testing", "closed"].includes(status)) {
+    return PHASE_LABELS[status] ?? status;
   }
   if (phase === "ready" && lslLive) {
     return "LSL 已就绪";

@@ -95,7 +95,7 @@ def start_session(resolved, monitor=None, *, reward_catalog=None):
 
 最初的设计在阶段 ② 由框架创建 marker 流并传给 `Paradigm.run(..., markers=...)`。事件标记流删除后，`Paradigm.run` 恢复为 `run(config, recorder, monitor=None)`，阶段 ② 只由监视器打开状态流。
 
-### 4.4 面板（`panel/state.py`、`panel/server.py`）
+### 4.4 面板（`app/run_controller.py`、`panel/server.py`）
 
 - `session` 新增 `await` 字段，取值 `"streams" | "paradigm" | None`，以及开始等待的时刻 `await_since`（页面据此显示“已等待 N 秒”）；新增阶段 `locked`、`ready`，以及点“进入范式”后、范式上报第一个阶段之前的 `entering`。
 - `_view_locked`：写入 recorder、session_id、data_dir，`phase = "locked"`。这里不再打开状态流。
@@ -103,8 +103,8 @@ def start_session(resolved, monitor=None, *, reward_catalog=None):
   - step 为 `"streams"` 且没有启用 `lsl_state` 时，直接通过；`source == "cli"` 时，直接通过。
   - 否则设置 `await`，在 `_cond` 上等待，直到放行、中止或面板关闭。
 - `_view_streams_opened()`：`lsl_state` 为真时先打开状态流（这时 metadata 里一定有 session_id），成功后才设置 `streams_open = True`；创建失败时抛出异常，运行失败。
-- `advance(step)`：只在 `await == step` 时有效，否则抛出 RuntimeError（HTTP 409）。
-- 新增接口：`POST /api/run/streams`（放行闸门 1）、`POST /api/run/enter`（放行闸门 2）。
+- `advance(run_id, step)` 校验当前运行身份、等待步骤和停止信号。过期命令和错误步骤返回 HTTP 409。
+- `POST /api/start` 返回本轮的 UUID `run_id`。中止和两步确认的 JSON 请求体都携带 `run_id`。缺失和无效 UUID 返回 HTTP 400。中止可以撤销尚未领取的运行。
 - 运行中开关状态流的 `set_lsl_live` 和 `/api/lsl` 已删除（见文首的后续变更）。
 - `lsl_status` 新增 `streams_open`，以及 `opening`：点了“开启 LSL”、状态流还在创建时为真。它和清除 `await` 在同一段加锁代码里设置（`_step_allowed`），建好或失败后清除，所以页面不会看到“已放行却还在等点击”的中间状态。
 - `_end_run` 清理 `await`、`streams_open` 和 `streams_opening`。

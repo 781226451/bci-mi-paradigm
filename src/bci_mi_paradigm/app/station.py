@@ -29,6 +29,7 @@ from ..core.config_resolve import (
     resolve,
 )
 from ..core.config_io import sha256_bytes
+from ..core.control import TrialCursor
 from ..core.devices import DeviceFamilies
 from ..core.params import BOOTSTRAP, DEVICE, EXPERIMENT, config_param_map, plain
 from ..recording.stream_meta import check_state_metadata
@@ -157,17 +158,12 @@ class Station:
             for family in self.families
         }
 
-    def request_start(self, resolved: ResolvedConfig, source: str = "web") -> None:
-        _, version = self.controller._draft_state()
-        self._check_stream_metadata(resolved)
-        self.controller.submit(resolved, source, version)
-
     def _check_stream_metadata(self, resolved: ResolvedConfig) -> None:
         """Fail fast on a state-stream description that cannot be written."""
         if resolved.config.lsl_state:
             check_state_metadata(self.paradigm, resolved.config, self.families)
 
-    def start(self, payload: Mapping[str, Any]) -> dict[str, Any]:
+    def start(self, payload: Mapping[str, Any], *, manual: bool = True) -> dict[str, Any]:
         """Resolve the page's edits over the draft and queue a run (HTTP thread)."""
         self._require_control()
         if self.locked and (payload.get("values") or payload.get("devices")):
@@ -175,8 +171,8 @@ class Station:
         draft, version = self.controller._draft_state()
         resolved = self.resolve_edits(payload, draft=draft)
         self._check_stream_metadata(resolved)
-        self.controller.submit(resolved, "web", version)
-        return resolved.config.to_dict()
+        run_id = self.controller.submit(resolved, "web" if manual else "cli", version)
+        return {"ok": True, "run_id": run_id, "config": resolved.config.to_dict()}
 
     def reward_self_test(self, payload: Mapping[str, Any]) -> dict[str, Any]:
         """Open a temporary backend, send one pulse, then close it."""
@@ -194,31 +190,26 @@ class Station:
             self.controller.end_test(error)
 
 
-    def session_config_file(self, run_id: int) -> tuple[str, bytes]:
+    def session_config_file(self, run_id: str) -> tuple[str, bytes]:
         directory = self.controller.session_dir(run_id)
         if not directory:
             raise KeyError(f"run {run_id} has no session directory")
         path = Path(directory) / SESSION_CONFIG_NAME
         return path.name, path.read_bytes()
 
-    def advance(self, step: str) -> dict[str, Any]:
+    def advance(self, run_id: str, step: str) -> dict[str, Any]:
         self._require_control()
-        return self.controller.advance(step)
+        return self.controller.advance(run_id, step)
 
-    def request_stop(self) -> bool:
+    def stop(self, run_id: str) -> bool:
         self._require_control()
-        return self.controller.request_stop()
+        return self.controller.stop(run_id)
 
-    def snapshot(self) -> dict[str, Any]:
-        return self.controller.snapshot()
+    def snapshot(self, trials_from: TrialCursor | None = None) -> dict[str, Any]:
+        return self.controller.snapshot(trials_from)
 
-    def wait_for_change(self, version: int, timeout: float) -> None:
-        self.controller.wait_for_change(version, timeout)
-
-    def read_update(self, version, run_counter, offset, lsl_key, *, reset, log_changed):
-        return self.controller.read_update(
-            version, run_counter, offset, lsl_key, reset=reset, log_changed=log_changed,
-        )
+    def wait_for_change(self, version: int, timeout: float) -> int:
+        return self.controller.wait_for_change(version, timeout)
 
     def close(self) -> None:
         self.controller.close()

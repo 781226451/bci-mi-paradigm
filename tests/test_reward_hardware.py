@@ -335,7 +335,7 @@ def test_panel_distinguishes_simulated_rewards_from_serial_packets(
 
         session = board.start({"values": {**values, "reward": "test"}})
         # The serial section was set explicitly at startup, so it is kept.
-        assert session["reward_devices"] == {"serial": startup, "test": {}}
+        assert session["config"]["reward_devices"] == {"serial": startup, "test": {}}
         backend = build_reward_backend(board.resolve_edits({"values": {"reward": "test"}}).config)
         try:
             assert backend.deliver(backend.encode(257.5).transport) is DeliveryStatus.SIMULATED
@@ -414,7 +414,7 @@ def test_panel_merges_partial_reward_overrides(monkeypatch: pytest.MonkeyPatch) 
         # The self-test does not change the draft ...
         assert board.controller.reward_status()["params"] == startup
         # ... a start request does: the queued run becomes the draft.
-        assert board.start(payload)["reward_devices"]["serial"] == effective
+        assert board.start(payload)["config"]["reward_devices"]["serial"] == effective
         assert board.controller.reward_status()["params"] == effective
     finally:
         board.close()
@@ -631,7 +631,7 @@ def test_panel_reward_port_applies_to_the_session(station: Station) -> None:
             "devices": serial_devices(port="COM_TEST", baud=115200),
         }
     )
-    assert config["reward_devices"]["serial"] == {
+    assert config["config"]["reward_devices"]["serial"] == {
         "port": "COM_TEST",
         "baud": 115200,
         "pin": 13,

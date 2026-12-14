@@ -69,12 +69,16 @@ def make_station(paradigm: str = "web_grid", host: str = "127.0.0.1", **kwargs: 
     )
 
 
-def begin_run(station: Any, resolved: Any = None, source: str = "test") -> int:
-    """Start a run the way the panel's run loop does: queue, pick up, begin.
+def queue_run(station: Any, resolved: ResolvedConfig | None = None, source: str = "test") -> str:
+    if resolved is None:
+        return station.start({}, manual=source != "cli")["run_id"]
+    station._check_stream_metadata(resolved)
+    _, version = station.controller._draft_state()
+    return station.controller.submit(resolved, source, version)
 
-    The run becomes the draft when it is queued, exactly as for a real start.
-    """
-    station.request_start(resolved if resolved is not None else station.draft, source)
-    request = station.controller.acquire()  # noqa: SLF001
+
+def begin_run(station: Any, resolved: Any = None, source: str = "test") -> str:
+    queue_run(station, resolved, source)
+    request = station.controller.acquire()
     assert request is not None
     return request[2]
