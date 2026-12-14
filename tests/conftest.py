@@ -12,7 +12,9 @@ from typing import Any
 from bci_mi_paradigm.app.families import build_device_families, resolve_defaults
 from bci_mi_paradigm.core.config import BaseConfig
 from bci_mi_paradigm.core.config_resolve import ResolvedConfig
-from bci_mi_paradigm.panel import PanelServer, Station
+from bci_mi_paradigm.panel import PanelServer
+from bci_mi_paradigm.panel.schema import config_payload
+from bci_mi_paradigm.app.station import Station
 
 
 def make_resolved(paradigm: str = "web_grid", **overrides: Any) -> ResolvedConfig:
@@ -42,6 +44,16 @@ class StationHarness(Station):
             self._panel = PanelServer(self, self._test_host, 0)
         return self._panel
 
+    def config_payload(self):
+        return config_payload(self)
+
+    def import_config(self, filename, data):
+        return {**super().import_config(filename, data), "config": config_payload(self)}
+
+    def reset_draft(self):
+        super().reset_draft()
+        return config_payload(self)
+
     def close(self) -> None:
         try:
             super().close()
@@ -63,6 +75,6 @@ def begin_run(station: Any, resolved: Any = None, source: str = "test") -> int:
     The run becomes the draft when it is queued, exactly as for a real start.
     """
     station.request_start(resolved if resolved is not None else station.draft, source)
-    request = station._next_request()  # noqa: SLF001
+    request = station.controller.acquire()  # noqa: SLF001
     assert request is not None
     return request[2]

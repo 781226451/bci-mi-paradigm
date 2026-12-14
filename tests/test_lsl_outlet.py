@@ -12,7 +12,7 @@ from typing import Any
 import pytest
 
 import bci_mi_paradigm.recording.lsl as lsl
-from bci_mi_paradigm.panel.lsl_state import LslStatePublisher
+from bci_mi_paradigm.recording.lsl_state import LslStatePublisher
 from bci_mi_paradigm.recording.lsl import LslStateOutlet, pylsl
 
 

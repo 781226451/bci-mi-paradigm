@@ -9,7 +9,7 @@ import pytest
 
 from bci_mi_paradigm.app.families import build_device_families
 from bci_mi_paradigm.core.params import CONDITION, config_params
-from bci_mi_paradigm.panel.stream_meta import STATE_SCHEMA, state_metadata
+from bci_mi_paradigm.recording.stream_meta import STATE_SCHEMA, state_metadata
 from bci_mi_paradigm.paradigms import get_paradigm, paradigm_names
 from bci_mi_paradigm.recording.lsl import create_desc, pylsl, validate_desc
 

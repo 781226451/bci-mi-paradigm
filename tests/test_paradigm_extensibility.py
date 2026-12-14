@@ -126,8 +126,8 @@ def test_panel_composes_and_records_the_paradigm() -> None:
         assert payload["values"]["threshold"] == 0.5
 
         run_id = begin_run(station, station.draft, "test")
-        station._end_run(run_id, "finished", summary={})  # noqa: SLF001
-        record = station._runs[-1]  # noqa: SLF001
+        station.controller.finish(run_id, "finished", summary={})  # noqa: SLF001
+        record = station.snapshot()["runs"][-1]  # noqa: SLF001
         assert record["paradigm"] == "dummy"
         assert (record["blocks"], record["trials_per_block"]) == (1, 1)
         assert "rows" not in record

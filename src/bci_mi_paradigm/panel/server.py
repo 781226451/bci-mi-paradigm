@@ -12,20 +12,16 @@ from urllib.parse import parse_qs
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib import resources
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 from loguru import logger
 
+from ..core.control import PanelControl
 from ..core.monitor import PARADIGM, STREAMS
 from ..core.params import ConfigError
 from .log_buffer import LogBuffer
+from .schema import config_payload
 from .sse import stream
-
-if TYPE_CHECKING:
-    from ..core.config_resolve import ResolvedConfig
-    from ..core.devices import DeviceFamilies
-    from ..reward.sink import RewardCatalog
-    from .state import ExportMetadata, Station
 
 MAX_REQUEST_BYTES = 1024 * 1024
 
@@ -54,7 +50,7 @@ class _Server(ThreadingHTTPServer):
 STATIC_PREFIX = "/assets/"
 
 
-def _static_file(station: Station, relative: str) -> bytes | None:
+def _static_file(station: PanelControl, relative: str) -> bytes | None:
     """Read a file from the running paradigm's built web UI.
 
     Every paradigm ships its own front end in ``<paradigm>.webui/static``; the
@@ -95,7 +91,7 @@ def _content_type(name: str) -> str:
     return guessed
 
 
-def _make_handler(station: Station, logs: LogBuffer, closed: threading.Event) -> type[BaseHTTPRequestHandler]:
+def _make_handler(station: PanelControl, logs: LogBuffer, closed: threading.Event) -> type[BaseHTTPRequestHandler]:
     class Handler(BaseHTTPRequestHandler):
         server_version = "bcimi-station"
 
@@ -122,7 +118,7 @@ def _make_handler(station: Station, logs: LogBuffer, closed: threading.Event) ->
                 elif path == "/api/state":
                     self._json(HTTPStatus.OK, {**station.snapshot(), "logs": logs.since(0)[0]})
                 elif path == "/api/config":
-                    self._json(HTTPStatus.OK, station.config_payload())
+                    self._json(HTTPStatus.OK, config_payload(station))
                 elif path.startswith("/api/runs/") and path.endswith("/session-config"):
                     run_id = path[len("/api/runs/") : -len("/session-config")]
                     try:
@@ -165,10 +161,12 @@ def _make_handler(station: Station, logs: LogBuffer, closed: threading.Event) ->
                         raise ValueError("filename must be a string")
                     self._json(
                         HTTPStatus.OK,
-                        station.import_config(filename, content.encode("utf-8")),
+                        {**station.import_config(filename, content.encode("utf-8")),
+                         "config": config_payload(station)},
                     )
                 elif path == "/api/config/reset":
-                    self._json(HTTPStatus.OK, station.reset_draft())
+                    station.reset_draft()
+                    self._json(HTTPStatus.OK, config_payload(station))
                 elif path == "/api/config/export":
                     fmt = (parse_qs(query).get("format") or ["session"])[0]
                     name, text = station.export_config(self._read_json(), fmt)
@@ -291,7 +289,7 @@ class PanelServer:
     """Own the listener, HTTP thread and panel log sink."""
 
     def __init__(
-        self, station: Station, host: str = "127.0.0.1", port: int = 8765,
+        self, station: PanelControl, host: str = "127.0.0.1", port: int = 8765,
         *, open_browser: bool = False,
     ) -> None:
         self.host = host
@@ -356,7 +354,7 @@ class PanelServer:
             self.logs.close()
 
 
-def start_panel(station: Station, host: str, port: int, *, open_browser: bool) -> PanelServer | None:
+def start_panel(station: PanelControl, host: str, port: int, *, open_browser: bool) -> PanelServer | None:
     """Start the listener or allow the CLI to fall back to one session."""
     try:
         return PanelServer(station, host, port, open_browser=open_browser)

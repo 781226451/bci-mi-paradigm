@@ -1,103 +1,44 @@
-"""Panel state: the draft configuration, the run queue and the live snapshot.
-
-The HTTP server (see :mod:`.server`) only reads and writes this object; the
-render loop talks to it through :class:`SessionView`.  Its state is guarded
-by one condition variable (the page log by its own small lock, see
-:meth:`Station.log`), so the render loop never blocks on the network.
-
-Configuration lives on the server as a *draft* (a
-:class:`~bci_mi_paradigm.core.config_resolve.ResolvedConfig`):
-
-* it starts as the process configuration (``base``);
-* every run replaces it with that run's configuration, so an unchanged form
-  starts the next run with the same values and the same sources;
-* importing a file layers the file over it (sources ``import``);
-* ``reset`` restores ``base``.
-
-The page submits only what the user changed relative to the draft; the
-server layers those edits over it with the same resolver the command line
-uses.
-"""
+"""Coordinate requests and retain live data for the run loop."""
 
 from __future__ import annotations
 
 import threading
 import time
-from collections.abc import Callable, Mapping
-from datetime import UTC, datetime
-from pathlib import Path
+from collections import deque
 from typing import Any
 
 from loguru import logger
 
-from ..core.config_io import (
-    EXPORT_KIND,
-    SESSION_CONFIG_NAME,
-    SESSION_KIND,
-    classify_table,
-    dumps_toml,
-    parse_session_document,
-    read_toml_bytes,
-    session_document,
-    split_table,
-)
-from ..core.config_resolve import (
-    IMPORT,
-    PANEL_SCOPES,
-    WEBUI,
-    FileRef,
-    Layer,
-    ResolvedConfig,
-    resolve,
-)
+from ..core.config_resolve import ResolvedConfig
 from ..core.devices import DeviceFamilies
 from ..core.monitor import PARADIGM, STEPS, STREAMS
-from ..core.params import BOOTSTRAP, DEVICE, EXPERIMENT, ConfigError, config_param_map, plain, section_field
-from ..core.config_io import sha256_bytes
-from ..reward.sink import RewardCatalog, get_reward_catalog, use_reward_catalog
-from ..reward.self_test import test_reward
-from .lsl_state import LslStatePublisher
-from .schema import config_payload
-from .stream_meta import STATE_SCHEMA, check_state_metadata, state_metadata, state_source_id
-
-MAX_IMPORT_BYTES = 256 * 1024
-
-ExportMetadata = Callable[[], Mapping[str, Any]]
+from ..core.params import plain
+from ..recording.lsl_state import LslStatePublisher
+from ..recording.stream_meta import STATE_SCHEMA, state_metadata, state_source_id
+from .draft import ConfigDraft
+from .startup_gate import StartupGate
 
 
-def _default_export_metadata() -> dict[str, Any]:
-    return {"created_utc": datetime.now(UTC).isoformat(timespec="milliseconds")}
-
-
-class Station:
-    """Control panel server plus the shared state it publishes."""
-
+class RunController:
     def __init__(
         self,
         *,
         base: ResolvedConfig,
         families: DeviceFamilies,
-        reward_catalog: RewardCatalog | None = None,
         control: bool = True,
         locked: bool = False,
-        export_metadata: ExportMetadata | None = None,
     ) -> None:
         self.paradigm = base.paradigm
         self.families = families
-        self.reward_catalog = reward_catalog or get_reward_catalog()
-        self.base = base
         self.control = control
         self.locked = locked
-        self._export_metadata = export_metadata or _default_export_metadata
-        self._params = config_param_map(self.paradigm.config_class)
         self._cond = threading.Condition()
         self._version = 0
         self._closed = False
-        self._status = "idle"  # idle | running | stopping
-        self._draft = base
+        self._status = "idle"
+        self._config = ConfigDraft(base)
         # Bumped whenever the draft is replaced: a request that resolved over
         # an older draft must not overwrite a newer one.
-        self._draft_version = 0
         self._session: dict[str, Any] = {}
         self._trials: list[dict[str, Any]] = []
         self._blocks: list[dict[str, Any]] = []
@@ -112,167 +53,25 @@ class Station:
         self._lsl_counts = {"hits": 0, "timeouts": 0, "misclicks": 0}
         self._reward_error: str | None = None
         # Startup steps of the current run (see core.monitor).
-        self._gate: str | None = None  # the step the experimenter allowed
+        self._gate = StartupGate()  # the step the experimenter allowed
 
     @property
     def draft(self) -> ResolvedConfig:
         with self._cond:
-            return self._draft
+            return self._config.current
 
     def _draft_state(self) -> tuple[ResolvedConfig, int]:
         with self._cond:
-            return self._draft, self._draft_version
+            return self._config.current, self._config.version
 
     def _set_draft(self, resolved: ResolvedConfig) -> None:
         """Replace the draft; the caller holds the lock."""
-        if resolved is not self._draft:
-            self._draft = resolved
-            self._draft_version += 1
+        self._config.replace(resolved)
         self._bump()
 
     def _check_draft_version(self, version: int) -> None:
         """The caller holds the lock."""
-        if version != self._draft_version:
-            raise RuntimeError("参数草稿已被其他操作更新（例如实验已启动或导入了文件），请刷新后重试")
-
-    def _require_control(self) -> None:
-        if not self.control:
-            raise RuntimeError("此页面为只读监控")
-
-    def _require_unlocked(self) -> None:
-        if self.locked:
-            raise RuntimeError("按快照重跑：参数已锁定，只能启动或中止")
-
-    # --- configuration ----------------------------------------------------
-    def _edit_layer(self, payload: Mapping[str, Any]) -> Layer | None:
-        """The page's edits (``{"values": {...}, "devices": {family: {...}}}``)."""
-        if not isinstance(payload, Mapping):
-            raise ValueError("请求体必须是 JSON 对象")
-        unknown = sorted(set(payload) - {"values", "devices"})
-        if unknown:
-            raise ValueError(f"未知请求字段: {', '.join(unknown)}")
-        values = payload.get("values") or {}
-        devices = payload.get("devices") or {}
-        if not isinstance(values, Mapping) or not isinstance(devices, Mapping):
-            raise ValueError("values 与 devices 必须是对象")
-        layer_values: dict[str, Any] = dict(values)
-        for family, sections in devices.items():
-            if family not in self.families.families:
-                raise ConfigError(f"unknown device family {family!r}", path="devices")
-            layer_values[section_field(family)] = sections
-        if not layer_values:
-            return None
-        return Layer(WEBUI, layer_values, "web form", PANEL_SCOPES)
-
-    def resolve_edits(
-        self, payload: Mapping[str, Any], *, draft: ResolvedConfig | None = None
-    ) -> ResolvedConfig:
-        """The draft (or ``draft``) with the page's edits applied; nothing is stored."""
-        layer = self._edit_layer(payload)
-        draft = draft if draft is not None else self.draft
-        if layer is None:
-            return draft
-        if self.locked:
-            raise RuntimeError("按快照重跑：参数已锁定，只能启动或中止")
-        return resolve(self.paradigm, self.families, [layer], base=draft)
-
-    def config_state(self) -> tuple[ResolvedConfig, bool]:
-        with self._cond:
-            return self._draft, self._status != "idle"
-
-    def config_payload(self) -> dict[str, Any]:
-        return config_payload(self)
-
-    def reset_draft(self) -> dict[str, Any]:
-        self._require_control()
-        self._require_unlocked()
-        with self._cond:
-            self._set_draft(self.base)
-        return self.config_payload()
-
-    def import_config(self, filename: str, data: bytes) -> dict[str, Any]:
-        """Layer an uploaded TOML file over the draft."""
-        self._require_control()
-        self._require_unlocked()
-        if len(data) > MAX_IMPORT_BYTES:
-            raise ValueError(f"文件过大（上限 {MAX_IMPORT_BYTES // 1024} KB）")
-        name = Path(filename or "imported.toml").name
-        table = read_toml_bytes(data, name)
-        kind = classify_table(self.paradigm.config_class, table)
-        if kind == SESSION_KIND:
-            document = parse_session_document(data, name)
-            if document.paradigm != self.paradigm.name:
-                raise ValueError(
-                    f"{name} 记录的是 {document.paradigm!r} 范式，当前面板为 {self.paradigm.name!r}"
-                )
-            values = dict(document.config)
-            scopes = PANEL_SCOPES
-        else:
-            values = dict(table)
-            scopes = frozenset({DEVICE}) if kind == DEVICE else frozenset({EXPERIMENT})
-        ignored = sorted(
-            key for key in values if key in self._params and self._params[key].scope == BOOTSTRAP
-        )
-        for key in ignored:
-            values.pop(key)
-        layer = Layer(IMPORT, values, name, scopes, FileRef(name, sha256_bytes(data)))
-        draft, version = self._draft_state()
-        resolved = resolve(self.paradigm, self.families, [layer], base=draft)
-        with self._cond:
-            self._check_draft_version(version)
-            self._set_draft(resolved)
-        logger.info("imported {} ({} file, {} key(s))", name, kind, len(values))
-        return {"ok": True, "kind": kind, "ignored": ignored, "config": self.config_payload()}
-
-    def export_config(self, payload: Mapping[str, Any], fmt: str) -> tuple[str, str]:
-        """``(filename, TOML text)`` for the draft plus the page's edits."""
-        resolved = self.resolve_edits(payload)
-        table = resolved.config.to_dict()
-        experiment, device = split_table(self.paradigm.config_class, table)
-        if fmt == "experiment":
-            return "experiment.toml", dumps_toml(experiment)
-        if fmt == "device":
-            return "devices.toml", dumps_toml(device)
-        if fmt == "session":
-            meta = {**dict(self._export_metadata()), "kind": EXPORT_KIND}
-            return SESSION_CONFIG_NAME, dumps_toml(session_document(resolved, meta))
-        raise ValueError("format 必须是 experiment、device 或 session")
-
-    def validate_devices(self, payload: Mapping[str, Any]) -> dict[str, Any]:
-        """Validate a device dialog without opening hardware or changing the draft."""
-        self._require_control()
-        resolved = self.resolve_edits(payload)
-        config = resolved.config
-        return {
-            family.name: {
-                "kind": getattr(config, family.name),
-                "params": plain(config.device(family.name)),
-            }
-            for family in self.families
-        }
-
-    def session_config_file(self, run_id: int) -> tuple[str, bytes]:
-        """The ``session-config.toml`` of one finished or running run."""
-        with self._cond:
-            record = next((run for run in self._runs if run["id"] == run_id), None)
-            if record is None and self._current is not None and self._current["id"] == run_id:
-                record = {"data_dir": self._session.get("data_dir", "")}
-        if record is None or not record.get("data_dir"):
-            raise KeyError(f"run {run_id} has no session directory")
-        path = Path(record["data_dir"]) / SESSION_CONFIG_NAME
-        return path.name, path.read_bytes()
-
-    # --- control (called from HTTP threads) -------------------------------
-    def request_start(self, resolved: ResolvedConfig, source: str = "web") -> None:
-        self._check_stream_metadata(resolved)
-        initial = self._initial_state(resolved)
-        with self._cond:
-            self._queue(resolved, source, initial)
-
-    def _check_stream_metadata(self, resolved: ResolvedConfig) -> None:
-        """Fail fast on a state-stream description that cannot be written."""
-        if resolved.config.lsl_state:
-            check_state_metadata(self.paradigm, resolved.config, self.families)
+        self._config.check(version)
 
     def _queue(self, resolved: ResolvedConfig, source: str, initial: dict[str, Any]) -> None:
         """Queue a run; it becomes the draft at once.  The caller holds the lock.
@@ -287,25 +86,12 @@ class Station:
         self._pending.append((resolved, source, initial))
         if not self.locked:
             self._set_draft(resolved)
-        self._cond.notify_all()
-
-    def start(self, payload: Mapping[str, Any]) -> dict[str, Any]:
-        """Resolve the page's edits over the draft and queue a run (HTTP thread)."""
-        self._require_control()
-        if self.locked and (payload.get("values") or payload.get("devices")):
-            raise RuntimeError("按快照重跑：参数已锁定，只能启动或中止")
-        draft, version = self._draft_state()
-        resolved = self.resolve_edits(payload, draft=draft)
-        self._check_stream_metadata(resolved)
-        initial = self._initial_state(resolved)
-        with self._cond:
-            self._check_draft_version(version)
-            self._queue(resolved, "web", initial)
-        return resolved.config.to_dict()
+        self._status = "pending"
+        self._bump()
 
     def request_stop(self) -> bool:
         with self._cond:
-            if self._status != "running":
+            if self._status not in ("starting", "running"):
                 return False
             self._status = "stopping"
             self._stop.set()
@@ -313,11 +99,10 @@ class Station:
         logger.warning("stop requested from the web panel")
         return True
 
-    # --- reward hardware --------------------------------------------------
     def reward_status(self) -> dict[str, Any]:
         with self._cond:
             config = (
-                self._current["resolved"].config if self._current is not None else self._draft.config
+                self._current["resolved"].config if self._current is not None else self._config.current.config
             )
             error = self._reward_error
         return {
@@ -326,33 +111,6 @@ class Station:
             "error": error,
         }
 
-    def reward_self_test(self, payload: Mapping[str, Any]) -> dict[str, Any]:
-        """Open a temporary backend, send one pulse, then close it."""
-        self._require_control()
-        resolved = self.resolve_edits(payload)
-        with self._cond:
-            if self._closed or self._status != "idle" or self._pending:
-                raise RuntimeError("实验运行中，奖励设备由会话占用，不能自检")
-            self._status = "testing"
-            self._bump()
-        error = None
-        try:
-            return test_reward(resolved.config, self.reward_catalog)
-        except Exception as exc:
-            error = str(exc)
-            raise ValueError(error) from exc
-        finally:
-            with self._cond:
-                self._reward_error = error
-                self._status = "idle"
-                self._bump()
-
-    # --- LSL state stream -------------------------------------------------
-    # One outlet per run, opened in startup step 2 with the locked
-    # configuration and closed at the end screen; it cannot be switched during
-    # the run.  The outlet belongs to its publisher thread from creation to
-    # close (see .lsl_state): this class only starts the publisher, asks it to
-    # close and reads its status.
     def _open_lsl_state(self) -> None:
         """Open the run's state stream (startup step 2, the session thread).
 
@@ -448,7 +206,7 @@ class Station:
             publisher = self._lsl_publisher
             last = self._lsl_last
             config = (
-                self._current["resolved"].config if self._current is not None else self._draft.config
+                self._current["resolved"].config if self._current is not None else self._config.current.config
             )
             return {
                 "enabled": publisher is not None if self._current is not None else config.lsl_state,
@@ -511,7 +269,7 @@ class Station:
             # timestamp (monotonic, synchronised across machines by recorders).
             return {
                 "schema": STATE_SCHEMA,
-                "status": self._status,  # idle | running | stopping
+                "status": {"pending": "idle", "starting": "running", "closed": "idle"}.get(self._status, self._status),  # idle | running | stopping
                 "phase": session.get("phase"),
                 "session_id": session.get("session_id"),
                 "error": session.get("error"),
@@ -528,7 +286,6 @@ class Station:
                 "final": bool(final),
             }
 
-    # --- startup steps (session start, via SessionView) -------------------
     def _view_locked(self, run_id: int, recorder: Any) -> None:
         """Step 1 done: the run's configuration is frozen and on disk."""
         with self._cond:
@@ -574,22 +331,22 @@ class Station:
                 self._step_allowed(step, passed)
                 self._bump()
                 return passed
-            self._gate = None
+            self._gate.allowed = None
             self._session["await"] = step
             self._session["await_since"] = time.time()
             self._bump()
         logger.info("run #{} waiting for the experimenter: {}", run_id, step)
         with self._cond:
             while not (
-                self._gate == step
+                self._gate.allowed == step
                 or self._stop.is_set()
                 or self._closed
                 or not self._owns(run_id)
             ):
                 self._cond.wait(0.5)
-            passed = self._gate == step and not self._stop.is_set() and not self._closed
+            passed = self._gate.allowed == step and not self._stop.is_set() and not self._closed
             if self._owns(run_id):
-                self._gate = None
+                self._gate.allowed = None
                 self._session["await"] = None
                 self._session["await_since"] = None
                 self._step_allowed(step, passed)
@@ -615,6 +372,7 @@ class Station:
             self._session["streams_opening"] = True
         elif step == PARADIGM:
             self._session["phase"] = "entering"
+            self._status = "running"
 
     def _view_streams_opened(self, run_id: int) -> dict[str, str | None]:
         """Step 2: open the LSL state stream (when the run has ``lsl_state``)."""
@@ -635,18 +393,15 @@ class Station:
 
     def advance(self, step: str) -> dict[str, Any]:
         """Allow the startup step the running session is waiting for."""
-        self._require_control()
         with self._cond:
             waiting = self._session.get("await") if self._current is not None else None
-            if waiting != step:
+            if waiting != step or self._stop.is_set() or self._closed or self._gate.allowed is not None:
                 expected = {STREAMS: "开启 LSL", PARADIGM: "进入范式"}.get(step, step)
                 raise RuntimeError(f"当前不在等待“{expected}”")
-            self._gate = step
+            self._gate.allowed = step
             self._bump()
         logger.info("startup step {!r} allowed from the web panel", step)
         return {"ok": True, "step": step}
-
-    # --- producer (render loop, via SessionView) -------------------------
 
     def _view_update(self, run_id: int, **fields: Any) -> None:
         closing = None
@@ -713,30 +468,6 @@ class Station:
         self._version += 1
         self._cond.notify_all()
 
-    # --- run loop (main thread) ------------------------------------------
-    def serve(self, run: Callable[[ResolvedConfig, SessionView], Any]) -> None:
-        """Run sessions one after another until the station is closed."""
-        while True:
-            request = self._next_request()
-            if request is None:
-                return
-            resolved, source, run_id = request
-            view = SessionView(self, run_id)
-            try:
-                with use_reward_catalog(self.reward_catalog):
-                    result = run(resolved, view)
-            except KeyboardInterrupt:
-                self._end_run(run_id, "stopped")
-                raise
-            except BaseException as exc:
-                logger.exception("session failed: {}", exc)
-                self._end_run(run_id, "failed", error=f"{type(exc).__name__}: {exc}")
-                if isinstance(exc, SystemExit):
-                    raise
-            else:
-                stopped = self._stop.is_set() or bool((result or {}).get("aborted"))
-                self._end_run(run_id, "aborted" if stopped else "finished", summary=result)
-
     def _initial_state(self, resolved: ResolvedConfig) -> dict[str, Any]:
         config = resolved.config
         return {
@@ -745,7 +476,7 @@ class Station:
             "config": config.to_dict(),
         }
 
-    def _next_request(self) -> tuple[ResolvedConfig, str, int] | None:
+    def acquire(self) -> tuple[ResolvedConfig, str, int] | None:
         with self._cond:
             self._cond.wait_for(lambda: self._pending or self._closed)
             if self._closed:
@@ -762,8 +493,8 @@ class Station:
             self._current = {
                 "id": run_id, "source": source, "resolved": resolved, "started": time.time(),
             }
-            self._status = "running"
-            self._stop.clear()
+            self._status = "starting"
+            self._stop = threading.Event()
             self._bump()
         logger.info(
             "run #{} started from the web panel ({}): {}",
@@ -773,7 +504,7 @@ class Station:
         )
         return resolved, source, run_id
 
-    def _end_run(
+    def finish(
         self,
         run_id: int,
         status: str,
@@ -800,7 +531,6 @@ class Station:
             for key in ("attempts", "hits", "misclicks", "timeouts", "bps", "duration_s"):
                 record[key] = (summary or {}).get(key)
             self._runs.append(record)
-            self._runs = self._runs[-50:]
             self._session["phase"] = "done"
             self._session["aborted"] = status != "finished"
             self._session["run_status"] = status
@@ -810,16 +540,15 @@ class Station:
             self._session["await_since"] = None
             self._session["streams_open"] = False
             self._session["streams_opening"] = False
-            self._gate = None
+            self._gate.allowed = None
             self._current = None
-            self._status = "idle"
-            self._stop.clear()
+            self._status = "closed" if self._closed else "idle"
+            self._stop.set()
             self._bump()
         logger.info("run #{} {}", run_id, status)
         # The state stream lives only as long as the run.
         self._close_lsl_state(final_sample=True)
 
-    # --- consumers (HTTP threads) ----------------------------------------
     def snapshot(self) -> dict[str, Any]:
         with self._cond:
             return self._payload(0, reset=True)
@@ -829,7 +558,7 @@ class Station:
         return {
             "reset": reset,
             "server_time": time.time(),
-            "status": self._status,
+            "status": {"pending": "idle", "starting": "running", "closed": "idle"}.get(self._status, self._status),
             "control": self.control,
             "locked": self.locked,
             "paradigm": {
@@ -862,13 +591,16 @@ class Station:
             payload = self._payload(offset, reset=reset)
             return self._version, self._run_counter, len(self._trials), key, payload
 
-    # ------------------------------------------------------------------
     def close(self) -> None:
         with self._cond:
             if self._closed:
                 return
             self._closed = True
-            self._cond.notify_all()
+            self._pending.clear()
+            if self._status != "testing":
+                self._status = "closed" if self._current is None else "stopping"
+            self._stop.set()
+            self._bump()
         self._close_lsl_state()
         with self._cond:
             # The current run's publisher, or the one a run that just ended
@@ -879,37 +611,88 @@ class Station:
             last.join(timeout=2.0)
 
 
+    def config_state(self) -> tuple[ResolvedConfig, bool]:
+        with self._cond:
+            return self._config.current, self._status not in ("idle", "pending")
+
+    def reset_draft(self) -> None:
+        with self._cond:
+            self._require_open()
+            self._set_draft(self._config.base)
+
+    def commit_draft(self, resolved: ResolvedConfig, version: int) -> None:
+        with self._cond:
+            self._require_open()
+            self._check_draft_version(version)
+            self._set_draft(resolved)
+
+    def _require_open(self) -> None:
+        if self._closed:
+            raise RuntimeError("应用正在关闭")
+
+    def submit(self, resolved: ResolvedConfig, source: str, version: int) -> None:
+        initial = self._initial_state(resolved)
+        with self._cond:
+            self._check_draft_version(version)
+            self._queue(resolved, source, initial)
+
+    def begin_test(self, version: int) -> None:
+        with self._cond:
+            self._check_draft_version(version)
+            if self._closed or self._status != "idle":
+                raise RuntimeError("实验运行中，奖励设备由会话占用，不能自检")
+            self._status = "testing"
+            self._bump()
+
+    def end_test(self, error: str | None) -> None:
+        with self._cond:
+            self._reward_error = error
+            self._status = "closed" if self._closed else "idle"
+            self._bump()
+
+    def wait_for_test(self, timeout: float) -> bool:
+        with self._cond:
+            return self._cond.wait_for(lambda: self._status != "testing", timeout)
+
+    def session_dir(self, run_id: int) -> str | None:
+        with self._cond:
+            if self._owns(run_id):
+                return self._session.get("data_dir")
+            return next((run["data_dir"] for run in self._runs if run["id"] == run_id), None)
+
+
 class SessionView:
     """Per-run monitoring handle handed to the session and the renderer."""
 
-    def __init__(self, station: Station, run_id: int) -> None:
-        self._station = station
+    def __init__(self, controller: RunController, run_id: int) -> None:
+        self._controller = controller
+        self._stop = controller._stop
         self._run_id = run_id
 
     @property
     def stop_requested(self) -> bool:
-        return self._station._stop.is_set()
+        return self._stop.is_set()
 
     def session_locked(self, recorder: Any) -> None:
-        self._station._view_locked(self._run_id, recorder)
+        self._controller._view_locked(self._run_id, recorder)
 
     def wait_step(self, step: str) -> bool:
-        return self._station._view_wait(self._run_id, step)
+        return self._controller._view_wait(self._run_id, step)
 
     def streams_opened(self) -> dict[str, str | None]:
-        return self._station._view_streams_opened(self._run_id)
+        return self._controller._view_streams_opened(self._run_id)
 
     def update(self, **fields: Any) -> None:
-        self._station._view_update(self._run_id, **fields)
+        self._controller._view_update(self._run_id, **fields)
 
     def cursor(self, x_px: float, y_px: float, fps: float | None = None) -> None:
-        self._station._view_cursor(self._run_id, x_px, y_px, fps)
+        self._controller._view_cursor(self._run_id, x_px, y_px, fps)
 
     def add_trial(self, row: dict[str, Any], **fields: Any) -> None:
-        self._station._view_trial(self._run_id, row, **fields)
+        self._controller._view_trial(self._run_id, row, **fields)
 
     def set_blocks(self, blocks: list[dict[str, Any]]) -> None:
-        self._station._view_blocks(self._run_id, blocks)
+        self._controller._view_blocks(self._run_id, blocks)
 
     def close(self) -> None:
         return None

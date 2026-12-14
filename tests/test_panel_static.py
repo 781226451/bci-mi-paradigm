@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from bci_mi_paradigm.panel import Station
+from conftest import StationHarness as Station
 from conftest import make_station
 
 

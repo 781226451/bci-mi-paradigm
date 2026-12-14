@@ -13,6 +13,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from ..core.control import PanelControl
 from ..core.devices import DeviceFamilies
 from ..core.paradigm import Paradigm
 from ..core.params import BOOTSTRAP, config_param_map, config_params, section_field
@@ -78,7 +79,7 @@ def form_field_names(paradigm: Paradigm) -> list[str]:
     return [name for _, members in form_groups(paradigm) for name in members]
 
 
-def config_payload(station) -> dict[str, Any]:
+def config_payload(station: PanelControl) -> dict[str, Any]:
     """Form schema, the draft's values and sources, and panel flags."""
     draft, busy = station.config_state()
     params = config_param_map(station.paradigm.config_class)

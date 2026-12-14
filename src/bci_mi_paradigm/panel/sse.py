@@ -5,6 +5,7 @@ import time
 from collections.abc import Callable
 from threading import Event
 
+from ..core.control import RunQuery
 from .log_buffer import LogBuffer
 
 PUSH_INTERVAL = 0.1
@@ -12,7 +13,7 @@ LOG_POLL = 0.2
 KEEPALIVE = 15.0
 
 
-def stream(station, logs: LogBuffer, closed: Event, write: Callable[[bytes], None]) -> None:
+def stream(station: RunQuery, logs: LogBuffer, closed: Event, write: Callable[[bytes], None]) -> None:
     version = run_counter = -1
     offset = log_seq = 0
     lsl_key = None

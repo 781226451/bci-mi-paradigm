@@ -5,7 +5,7 @@ import threading
 
 import pytest
 
-from bci_mi_paradigm.panel import SessionView
+from bci_mi_paradigm.app.run_controller import SessionView
 from bci_mi_paradigm.panel.log_buffer import LogBuffer
 from bci_mi_paradigm.panel.sse import stream
 
@@ -24,7 +24,7 @@ def test_claim_is_busy_before_the_run_loop_can_proceed(monkeypatch):
 
     monkeypatch.setattr(type(station.paradigm), "describe", describe)
     station.start({})
-    worker = threading.Thread(target=station._next_request)
+    worker = threading.Thread(target=station.controller.acquire)
     worker.start()
     try:
         assert claimed.wait(5)
@@ -32,7 +32,7 @@ def test_claim_is_busy_before_the_run_loop_can_proceed(monkeypatch):
             station.start({})
         with pytest.raises(RuntimeError):
             station.reward_self_test({})
-        assert station._run_counter == 1
+        assert station.controller._run_counter == 1
     finally:
         release.set()
         worker.join(5)
@@ -47,7 +47,7 @@ def test_reward_self_test_reserves_the_station(monkeypatch):
         testing.set()
         assert release.wait(5)
 
-    monkeypatch.setattr("bci_mi_paradigm.panel.state.test_reward", test_reward)
+    monkeypatch.setattr("bci_mi_paradigm.app.station.test_reward", test_reward)
     worker = threading.Thread(target=station.reward_self_test, args=({},))
     worker.start()
     try:
@@ -79,7 +79,7 @@ def test_slow_port_enumeration_does_not_hold_up_a_run(monkeypatch):
     query.start()
     try:
         assert enumerating.wait(5)
-        view = SessionView(station, begin_run(station))
+        view = SessionView(station.controller, begin_run(station))
         view.cursor(12, 34)
         assert station.snapshot()["state"]["cursor"] == (12, 34)
         assert station.request_stop()
@@ -97,7 +97,7 @@ def test_sse_resets_the_trial_offset_when_the_run_changes(monkeypatch):
     logs = LogBuffer()
     closed = threading.Event()
     run_id = begin_run(station)
-    view = SessionView(station, run_id)
+    view = SessionView(station.controller, run_id)
     view.add_trial({"trial": 1})
     view.add_trial({"trial": 2})
     logs.append("first")
@@ -106,8 +106,8 @@ def test_sse_resets_the_trial_offset_when_the_run_changes(monkeypatch):
         frame = json.loads(message.removeprefix(b"data: "))
         received.append(frame)
         if len(received) == 1:
-            station._end_run(run_id, "finished")
-            next_view = SessionView(station, begin_run(station))
+            station.controller.finish(run_id, "finished")
+            next_view = SessionView(station.controller, begin_run(station))
             next_view.add_trial({"trial": 1, "score": 8})
             logs.append("second")
         else:

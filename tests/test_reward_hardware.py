@@ -18,7 +18,7 @@ from bci_mi_paradigm.app.families import build_device_families, resolve_defaults
 from bci_mi_paradigm.core.config_resolve import EXPERIMENT_FILE_SCOPES, Layer, ResolvedConfig
 from bci_mi_paradigm.core.params import HOST, ConfigError, Form, Param
 from bci_mi_paradigm.core.reward_config import ResolvedRewardConfig
-from bci_mi_paradigm.panel import Station
+from bci_mi_paradigm.app.station import Station
 from bci_mi_paradigm.reward import sink as reward_sink
 from bci_mi_paradigm.reward.sink import (
     DeliveryStatus,
@@ -367,8 +367,8 @@ def test_panel_selects_serial_with_startup_settings(
     try:
         form = _get(board, "/api/config")
         assert form["devices"]["reward"] == {"serial": startup, mode: {}}
-        assert board.reward_status()["kind"] == mode
-        assert board.reward_status()["params"] == {}
+        assert board.controller.reward_status()["kind"] == mode
+        assert board.controller.reward_status()["params"] == {}
 
         payload: dict[str, Any] = {"values": {"reward": "serial"}}
         status, result = _post(board, "/api/reward/test", payload)
@@ -402,7 +402,7 @@ def test_panel_merges_partial_reward_overrides(monkeypatch: pytest.MonkeyPatch) 
 
     monkeypatch.setattr("bci_mi_paradigm.reward.sink._open_serial", open_serial)
     try:
-        assert board.reward_status()["params"] == startup
+        assert board.controller.reward_status()["params"] == startup
         assert board.reward_self_test({})["params"] == startup
 
         payload = {"devices": serial_devices(port="COM9")}
@@ -412,10 +412,10 @@ def test_panel_merges_partial_reward_overrides(monkeypatch: pytest.MonkeyPatch) 
         effective = {**startup, "port": "COM9"}
         assert result["params"] == effective
         # The self-test does not change the draft ...
-        assert board.reward_status()["params"] == startup
+        assert board.controller.reward_status()["params"] == startup
         # ... a start request does: the queued run becomes the draft.
         assert board.start(payload)["reward_devices"]["serial"] == effective
-        assert board.reward_status()["params"] == effective
+        assert board.controller.reward_status()["params"] == effective
     finally:
         board.close()
 
@@ -560,7 +560,10 @@ def test_panel_rejects_blank_serial_port_before_opening_serial(
 def test_panel_json_error_is_valid_json(
     station: Station, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(station, "config_payload", lambda: {"reward_magnitude": float("nan")})
+    monkeypatch.setattr(
+        "bci_mi_paradigm.panel.server.config_payload",
+        lambda _station: {"reward_magnitude": float("nan")},
+    )
     with pytest.raises(urllib.error.HTTPError) as failure:
         urllib.request.urlopen(_url(station, "/api/config"), timeout=5)
     with failure.value as response:
@@ -592,7 +595,7 @@ def test_reward_self_test_reports_a_closed_port(monkeypatch: pytest.MonkeyPatch)
         status, payload = _post(board, "/api/reward/test", {"values": {"reward": "serial"}})
         assert status == 400
         assert "COM42" in payload["error"]
-        assert "COM42" in (board.reward_status()["error"] or "")
+        assert "COM42" in (board.controller.reward_status()["error"] or "")
     finally:
         board.close()
 
@@ -703,7 +706,7 @@ def test_panel_validates_device_dialog_without_opening_hardware(
     assert status == 200
     assert body["reward"] == {"kind": "serial", "params": {"port": "COM3", "baud": 115200, "pin": 8}}
     open_serial.assert_not_called()
-    assert not station._pending
+    assert not station.controller._pending
     assert station.draft.config.device("reward")["pin"] == 13
 
 
@@ -771,7 +774,7 @@ def test_device_rule_checks_effective_parameters_before_opening_hardware(
         assert status == 400
         assert result["field"] == "reward_devices.validated_pellet.baud"
         assert len(calls) == checked
-        assert not board._pending
+        assert not board.controller._pending
         factory.assert_not_called()
 
         status, result = _post(board, dialog, fixed)

@@ -22,7 +22,9 @@ from bci_mi_paradigm.core.config_io import (
 from bci_mi_paradigm.core.config_resolve import resolve
 from bci_mi_paradigm.core.monitor import NullMonitor
 from bci_mi_paradigm.core.params import BOOTSTRAP, ConfigError, config_param_map
-from bci_mi_paradigm.panel import SessionView, form_schema, start_panel
+from bci_mi_paradigm.panel import form_schema, start_panel
+from bci_mi_paradigm.app.run_controller import SessionView
+from bci_mi_paradigm.app.run_loop import RunLoop
 from bci_mi_paradigm.panel.sse import stream as stream_events
 from bci_mi_paradigm.paradigms import get_paradigm
 from conftest import begin_run, make_resolved, make_station
@@ -102,10 +104,10 @@ class ObservableStates:
         self.station = station
         self.run_id = run_id
         self.samples: list[dict] = []
-        self._cond = station._cond
+        self._cond = station.controller._cond
         self._depth = 0
         self._probing = False
-        station._cond = self
+        station.controller._cond = self
 
     def __enter__(self):
         self._cond.__enter__()
@@ -115,10 +117,10 @@ class ObservableStates:
     def __exit__(self, *exc):
         self._depth -= 1
         try:
-            if self._depth == 0 and not self._probing and self.station._lsl_publisher is not None:
+            if self._depth == 0 and not self._probing and self.station.controller._lsl_publisher is not None:
                 self._probing = True
                 try:
-                    sample = self.station.lsl_snapshot(run_id=self.run_id)
+                    sample = self.station.controller.lsl_snapshot(run_id=self.run_id)
                 finally:
                     self._probing = False
                 if sample is not None:
@@ -153,7 +155,7 @@ def contradictions(samples: list[dict]) -> list[tuple[str, dict]]:
 @pytest.fixture
 def fake_lsl(monkeypatch):
     FakePublisher.instances = []
-    monkeypatch.setattr("bci_mi_paradigm.panel.state.LslStatePublisher", FakePublisher)
+    monkeypatch.setattr("bci_mi_paradigm.app.run_controller.LslStatePublisher", FakePublisher)
     return FakePublisher
 
 
@@ -197,7 +199,7 @@ def _post(station, path: str, payload: dict | None = None) -> tuple[int, dict]:
 def _fake_run(station, resolved, recorder: FakeRecorder | None = None) -> int:
     """Begin a run without hardware and take it through the streams step."""
     run_id = begin_run(station, resolved, "test")
-    view = SessionView(station, run_id)
+    view = SessionView(station.controller, run_id)
     view.session_locked(recorder or FakeRecorder())
     view.streams_opened()
     return run_id
@@ -206,14 +208,14 @@ def _fake_run(station, resolved, recorder: FakeRecorder | None = None) -> int:
 def _start_and_run(station, payload: dict) -> Any:
     """Start through the panel, run the queued config and finish it."""
     station.start(payload)
-    request = station._next_request()
+    request = station.controller.acquire()
     assert request is not None
     resolved, source, run_id = request
     assert source == "web"
-    view = SessionView(station, run_id)
+    view = SessionView(station.controller, run_id)
     view.session_locked(FakeRecorder())
     view.streams_opened()
-    station._end_run(run_id, "finished", summary={})
+    station.controller.finish(run_id, "finished", summary={})
     return resolved
 
 
@@ -382,7 +384,7 @@ def test_start_rejects_bad_parameters(station) -> None:
     status, payload = _post(station, "/api/start", {"rows": 8})
     assert status == 400 and "未知请求字段" in payload["error"]
     assert "field" not in payload
-    assert station._pending == []
+    assert station.controller._pending == []
 
 
 def test_start_rejects_bootstrap_fields(station) -> None:
@@ -403,7 +405,7 @@ def test_start_queues_a_validated_run(station) -> None:
     assert status == 200 and payload["ok"] is True
     assert payload["config"]["blocks"] == 2
     # The queued request is what serve() will pick up first.
-    request = station._next_request()
+    request = station.controller.acquire()
     assert request is not None
     resolved, source, run_id = request
     assert (resolved.config.blocks, resolved.config.trials, source) == (2, 5, "web")
@@ -413,7 +415,7 @@ def test_start_queues_a_validated_run(station) -> None:
     # A second start while one is queued/running is refused.
     status, payload = _post(station, "/api/start", {})
     assert status == 409
-    station._end_run(station._current["id"], "finished")
+    station.controller.finish(station.controller._current["id"], "finished")
 
 
 def test_webui_source_marks_only_changed_fields() -> None:
@@ -421,7 +423,7 @@ def test_webui_source_marks_only_changed_fields() -> None:
     try:
         status, _ = _post(board, "/api/start", {"values": {"cols": 9}})
         assert status == 200
-        request = board._next_request()
+        request = board.controller.acquire()
         assert request is not None
         resolved, _, _ = request
         assert resolved.config.rows == 8
@@ -438,7 +440,7 @@ def test_webui_device_edit_drops_file_provenance(tmp_path) -> None:
             board, "/api/start", {"devices": {"input": {"joystick": {"port": "COM9"}}}}
         )
         assert status == 200
-        request = board._next_request()
+        request = board.controller.acquire()
         assert request is not None
         resolved, _, _ = request
         assert resolved.config.device("input")["port"] == "COM9"
@@ -453,7 +455,7 @@ def test_webui_unchanged_device_field_keeps_file_provenance(tmp_path) -> None:
     try:
         status, _ = _post(board, "/api/start", {})
         assert status == 200
-        request = board._next_request()
+        request = board.controller.acquire()
         assert request is not None
         resolved, _, _ = request
         source = resolved.sources["input_devices.joystick.port"]
@@ -698,15 +700,15 @@ def test_reward_self_test_uses_the_edits(station) -> None:
 
 
 def test_reward_status_follows_the_run_then_the_draft(station) -> None:
-    assert station.reward_status()["params"]["port"] == "COM3"
+    assert station.controller.reward_status()["params"]["port"] == "COM3"
     resolved = station.resolve_edits({"devices": {"reward": {"serial": {"port": "COM6"}}}})
     run_id = _fake_run(station, resolved)
-    status = station.reward_status()
+    status = station.controller.reward_status()
     assert status["kind"] == "serial"
     assert status["params"]["port"] == "COM6"
-    station._end_run(run_id, "finished")
+    station.controller.finish(run_id, "finished")
     # The run became the draft.
-    assert station.reward_status()["params"]["port"] == "COM6"
+    assert station.controller.reward_status()["params"]["port"] == "COM6"
 
 
 # ---------------------------------------------------------------- locked panel
@@ -732,9 +734,9 @@ def test_locked_panel_only_starts_and_stops() -> None:
         assert status == 409
 
         board.start({})
-        resolved, _, run_id = board._next_request()
+        resolved, _, run_id = board.controller.acquire()
         assert resolved is board.base
-        board._end_run(run_id, "finished")
+        board.controller.finish(run_id, "finished")
         assert board.draft is board.base
         status, _ = _post(board, "/api/start", {"values": {}})
         assert status == 200
@@ -775,10 +777,10 @@ def test_serve_runs_a_session_and_records_it(station) -> None:
         make_resolved(subject="s1", blocks=1, trials=1, rows=4, cols=4), "test"
     )
 
-    thread = threading.Thread(target=station.serve, args=(fake_run,), daemon=True)
+    thread = threading.Thread(target=RunLoop(station.controller, fake_run, station.reward_catalog).serve, daemon=True)
     thread.start()
     deadline = time.time() + 10
-    while time.time() < deadline and not station._runs:
+    while time.time() < deadline and not station.controller._runs:
         time.sleep(0.02)
     # serve() keeps waiting for the next run by design; the thread is a daemon.
 
@@ -799,10 +801,10 @@ def test_failure_is_recorded_and_the_panel_survives(station) -> None:
         raise RuntimeError("psychopy exploded")
 
     station.request_start(make_resolved(blocks=1, trials=1), "test")
-    thread = threading.Thread(target=station.serve, args=(boom,), daemon=True)
+    thread = threading.Thread(target=RunLoop(station.controller, boom, station.reward_catalog).serve, daemon=True)
     thread.start()
     deadline = time.time() + 10
-    while time.time() < deadline and not station._runs:
+    while time.time() < deadline and not station.controller._runs:
         time.sleep(0.02)
     # serve() keeps waiting for the next run by design; the thread is a daemon.
 
@@ -825,18 +827,18 @@ def test_stop_request_reaches_the_view(station) -> None:
         return {}
 
     station.request_start(make_resolved(), "test")
-    thread = threading.Thread(target=station.serve, args=(long_run,), daemon=True)
+    thread = threading.Thread(target=RunLoop(station.controller, long_run, station.reward_catalog).serve, daemon=True)
     thread.start()
     for _ in range(100):
-        if station._status == "running":
+        if station.snapshot()["status"] == "running":
             break
         time.sleep(0.02)
     assert _post(station, "/api/stop")[1]["stopping"] is True
     assert stop_seen.wait(5)
     deadline = time.time() + 5
-    while time.time() < deadline and not station._runs:
+    while time.time() < deadline and not station.controller._runs:
         time.sleep(0.02)
-    assert station._runs[0]["status"] == "aborted"
+    assert station.controller._runs[0]["status"] == "aborted"
     # serve() keeps waiting for the next run by design; the thread is a daemon.
 
 
@@ -851,10 +853,10 @@ def test_session_config_download(station, tmp_path) -> None:
     status, body, disposition = _get_bytes(station, f"/api/runs/{run_id}/session-config")
     assert status == 200 and body == content
     assert SESSION_CONFIG_NAME in disposition
-    station._end_run(run_id, "finished", summary={})
+    station.controller.finish(run_id, "finished", summary={})
     # ... and from the run history afterwards.
-    assert station._runs[-1]["data_dir"] == str(session_dir)
-    assert station._runs[-1]["session_id"] == "x"
+    assert station.controller._runs[-1]["data_dir"] == str(session_dir)
+    assert station.controller._runs[-1]["session_id"] == "x"
     status, body, _ = _get_bytes(station, f"/api/runs/{run_id}/session-config")
     assert status == 200 and body == content
 
@@ -866,7 +868,7 @@ def test_session_config_download(station, tmp_path) -> None:
 
 def test_session_config_download_without_data_dir(station) -> None:
     run_id = _fake_run(station, station.draft)
-    station._end_run(run_id, "failed", error="window failed")
+    station.controller.finish(run_id, "failed", error="window failed")
     status, _, _ = _get_bytes(station, f"/api/runs/{run_id}/session-config")
     assert status == 404
 
@@ -924,20 +926,20 @@ def test_a_stream_that_cannot_be_created_fails_step_2(station, monkeypatch) -> N
         def __init__(self, *args: Any, **kwargs: Any) -> None:
             raise OSError("no network interface")
 
-    monkeypatch.setattr("bci_mi_paradigm.panel.state.LslStatePublisher", Broken)
+    monkeypatch.setattr("bci_mi_paradigm.app.run_controller.LslStatePublisher", Broken)
     resolved = station.resolve_edits({"values": {"lsl_state": True}})
     run_id = begin_run(station, resolved, "test")
-    view = SessionView(station, run_id)
+    view = SessionView(station.controller, run_id)
     view.session_locked(FakeRecorder())
     with pytest.raises(RuntimeError, match="LSL 状态流创建失败.*no network interface"):
         view.streams_opened()
-    status = station.lsl_status()
+    status = station.controller.lsl_status()
     assert status["live"] is False and status["streams_open"] is False
     assert "no network interface" in status["error"]
-    station._end_run(run_id, "failed", error="RuntimeError: LSL 状态流创建失败")
+    station.controller.finish(run_id, "failed", error="RuntimeError: LSL 状态流创建失败")
     assert station.snapshot()["runs"][-1]["status"] == "failed"
     # The reason stays visible on the LSL card after the run ended.
-    assert "no network interface" in station.lsl_status()["error"]
+    assert "no network interface" in station.controller.lsl_status()["error"]
 
 
 def test_a_publisher_that_cannot_start_fails_step_2(station, monkeypatch, fake_lsl) -> None:
@@ -947,12 +949,12 @@ def test_a_publisher_that_cannot_start_fails_step_2(station, monkeypatch, fake_l
     monkeypatch.setattr(fake_lsl, "start", broken_start)
     resolved = station.resolve_edits({"values": {"lsl_state": True}})
     run_id = begin_run(station, resolved, "test")
-    view = SessionView(station, run_id)
+    view = SessionView(station.controller, run_id)
     view.session_locked(FakeRecorder())
     with pytest.raises(RuntimeError, match="can't start new thread"):
         view.streams_opened()
-    assert station.lsl_status()["live"] is False
-    station._end_run(run_id, "failed")
+    assert station.controller.lsl_status()["live"] is False
+    station.controller.finish(run_id, "failed")
 
 
 def test_lsl_state_follows_the_run_config(station, fake_lsl) -> None:
@@ -960,11 +962,11 @@ def test_lsl_state_follows_the_run_config(station, fake_lsl) -> None:
         {"values": {"lsl_state": True, "lsl_state_stream": "MyState", "lsl_state_rate": 5.0}}
     )
     run_id = begin_run(station, resolved, "test")
-    view = SessionView(station, run_id)
+    view = SessionView(station.controller, run_id)
     view.session_locked(FakeRecorder())
-    assert station.lsl_status()["live"] is False  # opens in the streams step
+    assert station.controller.lsl_status()["live"] is False  # opens in the streams step
     view.streams_opened()
-    status = station.lsl_status()
+    status = station.controller.lsl_status()
     assert status["live"] is True
     assert (status["stream"], status["rate"]) == ("MyState", 5.0)
     # The run's fixed facts go into the outlet metadata, built from the run config.
@@ -977,8 +979,8 @@ def test_lsl_state_follows_the_run_config(station, fake_lsl) -> None:
     }
     assert meta["condition"]["selection"] == resolved.config.selection
     assert meta["state_rate"] == 5.0
-    station._end_run(run_id, "finished")
-    status = station.lsl_status()
+    station.controller.finish(run_id, "finished")
+    status = station.controller.lsl_status()
     assert status["live"] is False and status["running"] is False
     assert status["enabled"] is True  # the next run (the draft) has it on
     assert fake_lsl.instances[0].closed is True
@@ -995,7 +997,7 @@ def test_lsl_state_rejects_bad_rate(station) -> None:
 def test_lsl_state_defaults_come_from_config() -> None:
     board = make_station(base=make_resolved(lsl_state_stream="MyState", lsl_state_rate=5.0))
     try:
-        status = board.lsl_status()
+        status = board.controller.lsl_status()
         assert status["enabled"] is False and status["live"] is False
         assert status["stream"] == "MyState"
         assert status["rate"] == 5.0
@@ -1008,20 +1010,20 @@ def test_lsl_state_closes_when_the_end_screen_appears(station, fake_lsl) -> None
     away at that moment, not when the run teardown finishes."""
     resolved = station.resolve_edits({"values": {"lsl_state": True}})
     run_id = _fake_run(station, resolved)
-    assert station.lsl_status()["live"] is True
+    assert station.controller.lsl_status()["live"] is True
 
-    station._view_update(run_id, phase="run", trials_done=1)
-    assert station.lsl_status()["live"] is True
+    station.controller._view_update(run_id, phase="run", trials_done=1)
+    assert station.controller.lsl_status()["live"] is True
 
-    station._view_update(run_id, phase="done", target=None)
-    status = station.lsl_status()
+    station.controller._view_update(run_id, phase="done", target=None)
+    status = station.controller.lsl_status()
     assert status["live"] is False, "stream should close when the end screen shows"
     assert status["sent"] >= 1
     assert fake_lsl.instances[0].closed is True
 
     # The later teardown is harmless (the outlet is already gone).
-    station._end_run(run_id, "finished")
-    assert station.lsl_status()["live"] is False
+    station.controller.finish(run_id, "finished")
+    assert station.controller.lsl_status()["live"] is False
     assert len(fake_lsl.instances) == 1
 
 
@@ -1063,17 +1065,17 @@ def test_lsl_state_stream_lives_only_during_a_run(station) -> None:
         assert state["lsl"]["live"] is True
         assert state["lsl"]["sent"] > 0
     finally:
-        station._end_run(run_id, "finished")
+        station.controller.finish(run_id, "finished")
 
     # After the run the outlet is gone, and no more samples are produced.
     assert pylsl.resolve_byprop("name", name, timeout=3) == []
-    assert station.lsl_status()["live"] is False
+    assert station.controller.lsl_status()["live"] is False
 
 
 def test_lsl_snapshot_tracks_the_run(station) -> None:
     begin_run(station, make_resolved(blocks=2, trials=3, rows=5, cols=5), "test")
-    station._view_update(
-        station._current["id"],
+    station.controller._view_update(
+        station.controller._current["id"],
         phase="run",
         block=2,
         trials_done=2,
@@ -1081,9 +1083,9 @@ def test_lsl_snapshot_tracks_the_run(station) -> None:
         session_id="abc",
         target={"index": 3, "row": 1, "col": 4, "label": "r2c5", "button": 1},
     )
-    station._view_trial(station._current["id"], {"outcome": "hit", "misclicks": 2})
-    station._view_trial(station._current["id"], {"outcome": "timeout", "misclicks": 0})
-    doc = station.lsl_snapshot()
+    station.controller._view_trial(station.controller._current["id"], {"outcome": "hit", "misclicks": 2})
+    station.controller._view_trial(station.controller._current["id"], {"outcome": "timeout", "misclicks": 0})
+    doc = station.controller.lsl_snapshot()
     assert doc["schema"] == "bcimi.state/2"
     assert doc["status"] == "running"
     assert doc["phase"] == "run"
@@ -1095,16 +1097,16 @@ def test_lsl_snapshot_tracks_the_run(station) -> None:
     # the sample's time is its LSL timestamp, so no wall-clock "utc" either.
     for key in ("paradigm", "subject", "blocks", "trials_per_block", "event_markers", "utc"):
         assert key not in doc
-    station._end_run(station._current["id"], "aborted")
-    assert station.lsl_snapshot()["status"] == "idle"
+    station.controller.finish(station.controller._current["id"], "aborted")
+    assert station.controller.lsl_snapshot()["status"] == "idle"
 
 
 def test_final_sample_is_marked(station) -> None:
     begin_run(station, make_resolved(blocks=1, trials=1), "test")
-    station._view_update(station._current["id"], phase="done")
-    assert station.lsl_snapshot()["final"] is False
-    assert station.lsl_snapshot(final=True)["final"] is True
-    station._end_run(station._current["id"], "finished")
+    station.controller._view_update(station.controller._current["id"], phase="done")
+    assert station.controller.lsl_snapshot()["final"] is False
+    assert station.controller.lsl_snapshot(final=True)["final"] is True
+    station.controller.finish(station.controller._current["id"], "finished")
 
 
 def test_web_grid_publishes_flipped_targets_and_complete_trial_progress(station, fake_lsl) -> None:
@@ -1125,7 +1127,7 @@ def test_web_grid_publishes_flipped_targets_and_complete_trial_progress(station,
     app = object.__new__(WebGridApp)
     app.cfg = resolved.config
     app.rec = None
-    app.monitor = SessionView(station, run_id)
+    app.monitor = SessionView(station.controller, run_id)
     app.layout = Layout.create(800, 600, app.cfg.rows, app.cfg.cols)
     app._rng = random.Random(app.cfg.seed)
     app.engine = SessionEngine(app.cfg, app.layout, app._rng)
@@ -1188,7 +1190,7 @@ def test_web_grid_publishes_flipped_targets_and_complete_trial_progress(station,
         for s in observable.samples
     )
     assert publisher.rate == 50.0
-    station._end_run(run_id, "finished")
+    station.controller.finish(run_id, "finished")
 
 
 def test_done_is_only_ever_in_the_final_sample(station, fake_lsl) -> None:
@@ -1196,20 +1198,20 @@ def test_done_is_only_ever_in_the_final_sample(station, fake_lsl) -> None:
     run_id = _fake_run(station, make_resolved(lsl_state=True))
     publisher = fake_lsl.instances[-1]
     observable = ObservableStates(station, run_id)
-    view = SessionView(station, run_id)
+    view = SessionView(station.controller, run_id)
     view.update(phase="run", block=1, trials_done=0)
     view.update(phase="done", aborted=True, target=None)
     assert [s["phase"] for s in observable.samples] == ["run"]
     assert publisher.closed and publisher.final["phase"] == "done"
     assert publisher.final["final"] is True
-    station._end_run(run_id, "aborted")
+    station.controller.finish(run_id, "aborted")
 
 
 def test_a_result_published_with_done_is_in_the_final_sample(station, fake_lsl) -> None:
     run_id = _fake_run(station, make_resolved(lsl_state=True))
     publisher = fake_lsl.instances[-1]
     observable = ObservableStates(station, run_id)
-    view = SessionView(station, run_id)
+    view = SessionView(station.controller, run_id)
     view.update(phase="run", block=1, trials_done=0)
     view.add_trial(
         {"block": 1, "trial": 1, "outcome": "hit", "misclicks": 0},
@@ -1220,7 +1222,7 @@ def test_a_result_published_with_done_is_in_the_final_sample(station, fake_lsl) 
     assert publisher.final["phase"] == "done" and publisher.final["final"] is True
     assert publisher.final["trial"] == publisher.final["last_trial"]["trial"] == 1
     assert publisher.final["hits"] == 1
-    station._end_run(run_id, "finished")
+    station.controller.finish(run_id, "finished")
 
 
 def test_web_grid_publishes_a_held_last_result_when_the_session_aborts() -> None:
@@ -1286,7 +1288,7 @@ def test_sse_delivers_runs_and_trials(station) -> None:
         view.add_trial({"trial": 1, "outcome": "hit", "rt": 0.2, "misclicks": 0})
         return {"hits": 1, "attempts": 1, "bps": 0.0, "duration_s": 1.0}
 
-    thread = threading.Thread(target=station.serve, args=(fake_run,), daemon=True)
+    thread = threading.Thread(target=RunLoop(station.controller, fake_run, station.reward_catalog).serve, daemon=True)
     thread.start()
     assert ready.wait(8)
     # serve() keeps waiting for the next run by design; the thread is a daemon.
@@ -1304,14 +1306,14 @@ def test_a_second_start_before_the_run_begins_is_refused() -> None:
         station.start({})
         with pytest.raises(RuntimeError, match="等待启动"):
             station.start({})
-        assert len(station._pending) == 1  # noqa: SLF001
+        assert len(station.controller._pending) == 1  # noqa: SLF001
     finally:
         station.close()
 
 
 def _race(monkeypatch, during) -> None:
     """Run ``during()`` once, right after the next resolve() of the panel finishes."""
-    import bci_mi_paradigm.panel.state as state_module
+    import bci_mi_paradigm.app.station as state_module
 
     original = state_module.resolve
     pending = [during]
@@ -1345,7 +1347,7 @@ def test_a_start_racing_an_import_does_not_overwrite_it(monkeypatch) -> None:
         _race(monkeypatch, lambda: station.import_config("exp.toml", b"cols = 4\n"))
         with pytest.raises(RuntimeError, match="刷新后重试"):
             station.start({"values": {"rows": 5}})
-        assert not station._pending  # noqa: SLF001
+        assert not station.controller._pending  # noqa: SLF001
         assert station.draft.config.cols == 4
         assert station.draft.config.rows == station.base.config.rows
     finally:
@@ -1357,7 +1359,7 @@ def test_an_import_between_queueing_and_running_is_kept() -> None:
     try:
         station.start({"values": {"rows": 5}})
         station.import_config("exp.toml", b"cols = 4\n")
-        request = station._next_request()  # noqa: SLF001
+        request = station.controller.acquire()  # noqa: SLF001
         assert request is not None
         assert (station.draft.config.rows, station.draft.config.cols) == (5, 4)
     finally:
@@ -1394,7 +1396,7 @@ def _wait_for(predicate, timeout: float = 5.0) -> None:
 def _locked_run(station, **values) -> tuple[int, SessionView]:
     resolved = station.resolve_edits({"values": values}) if values else station.draft
     run_id = begin_run(station, resolved, "web")
-    view = SessionView(station, run_id)
+    view = SessionView(station.controller, run_id)
     view.session_locked(FakeRecorder(session_id="ses-gate"))
     return run_id, view
 
@@ -1418,7 +1420,7 @@ def test_both_steps_wait_for_the_experimenter(station, fake_lsl) -> None:
     assert view.streams_opened() == {"state": "BcimiState"}
     assert fake_lsl.instances[0].metadata["session"]["session_id"] == "ses-gate"
     assert fake_lsl.instances[0].source_id == "bcimi-state-ses-gate"
-    status = station.lsl_status()
+    status = station.controller.lsl_status()
     assert status["streams_open"] is True and status["live"] is True
 
     waiter = _Waiter(view, "paradigm")
@@ -1430,8 +1432,8 @@ def test_both_steps_wait_for_the_experimenter(station, fake_lsl) -> None:
     # Entered: no longer "ready" while the paradigm opens its window and
     # devices, on the panel and on the state stream alike.
     assert station.snapshot()["state"]["phase"] == "entering"
-    assert station.lsl_snapshot()["phase"] == "entering"
-    station._end_run(run_id, "finished")
+    assert station.controller.lsl_snapshot()["phase"] == "entering"
+    station.controller.finish(run_id, "finished")
     assert station.snapshot()["state"].get("await") is None
 
 
@@ -1440,18 +1442,18 @@ def test_the_streams_step_is_skipped_without_the_state_stream(station) -> None:
     assert view.wait_step("streams") is True
     status, _ = _post(station, "/api/run/streams")
     assert status == 409  # nothing to allow
-    station._end_run(run_id, "finished")
+    station.controller.finish(run_id, "finished")
 
 
 def test_a_command_line_run_passes_the_steps(station) -> None:
     resolved = station.resolve_edits({"values": {"lsl_state": True}})
     run_id = begin_run(station, resolved, "cli")
-    view = SessionView(station, run_id)
+    view = SessionView(station.controller, run_id)
     view.session_locked(FakeRecorder())
     assert view.wait_step("streams") is True
     assert view.wait_step("paradigm") is True
     assert station.snapshot()["state"]["phase"] == "entering"
-    station._end_run(run_id, "finished")
+    station.controller.finish(run_id, "finished")
 
 
 def test_abort_releases_a_waiting_step(station) -> None:
@@ -1462,13 +1464,13 @@ def test_abort_releases_a_waiting_step(station) -> None:
     assert status == 200 and payload["stopping"] is True
     assert waiter.join() is False
     assert station.snapshot()["state"]["phase"] == "ready"  # never entered
-    station._end_run(run_id, "aborted")
+    station.controller.finish(run_id, "aborted")
 
 
 def test_closing_the_panel_releases_a_waiting_step() -> None:
     board = make_station()
     run_id = begin_run(board, board.draft, "web")
-    view = SessionView(board, run_id)
+    view = SessionView(board.controller, run_id)
     view.session_locked(FakeRecorder())
     waiter = _Waiter(view, "paradigm")
     _wait_for(lambda: board.snapshot()["state"].get("await") == "paradigm")
@@ -1522,11 +1524,11 @@ class RecordingOutlet:
 def recording_outlets(monkeypatch):
     import functools
 
-    from bci_mi_paradigm.panel.lsl_state import LslStatePublisher
+    from bci_mi_paradigm.recording.lsl_state import LslStatePublisher
 
     RecordingOutlet.instances = []
     monkeypatch.setattr(
-        "bci_mi_paradigm.panel.state.LslStatePublisher",
+        "bci_mi_paradigm.app.run_controller.LslStatePublisher",
         functools.partial(LslStatePublisher, outlet_factory=RecordingOutlet),
     )
     return RecordingOutlet
@@ -1536,26 +1538,26 @@ def test_only_the_publisher_thread_uses_the_outlet(station, recording_outlets) -
     resolved = station.resolve_edits({"values": {"lsl_state": True, "lsl_state_rate": 50.0}})
     run_id = _fake_run(station, resolved)
     _wait_for(lambda: recording_outlets.instances and recording_outlets.instances[0].pushed)
-    _wait_for(lambda: station.lsl_status()["consumers"] == 1)  # cached, not queried here
+    _wait_for(lambda: station.controller.lsl_status()["consumers"] == 1)  # cached, not queried here
 
     started = time.monotonic()
-    station._view_update(run_id, phase="done")  # the render loop shows the end screen
+    station.controller._view_update(run_id, phase="done")  # the render loop shows the end screen
     assert time.monotonic() - started < 0.3, "the end screen must not wait for liblsl"
-    station._end_run(run_id, "finished")
+    station.controller.finish(run_id, "finished")
 
     outlet = recording_outlets.instances[0]
     _wait_for(lambda: outlet.closed)
     assert outlet.threads == {"bcimi-lsl-state"}
     assert outlet.pushed[-1]["final"] is True and outlet.pushed[-1]["phase"] == "done"
-    assert station.lsl_status()["sent"] == outlet.sent
+    assert station.controller.lsl_status()["sent"] == outlet.sent
 
 
 def test_a_publisher_never_pushes_another_runs_state(station, recording_outlets) -> None:
     resolved = station.resolve_edits({"values": {"lsl_state": True, "lsl_state_rate": 50.0}})
     first = _fake_run(station, resolved)
-    publisher = station._lsl_publisher
-    station._lsl_publisher = None  # as if it had been lost, still running
-    station._end_run(first, "finished")
+    publisher = station.controller._lsl_publisher
+    station.controller._lsl_publisher = None  # as if it had been lost, still running
+    station.controller.finish(first, "finished")
     second = _fake_run(station, resolved, FakeRecorder(session_id="ses-second"))
     _wait_for(lambda: len(recording_outlets.instances) == 2 and recording_outlets.instances[1].pushed)
     time.sleep(0.1)
@@ -1563,7 +1565,7 @@ def test_a_publisher_never_pushes_another_runs_state(station, recording_outlets)
     assert all(doc["session_id"] != "ses-second" for doc in lost.pushed)
     assert recording_outlets.instances[1].source_id == "bcimi-state-ses-second"
     publisher.close()
-    station._end_run(second, "finished")
+    station.controller.finish(second, "finished")
 
 
 def test_closing_the_station_waits_for_a_just_closed_stream(station, recording_outlets) -> None:
@@ -1571,7 +1573,7 @@ def test_closing_the_station_waits_for_a_just_closed_stream(station, recording_o
     resolved = station.resolve_edits({"values": {"lsl_state": True, "lsl_state_rate": 50.0}})
     run_id = _fake_run(station, resolved)
     _wait_for(lambda: recording_outlets.instances and recording_outlets.instances[0].pushed)
-    station._end_run(run_id, "stopped")  # asks the publisher to close, returns at once
+    station.controller.finish(run_id, "stopped")  # asks the publisher to close, returns at once
     station.close()
     outlet = recording_outlets.instances[0]
     assert outlet.closed, "close() must wait for the final sample and the outlet"
@@ -1594,7 +1596,7 @@ def test_a_bad_stream_description_refuses_the_start(station, monkeypatch, tmp_pa
     assert payload["field"] == "lsl_state"
     assert "paradigm.order" in payload["error"] and "关闭“发布 LSL 状态流”" in payload["error"]
     # Nothing was queued and no session directory exists.
-    assert station._pending == [] and station.snapshot()["status"] == "idle"
+    assert station.controller._pending == [] and station.snapshot()["status"] == "idle"
     assert list(tmp_path.iterdir()) == []
 
 
@@ -1612,7 +1614,7 @@ def test_without_the_state_stream_its_description_is_not_checked(station, monkey
     _broken_extras(station, monkeypatch, lambda config: {"order": [1, 2]})
     status, _ = _post(station, "/api/start", {"values": {"lsl_state": False}})
     assert status == 200
-    assert station._next_request() is not None  # queued as usual
+    assert station.controller.acquire() is not None  # queued as usual
 
 
 def test_a_bad_stream_description_stops_a_run_now_start(station, monkeypatch) -> None:
@@ -1622,14 +1624,14 @@ def test_a_bad_stream_description_stops_a_run_now_start(station, monkeypatch) ->
     resolved = station.resolve_edits({"values": {"lsl_state": True}})
     with pytest.raises(ConfigError, match=r"paradigm\.'a b'"):
         station.request_start(resolved, source="cli")
-    assert station._pending == []
+    assert station.controller._pending == []
 
 
 # ---------------------------------------------------------------------------
 # the publisher thread creates its own outlet: no outlet without an owner
 # ---------------------------------------------------------------------------
 def _publisher(factory, **kwargs):
-    from bci_mi_paradigm.panel.lsl_state import LslStatePublisher
+    from bci_mi_paradigm.recording.lsl_state import LslStatePublisher
 
     return LslStatePublisher(
         lambda: {"phase": "ready"}, "T", 50.0, outlet_factory=factory, **kwargs
@@ -1679,23 +1681,23 @@ def test_an_outlet_created_after_the_timeout_is_closed_at_once() -> None:
 def test_a_real_publisher_whose_outlet_fails_fails_step_2(station, monkeypatch) -> None:
     import functools
 
-    from bci_mi_paradigm.panel.lsl_state import LslStatePublisher
+    from bci_mi_paradigm.recording.lsl_state import LslStatePublisher
 
     def broken(*args: Any, **kwargs: Any):
         raise OSError("no network interface")
 
     monkeypatch.setattr(
-        "bci_mi_paradigm.panel.state.LslStatePublisher",
+        "bci_mi_paradigm.app.run_controller.LslStatePublisher",
         functools.partial(LslStatePublisher, outlet_factory=broken),
     )
     resolved = station.resolve_edits({"values": {"lsl_state": True}})
     run_id = begin_run(station, resolved, "test")
-    view = SessionView(station, run_id)
+    view = SessionView(station.controller, run_id)
     view.session_locked(FakeRecorder())
     with pytest.raises(RuntimeError, match=r"LSL 状态流创建失败（OSError: no network interface）"):
         view.streams_opened()
-    assert station.lsl_status()["live"] is False
-    station._end_run(run_id, "failed")
+    assert station.controller.lsl_status()["live"] is False
+    station.controller.finish(run_id, "failed")
 
 
 # ---------------------------------------------------------------------------
@@ -1716,7 +1718,7 @@ def test_logging_never_waits_for_the_station_lock(station) -> None:
         logger.info("logged while the Station lock is held")
         logged.set()
 
-    with station._cond:  # e.g. the session thread inside a startup wait
+    with station.controller._cond:  # e.g. the session thread inside a startup wait
         threading.Thread(target=other_thread, daemon=True).start()
         assert logged.wait(2), "logging waited for the Station lock"
     assert any(
@@ -1746,7 +1748,7 @@ def _gated_publishers(monkeypatch, *, fail: bool = False):
     """Publishers whose outlet creation waits for ``release`` (and may fail)."""
     import functools
 
-    from bci_mi_paradigm.panel.lsl_state import LslStatePublisher
+    from bci_mi_paradigm.recording.lsl_state import LslStatePublisher
 
     release = threading.Event()
 
@@ -1757,7 +1759,7 @@ def _gated_publishers(monkeypatch, *, fail: bool = False):
         return RecordingOutlet(*args, **kwargs)
 
     monkeypatch.setattr(
-        "bci_mi_paradigm.panel.state.LslStatePublisher",
+        "bci_mi_paradigm.app.run_controller.LslStatePublisher",
         functools.partial(LslStatePublisher, outlet_factory=gated),
     )
     return release
@@ -1768,25 +1770,25 @@ def test_the_lsl_card_knows_the_stream_is_being_created(station, monkeypatch) ->
     run_id, view = _locked_run(station, lsl_state=True)
     waiter = _Waiter(view, "streams")
     _wait_for(lambda: station.snapshot()["state"].get("await") == "streams")
-    assert station.lsl_status()["opening"] is False  # still waiting for the click
+    assert station.controller.lsl_status()["opening"] is False  # still waiting for the click
 
     _post(station, "/api/run/streams")
     assert waiter.join() is True
     # Allowed, not open yet: the same locked section that cleared "await" set it.
-    status = station.lsl_status()
+    status = station.controller.lsl_status()
     assert status["opening"] is True and status["streams_open"] is False
     assert station.snapshot()["state"].get("await") is None
 
     opener = threading.Thread(target=view.streams_opened, daemon=True)
     opener.start()
     time.sleep(0.1)
-    assert station.lsl_status()["opening"] is True  # creating, held by the gate
+    assert station.controller.lsl_status()["opening"] is True  # creating, held by the gate
     release.set()
     opener.join(5)
-    status = station.lsl_status()
+    status = station.controller.lsl_status()
     assert status["opening"] is False and status["streams_open"] is True and status["live"] is True
-    station._end_run(run_id, "finished")
-    assert station.lsl_status()["opening"] is False
+    station.controller.finish(run_id, "finished")
+    assert station.controller.lsl_status()["opening"] is False
 
 
 def test_a_failed_creation_ends_the_opening_state(station, monkeypatch) -> None:
@@ -1799,26 +1801,26 @@ def test_a_failed_creation_ends_the_opening_state(station, monkeypatch) -> None:
     assert waiter.join() is True
     with pytest.raises(RuntimeError, match="LSL 状态流创建失败"):
         view.streams_opened()
-    status = station.lsl_status()
+    status = station.controller.lsl_status()
     assert status["opening"] is False and status["streams_open"] is False
     assert "no network interface" in status["error"]
-    station._end_run(run_id, "failed")
+    station.controller.finish(run_id, "failed")
 
 
 def test_no_opening_state_without_a_state_stream(station) -> None:
     run_id, view = _locked_run(station)  # lsl_state off: step 2 is skipped
     assert view.wait_step("streams") is True
-    assert station.lsl_status()["opening"] is False
+    assert station.controller.lsl_status()["opening"] is False
     view.streams_opened()
-    assert station.lsl_status()["opening"] is False
-    station._end_run(run_id, "finished")
+    assert station.controller.lsl_status()["opening"] is False
+    station.controller.finish(run_id, "finished")
 
 
 def test_ctrl_c_right_after_the_publisher_started_closes_it(station, monkeypatch) -> None:
     """Interrupted between start() and the station taking the publisher over."""
     import functools
 
-    from bci_mi_paradigm.panel.lsl_state import LslStatePublisher
+    from bci_mi_paradigm.recording.lsl_state import LslStatePublisher
 
     RecordingOutlet.instances = []
 
@@ -1828,17 +1830,17 @@ def test_ctrl_c_right_after_the_publisher_started_closes_it(station, monkeypatch
             raise KeyboardInterrupt
 
     monkeypatch.setattr(
-        "bci_mi_paradigm.panel.state.LslStatePublisher",
+        "bci_mi_paradigm.app.run_controller.LslStatePublisher",
         functools.partial(InterruptedAfterStart, outlet_factory=RecordingOutlet),
     )
     resolved = station.resolve_edits({"values": {"lsl_state": True}})
     run_id = begin_run(station, resolved, "test")
-    view = SessionView(station, run_id)
+    view = SessionView(station.controller, run_id)
     view.session_locked(FakeRecorder())
     with pytest.raises(KeyboardInterrupt):
         view.streams_opened()
-    assert station._lsl_publisher is None  # never taken over...
-    station._end_run(run_id, "stopped")  # what serve() does on Ctrl+C
+    assert station.controller._lsl_publisher is None  # never taken over...
+    station.controller.finish(run_id, "stopped")  # what serve() does on Ctrl+C
     station.close()  # ...but close() still waits for its outlet
     outlet = RecordingOutlet.instances[0]
     assert outlet.closed and outlet.threads == {"bcimi-lsl-state"}
@@ -1881,7 +1883,7 @@ def test_the_page_sees_a_recorder_connect_while_step_3_waits(station, fake_lsl) 
 
     _post(station, "/api/stop")
     assert waiter.join() is False
-    station._end_run(run_id, "aborted")
+    station.controller.finish(run_id, "aborted")
 
 
 def test_the_end_screen_asks_the_publisher_to_close_under_the_lock(station, fake_lsl) -> None:
@@ -1897,14 +1899,14 @@ def test_the_end_screen_asks_the_publisher_to_close_under_the_lock(station, fake
     original_close = publisher.close
 
     def close(final=None) -> None:
-        closed_under_lock.append(station._cond._is_owned())
+        closed_under_lock.append(station.controller._cond._is_owned())
         original_close(final)
 
     publisher.close = close
-    station._view_update(run_id, phase="done")  # the end screen appears
+    station.controller._view_update(run_id, phase="done")  # the end screen appears
     assert closed_under_lock == [True]
     assert publisher.final is not None and publisher.final["final"] is True
-    station._end_run(run_id, "finished")
+    station.controller.finish(run_id, "finished")
 
 
 def test_a_step_after_an_abort_is_not_announced(station, monkeypatch) -> None:
@@ -1922,7 +1924,7 @@ def test_a_step_after_an_abort_is_not_announced(station, monkeypatch) -> None:
     assert waiter.join() is True
     opener = threading.Thread(target=view.streams_opened, daemon=True)
     opener.start()
-    _wait_for(lambda: station.lsl_status()["opening"])
+    _wait_for(lambda: station.controller.lsl_status()["opening"])
     assert station.request_stop() is True  # 中止 while the stream is being created
     release.set()
     opener.join(5)
@@ -1934,4 +1936,4 @@ def test_a_step_after_an_abort_is_not_announced(station, monkeypatch) -> None:
     assert not any(
         "waiting for the experimenter: paradigm" in line for line in station.panel.logs.since(0)[0]
     )
-    station._end_run(run_id, "aborted")
+    station.controller.finish(run_id, "aborted")

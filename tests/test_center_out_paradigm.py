@@ -24,7 +24,7 @@ from bci_mi_paradigm.core.params import (
     config_params,
 )
 from bci_mi_paradigm.panel import form_groups, form_schema
-from bci_mi_paradigm.panel.stream_meta import state_metadata
+from bci_mi_paradigm.recording.stream_meta import state_metadata
 from bci_mi_paradigm.paradigms import get_paradigm, paradigm_names
 from bci_mi_paradigm.paradigms.center_out.config import CenterOutConfig
 from bci_mi_paradigm.paradigms.center_out.geometry import Field
@@ -241,7 +241,7 @@ def test_panel_start_resolves_center_out_edits() -> None:
     station = make_station("center_out")
     try:
         station.start({"values": {"target_count": 6, "angle_offset_deg": 30.0}})
-        resolved, source, _ = station._next_request()  # noqa: SLF001
+        resolved, source, _ = station.controller.acquire()  # noqa: SLF001
         assert source == "web"
         assert isinstance(resolved.config, CenterOutConfig)
         assert resolved.config.target_count == 6
@@ -274,8 +274,8 @@ def test_run_record_uses_paradigm_progress() -> None:
         assert progress == {
             "blocks": 1, "trials_per_block": 12, "target_count": 4, "ring_radius": 0.6,
         }
-        station._end_run(run_id, "finished", summary={})  # noqa: SLF001
-        record = station._runs[-1]  # noqa: SLF001
+        station.controller.finish(run_id, "finished", summary={})  # noqa: SLF001
+        record = station.snapshot()["runs"][-1]  # noqa: SLF001
         assert record["paradigm"] == "center_out"
         assert record["blocks"] == 1
         assert record["trials_per_block"] == 12
@@ -377,7 +377,7 @@ def test_example_config_round_trips() -> None:
 def test_lsl_snapshot_passes_the_paradigm_target_through() -> None:
     station = make_station("center_out")
     try:
-        station._session["target"] = {  # noqa: SLF001
+        station.controller._session["target"] = {  # noqa: SLF001
             "index": 2,
             "target_index": 3,
             "label": "T4",
@@ -386,7 +386,7 @@ def test_lsl_snapshot_passes_the_paradigm_target_through() -> None:
             "y_px": 100.0,
             "active": True,
         }
-        doc = station.lsl_snapshot()
+        doc = station.controller.lsl_snapshot()
         assert doc["schema"] == "bcimi.state/2"
         meta = state_metadata(
             station.paradigm, station.draft.config, build_device_families(), session_id=""

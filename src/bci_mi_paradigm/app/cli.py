@@ -133,7 +133,9 @@ def _serve(
     locked: bool,
 ) -> int:
     """Start the web control panel and run whatever the page asks for."""
-    from ..panel import Station, start_panel
+    from ..panel import start_panel
+    from .run_loop import RunLoop
+    from .station import Station
 
     config = resolved.config
     station = Station(
@@ -160,14 +162,17 @@ def _serve(
     try:
         if run_now:
             station.request_start(resolved, source="cli")
-        station.serve(
-            lambda run, view: start_session(run, view, reward_catalog=reward_catalog)
-        )
+        RunLoop(
+            station.controller, lambda run, view: start_session(run, view, reward_catalog=reward_catalog),
+            reward_catalog,
+        ).serve()
     finally:
         try:
             station.close()
         finally:
             panel.close()
+        if not station.controller.wait_for_test(timeout=2.0):
+            logger.warning("timed out waiting for the reward self-test")
     return 0
 
 

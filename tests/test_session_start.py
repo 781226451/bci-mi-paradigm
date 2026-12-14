@@ -16,7 +16,7 @@ from bci_mi_paradigm.app.session import allocate_session, start_session
 from bci_mi_paradigm.core.config_io import load_session_config, read_session_config
 from bci_mi_paradigm.core.config_resolve import Layer, resolve
 from bci_mi_paradigm.core.monitor import NullMonitor
-from bci_mi_paradigm.panel.state import SessionView
+from bci_mi_paradigm.app.run_controller import SessionView
 from bci_mi_paradigm.paradigms.web_grid.paradigm import WebGridParadigm
 
 CLEAN = {"branch": "dev", "commit": "abc1234", "commit_short": "abc1234",

@@ -173,7 +173,7 @@ def test_the_panel_never_logs_while_holding_its_lock() -> None:
     while holding the Station lock would stall every thread waiting for it.
     """
     offenders = []
-    for path in sorted((PACKAGE_ROOT / "panel").glob("*.py")):
+    for path in sorted(path for layer in ("app", "panel") for path in (PACKAGE_ROOT / layer).glob("*.py")):
         tree = ast.parse(path.read_text(encoding="utf-8"))
         for node in ast.walk(tree):
             if not isinstance(node, ast.With):
