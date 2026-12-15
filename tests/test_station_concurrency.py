@@ -211,6 +211,27 @@ def test_pending_cancel_and_late_commands_are_bound_to_run_id():
     finally:
         station.close()
 
+
+@pytest.mark.parametrize("paradigm", ["web_grid", "center_out"])
+def test_stop_reaches_the_run_on_the_end_screen(paradigm):
+    station = make_station(paradigm)
+    try:
+        run_id = station.start({}, manual=False)["run_id"]
+        request, view = station.controller.acquire()
+        assert not request.resolved.config.auto_exit
+        assert view.enter()
+
+        # The runner has reported completion and is still waiting on the end screen.
+        view.complete(state={"phase": "done"})
+        assert station.snapshot()["state"]["phase"] == "done"
+        assert not view.stop_requested
+
+        assert station.stop(run_id)
+        assert view.stop_requested
+    finally:
+        station.close()
+
+
 def test_late_producer_cannot_write_to_another_run():
     station = make_station()
     try:
