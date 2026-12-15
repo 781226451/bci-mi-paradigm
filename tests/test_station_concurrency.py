@@ -228,6 +228,15 @@ def test_stop_reaches_the_run_on_the_end_screen(paradigm):
 
         assert station.stop(run_id)
         assert view.stop_requested
+
+        # Leaving the end screen keeps the outcome that was already sealed.
+        finish_run(station, run_id, "finished")
+        snapshot = station.snapshot()
+        assert snapshot["status"] == "idle"
+        assert snapshot["outcome"] == "finished"
+        assert snapshot["runs"][0]["status"] == "finished"
+        with pytest.raises(RuntimeError):
+            station.stop(run_id)
     finally:
         station.close()
 

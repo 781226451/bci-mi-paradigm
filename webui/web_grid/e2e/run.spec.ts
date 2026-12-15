@@ -90,6 +90,53 @@ test("a short demo run completes and fills the tables", async ({ page }) => {
   expect(Math.abs(bps - state.metrics.block_bps)).toBeLessThan(0.05);
 });
 
+test("中止 on the end screen releases it and keeps the run finished", async ({ page, request }) => {
+  await page.goto("/");
+
+  await choose(page, "input", "demo");
+  await numberInput(page, "blocks", "1");
+  await numberInput(page, "trials", "3");
+  await numberInput(page, "countdown_seconds", "0");
+  await numberInput(page, "iti", "0.1");
+  await toggle(page, "fullscreen", false);
+  await toggle(page, "auto_exit", false);
+  await choose(page, "reward", "test");
+
+  await page.getByRole("button", { name: "启动实验" }).click();
+  const enter = page.getByRole("button", { name: "进入范式" });
+  await enter.click();
+  await expect(enter).toHaveCount(0);
+
+  // The demo finishes its trials and the end screen then waits: without
+  // auto-exit and with no button on the demo source, only the experimenter
+  // can leave it.
+  await expect(page.locator('[data-kpi="命中"] .value')).toHaveText("3", { timeout: 60_000 });
+  const state = async () => (await request.get("/api/state")).json();
+  await expect.poll(async () => (await state()).outcome, { timeout: 30_000 }).toBe("finished");
+  await page.waitForTimeout(3_000); // longer than the 2.5 s auto-exit delay
+  const held = await state();
+  expect(held.status).toBe("running");
+  expect(held.state.phase).toBe("done");
+  await expect(page.locator(".n-tag", { hasText: "收尾中" })).toBeVisible();
+
+  // 中止 stays available on the end screen and only releases it.
+  const stop = page.getByRole("button", { name: "中止" });
+  await expect(stop).toBeEnabled();
+  await stop.click();
+  await expect(page.locator(".n-alert.msg")).toContainText("已请求关闭结束画面");
+  await expect(page.getByRole("button", { name: "启动实验" })).toBeEnabled({ timeout: 30_000 });
+
+  // The outcome sealed before the stop is kept: the run is finished, not aborted.
+  const ended = await state();
+  expect(ended.status).toBe("idle");
+  expect(ended.outcome).toBe("finished");
+  const run = ended.runs.find((item: { run_id: string }) => item.run_id === held.run_id);
+  expect(run.status).toBe("finished");
+  await expect(page.locator(".n-tag", { hasText: "已结束" })).toBeVisible();
+  const history = page.locator(".n-card", { hasText: "历史运行" });
+  await expect(history.locator("table tbody tr").first()).toContainText("完成");
+});
+
 test("a rejected start keeps the form usable and shows the error", async ({ page }) => {
   await page.route("**/api/start", (route) =>
     route.fulfill({

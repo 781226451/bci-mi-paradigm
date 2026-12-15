@@ -23,7 +23,7 @@ import { serverNow, station } from "@/stores/station";
 const busy = computed(() => isBusy());
 const idle = computed(() => station.connected && form.control && !busy.value && form.loaded && !form.starting);
 const canStart = computed(() => idle.value);
-const canStop = computed(() => form.control && ["pending", "starting", "running"].includes(station.status) && !station.outcome);
+const canStop = computed(() => form.control && ["pending", "starting", "running"].includes(station.status));
 // Import and reset rewrite the server draft: not in replay mode.
 const canEditDraft = computed(() => idle.value && !form.locked && !form.working);
 const canExport = computed(() => form.loaded && !form.working);

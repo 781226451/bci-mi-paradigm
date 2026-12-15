@@ -93,8 +93,9 @@ class RunController:
     def stop(self, run_id: str) -> bool:
         with self._cond:
             run = self._active(run_id)
-            if run is None or run.sealed:
+            if run is None:
                 raise RuntimeError("此实验已结束或已切换")
+            # A sealed run may still hold the end screen; the stop only releases it.
             self._stop_run(run)
             return True
 

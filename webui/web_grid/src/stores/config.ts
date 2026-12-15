@@ -641,10 +641,12 @@ export async function enterParadigm(runId: string): Promise<boolean> {
 export async function stopRun(): Promise<void> {
   const runId = station.runId;
   if (!runId) return;
+  // A run with an outcome is only waiting on its end screen; stopping just releases it.
+  const ended = Boolean(station.outcome);
   clearError();
   try {
     const data = await postJson<{ stopping?: boolean }>("/api/stop", { run_id: runId });
-    form.message = data.stopping ? "已请求中止（等同按 Esc）" : "当前没有运行中的实验";
+    form.message = !data.stopping ? "当前没有运行中的实验" : ended ? "已请求关闭结束画面" : "已请求中止（等同按 Esc）";
   } catch (err) {
     fail("中止失败：", err);
   }
