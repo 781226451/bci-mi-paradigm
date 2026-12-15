@@ -10,11 +10,13 @@ const rows = computed(() => [...station.runs].reverse());
 function outcome(run: (typeof station.runs)[number]): string {
   if (["aborted", "cancelled", "stopped"].includes(run.status)) return "中止";
   if (run.status === "failed") return "出错";
-  return "完成";
+  // The sealed outcome is kept when cleaning up afterwards failed; the error is shown beside it.
+  return run.error ? "完成（有错误）" : "完成";
 }
 
 function outcomeClass(run: (typeof station.runs)[number]): string {
-  return ["aborted", "cancelled", "stopped"].includes(run.status) || run.status === "failed" ? "bad" : "ok";
+  if (["aborted", "cancelled", "stopped"].includes(run.status) || run.status === "failed") return "bad";
+  return run.error ? "warn" : "ok";
 }
 </script>
 
@@ -40,7 +42,7 @@ function outcomeClass(run: (typeof station.runs)[number]): string {
         <td>{{ run.plan.rows }} × {{ run.plan.cols }}</td>
         <td>{{ run.metrics.hits ?? "–" }} / {{ run.metrics.attempts ?? "–" }}</td>
         <td>{{ fmt(run.metrics.bps) }}</td>
-        <td :class="outcomeClass(run)">{{ outcome(run) }}</td>
+        <td :class="outcomeClass(run)" :title="run.error ?? undefined">{{ outcome(run) }}</td>
         <td>
           <a
             v-if="run.data_dir"
@@ -66,6 +68,7 @@ function outcomeClass(run: (typeof station.runs)[number]): string {
 
 .ok { color: var(--green); }
 .bad { color: var(--red); }
+.warn { color: var(--orange); }
 .download { color: var(--blue); text-decoration: none; }
 .download:hover { text-decoration: underline; }
 .none { color: var(--muted); }

@@ -22,12 +22,21 @@ import LogPanel from "@/components/LogPanel.vue";
 import ProgressCard from "@/components/ProgressCard.vue";
 import RtChart from "@/components/RtChart.vue";
 import TrialTable from "@/components/TrialTable.vue";
-import { fmt, phaseLabel } from "@/lib/format";
+import { fmt, PHASE_LABELS, phaseLabel } from "@/lib/format";
 import { describeDevice, form } from "@/stores/config";
 import { connect, disconnect, station } from "@/stores/station";
 
+const ABORTED = ["aborted", "cancelled", "stopped"];
+
 const cfg = computed(() => station.config ?? {});
 const phase = computed(() => {
+  // "finishing": the outcome is sealed and the paradigm is cleaning up or holding
+  // its end screen.  The sealed outcome tells the experimenter which one it is.
+  if (station.status === "finishing") {
+    if (station.outcome === "failed") return "运行失败，收尾中…";
+    if (ABORTED.includes(station.outcome ?? "")) return PHASE_LABELS.stopping;
+    return PHASE_LABELS.finishing;
+  }
   if (station.status === "idle" && station.outcome) {
     if (station.outcome === "finished") return "已结束";
     if (station.outcome === "failed") return "运行失败";
@@ -49,7 +58,11 @@ watch(
       return;
     }
     lastError = error;
-    message.error(`实验启动/运行失败：${error}`, {
+    // A finished run keeps its outcome when cleaning up afterwards failed.
+    const notice = station.outcome === "finished"
+      ? `实验已完成，但收尾出错：${error}`
+      : `实验启动/运行失败：${error}`;
+    message.error(notice, {
       duration: 8000,
       closable: true,
     });
@@ -57,10 +70,9 @@ watch(
 );
 
 const tagType = computed(() => {
-  const value = String(station.state.phase ?? "");
   if (station.status === "idle") return "default";
-  if (value === "done" || value === "finished") return "info";
-  if (station.outcome === "aborted") return "error";
+  if (station.outcome === "failed" || ABORTED.includes(station.outcome ?? "")) return "error";
+  if (station.status === "finishing") return "info";
   return "success";
 });
 

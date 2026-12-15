@@ -48,9 +48,6 @@ export function phaseLabel(
   if (phase === "ready" && lslLive) {
     return "LSL 已就绪";
   }
-  if (phase === "done" && status === "running") {
-    return PHASE_LABELS.finishing;
-  }
   if (!phase) {
     return status === "idle" ? PHASE_LABELS.idle : status;
   }

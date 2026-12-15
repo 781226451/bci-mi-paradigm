@@ -115,7 +115,7 @@ test("中止 on the end screen releases it and keeps the run finished", async ({
   await expect.poll(async () => (await state()).outcome, { timeout: 30_000 }).toBe("finished");
   await page.waitForTimeout(3_000); // longer than the 2.5 s auto-exit delay
   const held = await state();
-  expect(held.status).toBe("running");
+  expect(held.status).toBe("finishing");
   expect(held.state.phase).toBe("done");
   await expect(page.locator(".n-tag", { hasText: "收尾中" })).toBeVisible();
 

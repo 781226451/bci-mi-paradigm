@@ -156,7 +156,9 @@ flowchart TD
 | `pending` | 取消 | `idle` | 撤销请求并记一次取消，尚未分配会话目录 |
 | `starting` | 进入范式 | `running` | 再次检查停止信号，清空等待步骤 |
 | `starting` 或 `running` | 中止 | `stopping` | 设置停止信号并唤醒等待者，保持运行资格 |
-| `starting`、`running` 或 `stopping` | 成功、失败或中止收尾完成 | `idle` | 写一次历史，清除当前运行，允许下一次启动 |
+| `starting`、`running` 或 `stopping` | 结果写定（结束页 `complete`、启动或运行出错、中止后收尾） | `finishing` | 在同一临界区写定结果、冻结并发出最终样本、清空闸门。`stopping` 中写定的结果记为 `aborted` |
+| `finishing` | 中止 | `finishing` | 只设置停止信号，让范式离开结束页。结果保持不变 |
+| `starting`、`running`、`stopping` 或 `finishing` | 会话退出 | `idle` | 写一次历史，保留本轮快照，允许下一次启动。开始前已收到中止时可不经过 `finishing` |
 | `idle` | 获得自检独占权 | `testing` | 与任何启动请求、其他自检互斥 |
 | `testing` | 自检完成或出错 | `idle` | 在 `finally` 中释放占用，记录设备结果 |
 | 任意状态 | 关闭 | `closed` | 先标记关闭中并拒绝新任务，取消排队、唤醒闸门、请求中止，资源收尾后进入终态 |
@@ -164,6 +166,8 @@ flowchart TD
 `run_id` 采用服务端生成的 UUID 字符串，覆盖请求受理至收尾，避免进程重启后的旧请求误命中新运行。`session_id` 沿用会话目录分配规则，锁定成功后可用。两者分别承担控制身份和实验数据身份。
 
 控制状态与范式阶段分开。启动期间通过 `startup` 暴露 `locked`、`opening`、`ready`、`entering` 等信息。范式接管后在 `state.phase` 中自由定义倒计时、回中、想象等阶段。结束页出现时即可封存最终样本，主线程完成清理后才释放运行资格。
+
+结果是否写定只由状态表达：运行期间 `outcome` 非空当且仅当处于 `finishing`。写定的结果不再改变，历史记录与 LSL 最终样本一致。写定后收尾阶段出现的错误（例如关闭奖励设备失败）只记入 `error`，历史状态保持原结果，面板显示“完成（有错误）”。`finishing` 拒绝范式上报、启动确认和 LSL 周期样本，因此不会产生比最终样本更新的数据。面板据此判断收尾，不依赖范式私有的 `state.phase`，标签由 `outcome` 决定：`aborted` 显示“正在中止”，`failed` 显示“运行失败，收尾中…”，其余显示“收尾中…”。回到 `idle` 后保留本轮的 `run_id` 和 `outcome`，用于显示上一轮结果。`testing` 表示奖励设备被自检占用，不属于运行生命周期；关闭中由独立的 `closing` 标志表示，资源释放后进入 `closed`。
 
 自检在 HTTP 线程中执行，单次耗时有上限。关闭时如果处于 `testing`，应用入口在限定时间内等待自检释放设备，超时后记录告警并继续关闭。
 

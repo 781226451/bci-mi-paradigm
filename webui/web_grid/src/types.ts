@@ -43,7 +43,7 @@ export interface ExperimentConfigView {
   [key: string]: unknown;
 }
 
-export type StationStatus = "idle" | "pending" | "starting" | "running" | "stopping" | "testing" | "closed";
+export type StationStatus = "idle" | "pending" | "starting" | "running" | "stopping" | "finishing" | "testing" | "closed";
 
 export interface StartupState {
   phase: string;

@@ -58,7 +58,6 @@ class RunState:
     trials: list[dict[str, Any]] = field(default_factory=list)
     blocks: list[dict[str, Any]] = field(default_factory=list)
     publisher: StateStream | None = None
-    sealed: bool = False
     outcome: str | None = None
     error: str | None = None
     lsl_error: str | None = None

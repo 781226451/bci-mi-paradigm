@@ -641,8 +641,8 @@ export async function enterParadigm(runId: string): Promise<boolean> {
 export async function stopRun(): Promise<void> {
   const runId = station.runId;
   if (!runId) return;
-  // A run with an outcome is only waiting on its end screen; stopping just releases it.
-  const ended = Boolean(station.outcome);
+  // A finishing run has its outcome sealed: stopping only releases its end screen.
+  const ended = station.status === "finishing";
   clearError();
   try {
     const data = await postJson<{ stopping?: boolean }>("/api/stop", { run_id: runId });

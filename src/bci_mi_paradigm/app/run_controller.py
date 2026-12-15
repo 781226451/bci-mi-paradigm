@@ -28,6 +28,17 @@ class RunOutcome:
     metrics: Mapping[str, Any] = field(default_factory=dict)
 
 
+# Lifecycle (docs/station-refactor.md, 4.1):
+#   idle -> pending -> starting -> running
+#   starting/running --stop--> stopping
+#   starting/running/stopping --seal--> finishing   (outcome sealed, paradigm cleaning up)
+#   finishing --stop--> finishing                   (only releases the end screen)
+#   any active state --finish--> idle (closed while closing)
+#   idle <-> testing (reward self-test), idle --close--> closed
+ACTIVE = ("pending", "starting", "running", "stopping", "finishing")
+REPORTING = ("running", "stopping")
+
+
 class RunController:
     def __init__(self, draft: ConfigDraft) -> None:
         self._draft = draft
@@ -35,7 +46,7 @@ class RunController:
         self._version = 0
         self._status = "idle"
         self._closing = False
-        self._run: RunState | None = None  # retained as a snapshot after finishing
+        self._run: RunState | None = None  # kept after the run ends: idle shows its outcome
         self._runs: deque[dict[str, Any]] = deque(maxlen=50)
         self._reward_error: str | None = None
 
@@ -44,10 +55,14 @@ class RunController:
         self._cond.notify_all()
 
     def _active(self, run_id: str) -> RunState | None:
-        if self._status in ("pending", "starting", "running", "stopping"):
+        if self._status in ACTIVE:
             if self._run is not None and self._run.request.run_id == run_id:
                 return self._run
         return None
+
+    def _unsealed(self, run_id: str) -> RunState | None:
+        """The active run while its outcome is still open (not yet ``finishing``)."""
+        return None if self._status == "finishing" else self._active(run_id)
 
     def _available(self) -> None:
         if self._closing or self._status != "idle":
@@ -95,7 +110,6 @@ class RunController:
             run = self._active(run_id)
             if run is None:
                 raise RuntimeError("此实验已结束或已切换")
-            # A sealed run may still hold the end screen; the stop only releases it.
             self._stop_run(run)
             return True
 
@@ -104,6 +118,9 @@ class RunController:
         run.gate.clear()
         if self._status == "pending":
             self._finish(run, RunOutcome("cancelled"))
+        elif self._status == "finishing":
+            # The outcome is sealed: the stop only lets the paradigm leave its end screen.
+            self._bump()
         else:
             self._status = "stopping"
             self._bump()
@@ -111,13 +128,13 @@ class RunController:
     def _can_start(self, run: RunState | None) -> bool:
         return (
             run is not None and self._status == "starting"
-            and not self._closing and not run.stop.is_set() and not run.sealed
+            and not self._closing and not run.stop.is_set()
         )
 
     def session_locked(self, run_id: str, session_id: str, data_dir: str) -> None:
         with self._cond:
-            run = self._active(run_id)
-            if run is not None and not run.sealed:
+            run = self._unsealed(run_id)
+            if run is not None:
                 run.session_id, run.data_dir = session_id, data_dir
                 if self._can_start(run):
                     run.gate.phase = "locked"
@@ -173,8 +190,8 @@ class RunController:
 
     def stream_failed(self, run_id: str, error: str) -> None:
         with self._cond:
-            run = self._active(run_id)
-            if run is not None and not run.sealed:
+            run = self._unsealed(run_id)
+            if run is not None:
                 run.lsl_error = error
                 self._bump()
 
@@ -214,7 +231,7 @@ class RunController:
             validate_value((trial, blocks, updates))
         with self._cond:
             run = self._active(run_id)
-            if run is None or run.sealed or self._status not in ("running", "stopping"):
+            if run is None or self._status not in REPORTING:
                 return
             changed = False
             for target, update in zip((run.state, run.progress, run.metrics), updates):
@@ -231,26 +248,27 @@ class RunController:
                 self._bump()
 
     def _seal(self, run: RunState, outcome: str, error: str | None = None) -> None:
-        if run.sealed:
+        """Fix the outcome and publish the final sample; the run enters ``finishing``."""
+        if run.outcome is not None:
             return
-        run.sealed = True
         run.outcome = outcome
         run.error = error
         run.gate.clear()
+        self._status = "finishing"
         if run.publisher is not None:
             run.publisher.close(run.sample(outcome, final=True))
 
     def seal(self, run_id: str, outcome: str, error: str | None) -> None:
         with self._cond:
-            run = self._active(run_id)
-            if run is not None and not run.sealed:
+            run = self._unsealed(run_id)
+            if run is not None:
                 self._seal(run, outcome, error)
                 self._bump()
 
     def lsl_snapshot(self, run_id: str) -> dict[str, Any] | None:
         with self._cond:
-            run = self._active(run_id)
-            if run is None or run.sealed or run.publisher is None:
+            run = self._unsealed(run_id)
+            if run is None or run.publisher is None:
                 return None
             return run.sample(self._status, final=False)
 
@@ -263,16 +281,24 @@ class RunController:
                 self._finish(run, outcome)
 
     def _finish(self, run: RunState, outcome: RunOutcome) -> None:
-        status = outcome.status
-        if status == "finished" and (run.outcome == "aborted" or (run.stop.is_set() and not run.sealed)):
-            status = "aborted"
-        self._seal(run, status, outcome.error)
-        run.outcome, run.error = status, outcome.error
+        if run.outcome is None:
+            # A stop requested before the outcome was sealed aborts the run; one on the
+            # end screen (``finishing``) only released it.
+            status = outcome.status
+            if status == "finished" and run.stop.is_set():
+                status = "aborted"
+            self._seal(run, status, outcome.error)
+        # The sealed outcome is final, matching the LSL final sample.  An error raised
+        # while cleaning up after it is recorded beside the outcome.
+        status = run.outcome
+        assert status is not None
+        errors = [error for error in (run.error, outcome.error) if error]
+        run.error = "; ".join(dict.fromkeys(errors)) or None
         self._runs.append({
             "run_id": run.request.run_id, "status": status, "subject": run.request.resolved.config.subject,
             "paradigm": run.request.resolved.paradigm.name, "session_id": run.session_id,
             "data_dir": run.data_dir, "started": run.started, "finished": time.time(),
-            "error": outcome.error, "duration_s": outcome.duration_s,
+            "error": run.error, "duration_s": outcome.duration_s,
             "plan": run.request.plan, "metrics": dict(outcome.metrics),
         })
         self._status = "closed" if self._closing else "idle"
@@ -287,7 +313,7 @@ class RunController:
     def snapshot(self, trials_from: TrialCursor | None = None) -> dict[str, Any]:
         with self._cond:
             run = self._run
-            active = self._status in ("pending", "starting", "running", "stopping")
+            active = self._status in ACTIVE
             config = run.request.resolved.config if active and run else self._draft.current.config
             run_id = run.request.run_id if run else None
             offset = 0
@@ -295,7 +321,7 @@ class RunController:
                 offset = min(max(0, trials_from[1]), len(run.trials))
             status = self._status
             startup = run.gate.snapshot() if run else StartupGate(phase="idle").snapshot()
-            live = bool(run and run.publisher and not run.sealed)
+            live = bool(run and run.publisher and active and self._status != "finishing")
             publisher = run.publisher if run else None
             lsl_error = run.lsl_error if run else None
             reward_error = self._reward_error
@@ -339,7 +365,7 @@ class RunController:
             if self._status == "idle":
                 self._status = "closed"
                 self._bump()
-            elif self._run is not None and self._status in ("pending", "starting", "running", "stopping"):
+            elif self._run is not None and self._status in ACTIVE:
                 self._stop_run(self._run)
             else:
                 self._bump()
