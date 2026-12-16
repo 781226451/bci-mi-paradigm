@@ -68,9 +68,13 @@ $env:BCIMI_WEBGRID_LAN_NETWORK = '192.168.0.0/24'
 uv run webgrid --dashboard --dashboard-host 0.0.0.0
 ```
 
-启用后，该网段内的电脑可以直接访问页面、只读实验状态和 WHEP，无需登录。实验操作继续从 A 的本机入口执行。
+启用后，该网段内的电脑可以直接访问页面、只读实验状态和 WHEP，无需登录。
 B 的地址只要仍在该网段内，DHCP 换址就不影响访问。WebGrid 把播放信令转发给本机 MediaMTX，浏览器直接连接
 MediaMTX 的媒体端口 `8189/udp`。页面和状态走明文 HTTP，适合受信任的实验室局域网。
+
+如需让该网段内的所有电脑都能改参数、启动和中止实验，在同一个终端执行
+`$env:BCIMI_WEBGRID_LAN_CONTROL = '1'`，再启动 WebGrid。已经运行的 WebGrid 需重启。
+开启后，该网段内的电脑无需登录即可控制实验。将开关设为 `0` 并重启可恢复只读。
 
 如果 MediaMTX 另外提供了低码率预览流，可设置 `BCIMI_WEBGRID_LAN_WHEP_PATH`（例如
 `/media/camera-local/40159941-preview/whep`），让局域网观看端使用预览流。A 本机仍使用
