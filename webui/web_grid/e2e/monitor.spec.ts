@@ -17,7 +17,8 @@ test("shows the monitor card at the top of the right column even without a playb
   const monitor = page.getByRole("region", { name: "实时监控" });
   await expect(monitor).toBeVisible();
   await expect(page.locator("main > .right > :first-child")).toHaveAttribute("aria-label", "实时监控");
-  await expect(monitor.getByRole("status")).toHaveText("未配置监控播放地址");
+  await expect(monitor.getByRole("status")).toHaveText("尚未开启摄像头预览");
+  await expect(monitor.getByText("查询摄像头", { exact: false })).toBeVisible();
   await expect(monitor.getByRole("button", { name: "开始观看" })).toBeDisabled();
 });
 

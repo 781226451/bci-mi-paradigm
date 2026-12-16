@@ -46,6 +46,7 @@ interface ConfigStore {
   locked: boolean;
   replayOf: { session_id: string | null; path: string } | null;
   control: boolean;
+  capabilities: { video_preview: boolean };
   serialPorts: SerialPortInfo[];
   error: string;
   /** Field path the last error refers to (``rows``, ``reward_devices.serial.pin``). */
@@ -70,6 +71,7 @@ export const form = reactive<ConfigStore>({
   locked: false,
   replayOf: null,
   control: true,
+  capabilities: { video_preview: false },
   serialPorts: [],
   error: "",
   errorField: "",
@@ -423,6 +425,7 @@ function applyConfig(data: ConfigPayload): void {
   form.locked = data.locked;
   form.replayOf = data.replay_of;
   form.control = data.control;
+  form.capabilities = { video_preview: data.capabilities?.video_preview === true };
   form.serialPorts = data.options?.serial_ports ?? [];
   form.loaded = true;
 }

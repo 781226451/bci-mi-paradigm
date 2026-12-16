@@ -113,11 +113,181 @@ test.describe("control panel shell", () => {
 
     await numberInput(page, "blocks", "2");
     await toggle(page, "auto_exit", true);
-    expect(await start(page, bodies)).toEqual({ values: { blocks: 2, auto_exit: true } });
+    const videoCamera = page.locator('[data-group="会话"] [data-field=video_camera_serial] input');
+    await videoCamera.fill("40159941");
+    await toggle(page, "record_video", true);
+    expect(await start(page, bodies)).toEqual({
+      values: {
+        blocks: 2,
+        auto_exit: true,
+        video_camera_serial: "40159941",
+        record_video: true,
+      },
+    });
 
     await numberInput(page, "blocks", "1");
     await toggle(page, "auto_exit", false);
+    await toggle(page, "record_video", false);
+    await videoCamera.clear();
     expect(await start(page, bodies)).toEqual({});
+  });
+
+  test("recording video without choosing a camera is rejected", async ({ page }) => {
+    await page.goto("/");
+    await toggle(page, "record_video", true);
+    await page.getByRole("button", { name: "启动实验" }).click();
+
+    await expect(page.locator(".n-alert.msg")).toContainText("保存范式视频");
+    await expect(
+      page.locator("[data-field=video_camera_serial] .n-form-item-blank--error"),
+    ).toHaveCount(1);
+    await expect(page.getByRole("button", { name: "启动实验" })).toBeEnabled();
+  });
+
+  test("queries cameras and opens the selected camera for preview", async ({ page }) => {
+    let previewPath: string | null = null;
+    const opened: Array<{ serial?: string }> = [];
+    await page.route("**/api/cameras", (route) =>
+      route.fulfill({
+        json: {
+          cameras: [
+            {
+              serial: "40159941",
+              name: "Basler acA720-520uc (40159941) · USB3",
+              model: "acA720-520uc",
+              transport: "U3V",
+              usb_port: "3.2",
+              connected: true,
+              open: true,
+              recording: null,
+              webrtc: null,
+            },
+            {
+              serial: "40159942",
+              name: "Basler acA720-520uc (40159942) · USB3",
+              model: "acA720-520uc",
+              transport: "U3V",
+              usb_port: "3.3",
+              connected: true,
+              open: false,
+              recording: null,
+              webrtc: null,
+            },
+            {
+              serial: "40159943",
+              name: "未连接的相机",
+              connected: false,
+              open: false,
+              recording: null,
+              webrtc: null,
+            },
+            {
+              serial: "40159944",
+              name: "正在录制的相机",
+              connected: true,
+              open: true,
+              recording: { path: "C:\\tmp\\busy.mp4", duration_s: 3 },
+              webrtc: null,
+            },
+          ],
+        },
+      }),
+    );
+    if (PARADIGM.videoPreview) {
+      await page.route("**/api/monitor", (route) =>
+        route.fulfill({ json: { whep_path: previewPath } }),
+      );
+      await page.route("**/api/video/open", async (route) => {
+        const body = route.request().postDataJSON() as { serial?: string };
+        opened.push(body);
+        if (body.serial !== "40159942") {
+          await route.fulfill({ status: 400, json: { error: "unexpected camera" } });
+          return;
+        }
+        previewPath = "/media/camera-local/40159942/whep";
+        await route.fulfill({ json: { serial: "40159942", whep_path: previewPath } });
+      });
+    }
+    await page.goto("/");
+    const field = page.locator('[data-group="会话"] [data-field=video_camera_serial]');
+    const recordVideo = page.locator('[data-field=record_video] .n-switch');
+    await expect(field.locator("input")).toHaveValue("");
+    await expect(recordVideo).toHaveAttribute("aria-checked", "false");
+    await field.locator("[data-action=query-cameras]").click();
+
+    await expect(page.locator('[data-camera-serial="40159941"]')).toContainText("Basler acA720-520uc");
+    await expect(
+      page.locator('[data-camera-serial="40159943"] [data-action="select-camera"]'),
+    ).toBeDisabled();
+    await expect(
+      page.locator('[data-camera-serial="40159944"] [data-action="select-camera"]'),
+    ).toBeDisabled();
+    const select = page.locator('[data-camera-serial="40159942"] [data-action="select-camera"]');
+    await expect(select).toHaveText(PARADIGM.videoPreview ? "开启并预览" : "选择");
+    const whepRequest = PARADIGM.videoPreview
+      ? page.waitForRequest((request) => request.url().includes("/media/camera-local/40159942/whep"))
+      : null;
+    await select.click();
+
+    await expect(field.locator("input")).toHaveValue("40159942");
+    await expect(field.locator(".source")).toHaveText("WebUI");
+    await expect(page.locator('[data-camera-serial="40159942"]')).toHaveCount(0);
+    // Opening a camera for preview must not opt into recording.
+    await expect(recordVideo).toHaveAttribute("aria-checked", "false");
+    if (PARADIGM.videoPreview) {
+      expect(opened).toEqual([{ serial: "40159942" }]);
+      await expect(page.getByRole("button", { name: "停止观看" })).toBeVisible();
+      await whepRequest;
+    } else {
+      expect(opened).toEqual([]);
+    }
+  });
+
+  test("a camera open failure stays in the dialog", async ({ page }) => {
+    test.skip(!PARADIGM.videoPreview, "camera preview is only available in the WebGrid console");
+    await page.route("**/api/cameras", (route) =>
+      route.fulfill({
+        json: {
+          cameras: [
+            {
+              serial: "40159941",
+              name: "Basler acA720-520uc (40159941) · USB3",
+              connected: true,
+              open: false,
+              recording: null,
+              webrtc: null,
+            },
+          ],
+        },
+      }),
+    );
+    await page.route("**/api/video/open", (route) =>
+      route.fulfill({
+        status: 502,
+        json: { error: "camera-service 返回 HTTP 409：相机正被其他程序使用" },
+      }),
+    );
+    await page.goto("/");
+    const field = page.locator('[data-group="会话"] [data-field=video_camera_serial]');
+    await field.locator("[data-action=query-cameras]").click();
+    await page.locator('[data-camera-serial="40159941"] [data-action="select-camera"]').click();
+
+    await expect(page.locator("[data-camera-open-error]")).toContainText("相机正被其他程序使用");
+    await expect(page.locator('[data-camera-serial="40159941"]')).toBeVisible();
+    await expect(field.locator("input")).toHaveValue("");
+  });
+
+  test("a camera query failure is shown in the dialog", async ({ page }) => {
+    await page.route("**/api/cameras", (route) =>
+      route.fulfill({
+        status: 503,
+        json: { error: "无法连接 camera-service：请确认服务正在运行（默认地址 127.0.0.1:8090）" },
+      }),
+    );
+    await page.goto("/");
+    await page.locator("[data-field=video_camera_serial] [data-action=query-cameras]").click();
+    await expect(page.locator("[data-camera-error]")).toContainText("无法连接 camera-service");
+    await expect(page.locator("[data-action=refresh-cameras]")).toBeEnabled();
   });
 
   test("a rejected value marks the field and keeps the form usable", async ({ page }) => {

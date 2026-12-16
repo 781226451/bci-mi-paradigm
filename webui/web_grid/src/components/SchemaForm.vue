@@ -5,6 +5,7 @@ import { computed } from "vue";
 import DeviceDialog from "@/components/DeviceDialog.vue";
 import SchemaField from "@/components/SchemaField.vue";
 import SourceBadge from "@/components/SourceBadge.vue";
+import VideoCameraField from "@/video/VideoCameraField.vue";
 import {
   effectiveField,
   fieldDisabled,
@@ -51,7 +52,14 @@ function optionLabels(family: string | undefined): Record<string, string> | unde
             <span v-if="field.hint" class="hint">{{ field.hint }}</span>
           </template>
 
+          <VideoCameraField
+            v-if="field.lookup === 'camera'"
+            :model-value="fieldValue(field.name)"
+            :disabled="fieldDisabled(field.name)"
+            @update:model-value="setValue(field.name, $event)"
+          />
           <SchemaField
+            v-else
             :field="field"
             :model-value="fieldValue(field.name)"
             :disabled="fieldDisabled(field.name)"

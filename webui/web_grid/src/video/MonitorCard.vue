@@ -1,12 +1,15 @@
 <script setup lang="ts">
 import { NButton, NCard } from "naive-ui";
-import { onBeforeUnmount, onMounted, ref } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 
 import type MediaMTXReader from "@/lib/mediamtx/reader.js";
+import { form } from "@/stores/config";
+import { fetchMonitorPath } from "@/video/api";
+import { setPreviewPath, videoPreview } from "@/video/state";
 
 const statusText = {
   loading: "正在读取监控配置…",
-  unconfigured: "未配置监控播放地址",
+  unconfigured: "尚未开启摄像头预览",
   configError: "无法读取监控配置",
   idle: "点击开始观看",
   connecting: "正在连接监控服务…",
@@ -20,18 +23,20 @@ const statusText = {
 const retryDelays = [1000, 2000, 4000];
 const connectionTimeout = 10000;
 const stalledAfter = 5000;
+const pathPollInterval = 3000;
 
-const path = ref<string | null>(null);
+const path = computed(() => videoPreview.path);
 const video = ref<HTMLVideoElement | null>(null);
 const status = ref<keyof typeof statusText>("loading");
 const watching = ref(false);
-const configRequest = new AbortController();
 let reader: MediaMTXReader | null = null;
 let attempt = 0;
 let retries = 0;
 let timer: number | undefined;
 let frameCallback: number | undefined;
 let lastFrame = 0;
+let pollTimer: number | undefined;
+let polling = false;
 
 function closeAttempt(): void {
   ++attempt;
@@ -146,35 +151,72 @@ function onPlaying(): void {
   if (watching.value && element?.srcObject && !element.requestVideoFrameCallback) markPlaying();
 }
 
-function onVisibilityChange(): void {
-  lastFrame = performance.now();
+async function refreshFromServer(): Promise<void> {
+  if (polling) return;
+  polling = true;
+  const tokenAtStart = videoPreview.startToken;
+  try {
+    const next = await fetchMonitorPath();
+    // An explicit "open camera" while this request was in flight owns the path.
+    if (videoPreview.startToken !== tokenAtStart) return;
+    if (next !== videoPreview.path) setPreviewPath(next);
+    else if (next === null && status.value === "configError") status.value = "unconfigured";
+  } catch {
+    // A transient polling failure keeps the current stream and retries later.
+  } finally {
+    polling = false;
+  }
 }
 
-onMounted(async () => {
-  window.addEventListener("pagehide", stop);
-  document.addEventListener("visibilitychange", onVisibilityChange);
+async function initializeMonitor(): Promise<void> {
+  const tokenAtStart = videoPreview.startToken;
   try {
-    const response = await fetch("/api/monitor", { signal: configRequest.signal });
-    if (!response.ok) {
-      status.value = "configError";
+    const next = await fetchMonitorPath();
+    if (videoPreview.startToken !== tokenAtStart) return;
+    if (next !== videoPreview.path) setPreviewPath(next);
+    if (status.value === "loading") status.value = next ? "idle" : "unconfigured";
+  } catch {
+    if (videoPreview.startToken !== tokenAtStart) return;
+    if (status.value === "loading") {
+      status.value = videoPreview.path ? "idle" : "configError";
+    }
+  }
+}
+
+function onVisibilityChange(): void {
+  lastFrame = performance.now();
+  if (!document.hidden) void refreshFromServer();
+}
+
+watch(
+  () => [videoPreview.path, videoPreview.startToken] as const,
+  ([nextPath, nextToken], [previousPath, previousToken]) => {
+    const pathChanged = nextPath !== previousPath;
+    const startRequested = nextToken !== previousToken;
+    if (pathChanged) {
+      const wasWatching = watching.value;
+      closeAttempt();
+      watching.value = false;
+      retries = 0;
+      status.value = nextPath ? "idle" : "unconfigured";
+      if (nextPath && (wasWatching || startRequested)) start();
       return;
     }
-    const config = (await response.json()) as { whep_path?: unknown };
-    if (config.whep_path === null) {
-      status.value = "unconfigured";
-    } else if (typeof config.whep_path === "string" && /^\/media\/(?:[\w-]+\/)+whep$/.test(config.whep_path)) {
-      path.value = config.whep_path;
-      status.value = "idle";
-    } else {
-      status.value = "configError";
-    }
-  } catch {
-    if (!configRequest.signal.aborted) status.value = "configError";
-  }
+    if (startRequested) start();
+  },
+);
+
+onMounted(() => {
+  window.addEventListener("pagehide", stop);
+  document.addEventListener("visibilitychange", onVisibilityChange);
+  void initializeMonitor();
+  pollTimer = window.setInterval(() => {
+    if (!document.hidden) void refreshFromServer();
+  }, pathPollInterval);
 });
 
 onBeforeUnmount(() => {
-  configRequest.abort();
+  window.clearInterval(pollTimer);
   window.removeEventListener("pagehide", stop);
   document.removeEventListener("visibilitychange", onVisibilityChange);
   stop();
@@ -189,7 +231,17 @@ onBeforeUnmount(() => {
     </template>
     <div :class="{ viewer: path }">
       <video v-if="path" ref="video" autoplay muted playsinline aria-label="实时监控画面" @playing="onPlaying" />
-      <span :class="path ? ['status', { playing: status === 'playing' }] : 'configuration'" role="status">
+      <div v-if="!path" class="configuration">
+        <span role="status" data-monitor-status>{{ statusText[status] }}</span>
+        <span v-if="status === 'unconfigured'" class="configuration-hint">
+          {{
+            form.control
+              ? "在左侧「会话」分组的相机序列号旁点击「查询摄像头」，选择相机后点击「开启并预览」"
+              : "请在实验电脑的控制台上点击「查询摄像头 → 开启并预览」，随后点击「开始观看」"
+          }}
+        </span>
+      </div>
+      <span v-else :class="['status', { playing: status === 'playing' }]" role="status" data-monitor-status>
         {{ statusText[status] }}
       </span>
     </div>
@@ -198,8 +250,15 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .configuration {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
   color: var(--muted);
   font-size: 13px;
+}
+
+.configuration-hint {
+  font-size: 12px;
 }
 
 .viewer {

@@ -15,6 +15,8 @@ export interface FieldSchema {
   max: number | null;
   step: number | null;
   options: string[];
+  /** Optional query control rendered beside the input (for example ``"camera"``). */
+  lookup?: string | null;
   hint: string;
   group: string | null;
   scope: string;
@@ -79,6 +81,7 @@ export interface ConfigPayload {
   busy: boolean;
   control: boolean;
   options: { serial_ports: SerialPortInfo[] };
+  capabilities: { video_preview: boolean };
 }
 
 /** What the page sends: only the user's edits relative to the server draft. */
