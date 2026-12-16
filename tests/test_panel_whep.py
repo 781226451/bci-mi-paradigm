@@ -20,10 +20,11 @@ SESSION = f"{PATH}/session-1"
 @pytest.fixture
 def relay(monkeypatch, request):
     requests = []
-    network, peer, *preview = getattr(request, "param", (None, None))
+    network, peer, preview, control = getattr(request, "param", (None, None, None, False))
+    monkeypatch.setenv("BCIMI_WEBGRID_LAN_CONTROL", "1" if control else "0")
     monkeypatch.delenv("BCIMI_WEBGRID_LAN_WHEP_PATH", raising=False)
     if preview:
-        monkeypatch.setenv("BCIMI_WEBGRID_LAN_WHEP_PATH", preview[0])
+        monkeypatch.setenv("BCIMI_WEBGRID_LAN_WHEP_PATH", preview)
     if network is None:
         monkeypatch.delenv("BCIMI_WEBGRID_LAN_NETWORK", raising=False)
     else:
@@ -112,7 +113,9 @@ def test_whep_relay_does_not_grant_local_media_access_to_other_clients(relay):
 
 
 @pytest.mark.parametrize(
-    "relay", [("192.168.0.0/24", "192.168.0.35"), ("192.168.0.0/24", "192.168.0.42")], indirect=True
+    "relay",
+    [("192.168.0.0/24", "192.168.0.35", None, False), ("192.168.0.0/24", "192.168.0.42", None, False)],
+    indirect=True,
 )
 def test_lan_subnet_allows_webui_and_whep_without_login(relay):
     port, requests = relay
@@ -130,17 +133,52 @@ def test_lan_subnet_allows_webui_and_whep_without_login(relay):
 
 
 @pytest.mark.parametrize(
-    "relay", [("192.168.0.0/24", "192.168.1.35"), ("invalid-network", "192.168.0.35")], indirect=True
+    "relay", [("192.168.0.0/24", "192.168.0.35", PREVIEW, True)], indirect=True
+)
+def test_lan_control_allows_experiment_actions_and_video(relay):
+    port, requests = relay
+    for path in ("/api/state", "/api/config"):
+        status, _, body = request(port, "GET", path)
+        assert status == 200
+        assert json.loads(body)["control"] is True
+
+    connection = HTTPConnection("127.0.0.1", port, timeout=3)
+    try:
+        connection.request("GET", "/events")
+        with connection.getresponse() as response:
+            assert response.status == 200
+            assert json.loads(response.readline().removeprefix(b"data: "))["control"] is True
+    finally:
+        connection.close()
+
+    _, _, body = request(port, "GET", "/api/monitor")
+    assert json.loads(body)["whep_path"] == PREVIEW
+    assert request(port, "POST", PREVIEW, b"sdp offer")[0] == 201
+    assert requests[0][1] == PREVIEW.removeprefix("/media")
+
+    assert request(port, "POST", "/api/config/reset", Origin="http://other.example")[0] == 403
+    assert request(port, "POST", "/api/config/reset", **{"X-Forwarded-For": "192.168.0.35"})[0] == 403
+    assert request(port, "POST", "/api/config/reset", Origin=f"http://127.0.0.1:{port}")[0] == 200
+    status, _, body = request(port, "POST", "/api/start", json.dumps({"values": {"rows": 6}}))
+    assert status == 200
+    assert json.loads(body)["config"]["rows"] == 6
+
+
+@pytest.mark.parametrize(
+    "relay",
+    [("192.168.0.0/24", "192.168.1.35", None, True), ("invalid-network", "192.168.0.35", None, True)],
+    indirect=True,
 )
 def test_lan_subnet_blocks_outside_clients_and_invalid_configuration(relay):
     port, requests = relay
     assert request(port, "GET", "/")[0] == 403
     assert request(port, "GET", "/api/state")[0] == 403
+    assert request(port, "POST", "/api/start", "{}")[0] == 403
     assert request(port, "OPTIONS", PATH)[0] == 403
     assert requests == []
 
 
-@pytest.mark.parametrize("relay", [("192.168.0.0/24", "192.168.0.35", PREVIEW)], indirect=True)
+@pytest.mark.parametrize("relay", [("192.168.0.0/24", "192.168.0.35", PREVIEW, False)], indirect=True)
 def test_lan_preview_uses_its_own_media_endpoint(relay):
     port, requests = relay
     _, _, body = request(port, "GET", "/api/monitor")
@@ -152,7 +190,7 @@ def test_lan_preview_uses_its_own_media_endpoint(relay):
     assert requests[0][1] == PREVIEW.removeprefix("/media")
 
 
-@pytest.mark.parametrize("relay", [("192.168.0.0/24", None, PREVIEW)], indirect=True)
+@pytest.mark.parametrize("relay", [("192.168.0.0/24", None, PREVIEW, False)], indirect=True)
 def test_local_monitor_keeps_its_original_endpoint_when_lan_preview_is_enabled(relay):
     port, _ = relay
     _, _, body = request(port, "GET", "/api/monitor")

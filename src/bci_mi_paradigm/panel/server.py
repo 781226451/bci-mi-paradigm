@@ -109,6 +109,7 @@ def _make_handler(station: Station) -> type[BaseHTTPRequestHandler]:
     lan_monitor_path = _whep_path("BCIMI_WEBGRID_LAN_WHEP_PATH") if is_web_grid else ""
 
     lan_subnet = os.environ.get("BCIMI_WEBGRID_LAN_NETWORK", "").strip() if is_web_grid else ""
+    lan_control = os.environ.get("BCIMI_WEBGRID_LAN_CONTROL", "").strip() == "1"
     lan_network = None
     if lan_subnet:
         try:
@@ -154,6 +155,10 @@ def _make_handler(station: Station) -> type[BaseHTTPRequestHandler]:
         def _monitor_path(self) -> str:
             return (lan_monitor_path if self._lan_authorized else "") or monitor_path
 
+        @property
+        def _lan_read_only(self) -> bool:
+            return self._lan_authorized and not lan_control
+
         def do_GET(self) -> None:
             path, _, query = self.path.partition("?")
             try:
@@ -175,9 +180,9 @@ def _make_handler(station: Station) -> type[BaseHTTPRequestHandler]:
                     self.send_header("Location", "/")
                     self.end_headers()
                 elif path == "/api/state":
-                    self._json(HTTPStatus.OK, station.snapshot(read_only=self._lan_authorized))
+                    self._json(HTTPStatus.OK, station.snapshot(read_only=self._lan_read_only))
                 elif path == "/api/config":
-                    self._json(HTTPStatus.OK, station.config_payload(read_only=self._lan_authorized))
+                    self._json(HTTPStatus.OK, station.config_payload(read_only=self._lan_read_only))
                 elif path == "/api/monitor" and is_web_grid:
                     self._json(HTTPStatus.OK, {"whep_path": self._monitor_path() or None})
                 elif path.startswith("/api/runs/") and path.endswith("/session-config"):
@@ -200,7 +205,7 @@ def _make_handler(station: Station) -> type[BaseHTTPRequestHandler]:
             try:
                 if is_web_grid and path.startswith("/media/"):
                     self._whep()
-                elif self._lan_authorized:
+                elif self._lan_read_only:
                     self._json(HTTPStatus.FORBIDDEN, {"error": "局域网入口仅供观看与监控"})
                 elif path == "/api/start":
                     payload = self._read_json()
@@ -352,7 +357,7 @@ def _make_handler(station: Station) -> type[BaseHTTPRequestHandler]:
                 self.wfile.write(data)
                 self.wfile.flush()
 
-            station.stream(write, read_only=self._lan_authorized)
+            station.stream(write, read_only=self._lan_read_only)
 
         def _json(self, status: HTTPStatus, payload: dict[str, Any]) -> None:
             try:
