@@ -73,14 +73,14 @@ uv run webgrid --input lsl --input-lsl-stream BcimiVelocity
 | 步骤 | 面板按钮 | 做了什么 |
 | --- | --- | --- |
 | ① 锁定配置 | “启动实验” | git 检查 → 分配 session_id 和目录 → 写 `session-config.toml` → 打开数据文件。此后本次运行的配置不再改变 |
-| ② 开启 LSL | “开启 LSL” | 创建 LSL 状态流，它的 metadata 已包含本次的 session_id 和实验条件。“LSL 状态流”卡片显示是否已有客户端（如 LabRecorder）连接 |
-| ③ 进入范式 | “进入范式” | 打开范式窗口，先显示开始页；在实验窗口内点击或按空格后才进入倒计时并开始试次。开了状态流却还没有任何客户端连接时，先弹出确认框（“暂无客户端连接状态流”），点“仍要进入”才继续 |
+| ② 开启 LSL | “开启 LSL” | 准备实验窗口和布局，隐藏窗口并创建 LSL 状态流。metadata 包含本次的 session_id、实验条件和实际窗口坐标信息。“LSL 状态流”卡片显示是否已有客户端（如 LabRecorder）连接 |
+| ③ 进入范式 | “进入范式” | 显示已准备好的窗口，或在未启用 LSL 时打开窗口。开始页上点击或按空格后进入倒计时。开了状态流却还没有任何客户端连接时，先弹出确认框（“暂无客户端连接状态流”），点“仍要进入”才继续 |
 
 - 没有勾选“发布 LSL 状态流”（`--lsl-state`）时，没有要开的流，步骤 ② 自动跳过，只需要点“进入范式”。
 - 步骤 ③ 的确认框是为了确认录制软件已经连上：忘了看“LSL 状态流”卡片，或者双击“开启 LSL”时第二下落在随即出现的“进入范式”上（刚开流时不可能已有客户端连接），都会先停在确认框；点“取消”或按 Esc，运行仍停在步骤 ③；点框外不会关闭它，免得双击“进入范式”时第二下落在框外把提示关掉。按钮点过后保持忙碌，直到页面收到步骤已变化的推送（最多 3 秒），所以双击不会在旧按钮上报“操作失败”。
 - 勾选了状态流时，状态流的问题一律快速失败，运行不会在没有状态流的情况下继续：
   - 点“启动实验”时先检查这次运行的 metadata，不合规就直接拒绝启动，不创建会话目录（见下文“流 metadata”）；
-  - 步骤 ② 创建状态流时出现任何错误，这次运行立即失败，不会打开范式窗口：`events.csv` 记录 `startup_failed`（`stage` 为 `lsl_state`），历史运行显示“出错”；原因显示在页面顶部的“实验失败”提示、“会话信息”的“错误”一行和“LSL 状态流”卡片上。
+  - 步骤 ② 准备窗口或创建状态流失败时，运行结束并关闭已经创建的窗口。`events.csv` 记录 `startup_failed`（`stage` 为 `window` 或 `lsl_state`）。历史运行显示“出错”，面板显示失败原因。
 - 等待期间按钮旁显示已等待的时长，不会超时；“中止”随时有效。在步骤 ②、③ 之前中止时，会话照常收尾：`summary.json` 里 `aborted_before` 记下停在哪一步，`events.csv` 记录 `aborted_before_paradigm`。
 - `events.csv` 依次记录 `session_locked`、`streams_opened`（含状态流名称，没有状态流时为空）、`paradigm_entered`，用来审计每一步的时刻。
 - 所有确认都在全屏窗口打开之前完成，单显示器也能操作面板。
@@ -343,17 +343,27 @@ Web Grid 的字段对应关系：
   <schema>bcimi.state/3</schema>
   <session><paradigm>web_grid</paradigm><subject>sub-01</subject><session_id>20261107-171124</session_id><run_id>7d88c617-4e8a-42b6-9458-e71f3a147988</run_id></session>
   <condition><blocks>2</blocks><block_rest>10.0</block_rest>…<seed>20261107</seed><input>joystick</input>…
-             <selection>dwell</selection><dwell_time>1.0</dwell_time><trial_timeout>15.0</trial_timeout><iti>0.0</iti></condition>
+             <rows>12</rows><cols>12</cols><selection>dwell</selection><dwell_time>1.0</dwell_time>
+             <trial_timeout>15.0</trial_timeout><iti>0.0</iti></condition>
   <devices><input><feedback_duration>2.0</feedback_duration>…</input></devices>
   <state_rate>10.0</state_rate>
+  <screen_resolution><width_px>2880</width_px><height_px>1800</height_px></screen_resolution>
+  <window><width_px>1440</width_px><height_px>900</height_px><screen>0</screen><fullscreen>true</fullscreen>
+          <origin>window_center</origin><x_axis>right</x_axis><y_axis>up</y_axis></window>
+  <layout><left_px>-402.5</left_px><top_px>402.5</top_px><pitch_px>67</pitch_px>
+          <line_width_px>1</line_width_px><cell_size_px>66</cell_size_px></layout>
   <paradigm><required_button>1</required_button><grid_index_base>0</grid_index_base></paradigm>
 </desc>
 ```
 
 - `<devices>` 只列所选设备的 `CONDITION` 参数（设备种类本身已在 `condition/input`、`condition/reward`）；没有这类参数的设备（如鼠标）不出现，全都没有时整个节点省略。
-- 结构是固定的（`recording/lsl.py` 的 `create_desc`）：`session`、`condition`、`paradigm` 各是一层“名字 → 标量”，`devices` 下每个设备族一层；不支持列表和更深的嵌套。
+- `<screen_resolution>` 记录建流时所选显示器的像素宽高（`width_px` 和 `height_px`），在全屏和窗口模式下都适用。无法查询显示器时省略此节点。
+- `<window>` 来自建流前实测的 `win.size`。`state.cursor` 的像素坐标以窗口中心为原点，X 向右、Y 向上。回放到左上角原点的画布时，用 `x = window.width_px / 2 + x_px`、`y = window.height_px / 2 - y_px`。
+- Web Grid 的 `<layout>` 保存实际网格几何。目标中心为 `left_px + line_width_px + col * pitch_px + cell_size_px / 2` 和 `top_px - line_width_px - row * pitch_px - cell_size_px / 2`。状态流的 `iti` 阶段保留上一目标的信息，回放时该目标应隐藏。
+- Center-Out 的 `<layout>` 保存 `ring_radius_px`、`target_radius_px` 和 `start_radius_px`。当前目标中心可直接读取 `state.target.x_px` 和 `state.target.y_px`。
+- `session`、`condition`、`screen_resolution`、`window`、`layout`、`paradigm` 各是一层“名字 → 标量”。`devices` 下每个设备族一层。
 - 值只能是字符串、数字、布尔或空：布尔值写作 `true`/`false`，空值写作空文本。
-- 快速失败：勾选了“发布 LSL 状态流”时，启动请求（“启动实验”或 `--run-now`）会先生成并检查这次运行的 metadata（`validate_desc`）。不合规，或范式的 `stream_extras` 本身出错，就直接拒绝启动，不创建会话目录；错误写明出错位置（如 `paradigm.order: not a scalar desc value (list)`），显示在表单的“发布 LSL 状态流”上，命令行则报错退出。修正范式或参数，或者关掉状态流，才能启动。
+- 勾选“发布 LSL 状态流”时，启动请求先检查由配置生成的 metadata。配置或 `stream_extras` 不合规时拒绝启动，错误会指出字段。运行时的窗口和布局在步骤 ② 测量并写入流描述。如果进入范式时窗口尺寸已有变化，本次运行会停止，重新启动即可重新测量。
 - `<paradigm>` 是范式自己补充的派生信息（范式实现可选方法 `stream_extras(config)`，返回一层“名字 → 标量”；名字须以字母或 `_` 开头，只含字母、数字、`_`、`.`、`-`）。Web Grid 的 `state.target.row` 和 `state.target.col` 从 0 开始计数（`grid_index_base`）。
 
 #### 从 `bcimi.state/2` 升级

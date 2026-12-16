@@ -113,6 +113,15 @@ class Layout:
     def board_centre(self) -> tuple[float, float]:
         return 0.0, 0.0
 
+    def stream_geometry(self) -> dict[str, int | float]:
+        return {
+            "left_px": self.left,
+            "top_px": self.top,
+            "pitch_px": self.pitch,
+            "line_width_px": self.line,
+            "cell_size_px": self.cell,
+        }
+
     def centre_px(self, cell: Cell) -> tuple[float, float]:
         self._check_cell(cell)
         x = self.left + self.line + cell.col * self.pitch + self.cell / 2

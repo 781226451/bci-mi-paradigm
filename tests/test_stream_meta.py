@@ -126,7 +126,12 @@ def test_the_desc_of_every_paradigm_is_well_formed_xml(paradigm, input_kind) -> 
     create_desc agree on the layout and the XML parses."""
     families = build_device_families()
     config = make_config(paradigm, input=input_kind, **_INPUT_SETUP.get(input_kind, {}))
-    meta = state_metadata(get_paradigm(paradigm), config, families, session_id="sess-1", run_id="test-run")
+    meta = state_metadata(
+        get_paradigm(paradigm), config, families, session_id="sess-1", run_id="test-run",
+        screen_resolution=(2560, 1440),
+        window={"width": 1280, "height": 720, "screen": 0, "fullscreen": True},
+        layout={"cell_size_px": 48} if paradigm == "web_grid" else {"target_radius_px": 32.4},
+    )
     info = pylsl.StreamInfo("MetaTest", "BciMiState", 1, 0, "string", "meta-test")
     create_desc(info.desc(), meta)
     desc = ET.fromstring(info.as_xml()).find("desc")
@@ -134,6 +139,15 @@ def test_the_desc_of_every_paradigm_is_well_formed_xml(paradigm, input_kind) -> 
     assert tags == list(meta)  # every section, in the order state_metadata builds them
     assert desc.findtext("session/paradigm") == paradigm
     assert desc.findtext("condition/input") == input_kind
+    assert desc.findtext("screen_resolution/width_px") == "2560"
+    assert desc.findtext("screen_resolution/height_px") == "1440"
+    assert desc.findtext("window/width_px") == "1280"
+    assert desc.findtext("window/height_px") == "720"
+    assert desc.findtext("window/origin") == "window_center"
+    assert desc.findtext("window/x_axis") == "right"
+    assert desc.findtext("window/y_axis") == "up"
+    for name, value in meta["layout"].items():
+        assert desc.findtext(f"layout/{name}") == str(value)
     # Each exported device parameter is written, booleans as true/false.
     for name, value in meta.get("devices", {}).get("input", {}).items():
         expected = ("true" if value else "false") if isinstance(value, bool) else str(value)

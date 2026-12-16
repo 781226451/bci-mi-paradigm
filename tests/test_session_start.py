@@ -6,6 +6,7 @@ import csv
 import inspect
 import json
 from pathlib import Path
+from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
@@ -22,6 +23,9 @@ from bci_mi_paradigm.core.config_resolve import Layer, resolve
 from bci_mi_paradigm.core.monitor import NullMonitor
 from bci_mi_paradigm.app.run_state import SessionView
 from bci_mi_paradigm.paradigms.web_grid.paradigm import WebGridParadigm
+from bci_mi_paradigm.paradigms import get_paradigm
+from bci_mi_paradigm.paradigms.web_grid.geometry import Cell
+from bci_mi_paradigm.presentation import window
 
 CLEAN = {"branch": "dev", "commit": "abc1234", "commit_short": "abc1234",
          "dirty": False, "changes": [], "git": True}
@@ -29,6 +33,8 @@ CLEAN = {"branch": "dev", "commit": "abc1234", "commit_short": "abc1234",
 
 class RecordingParadigm(WebGridParadigm):
     """The web-grid paradigm with a fake run: records what it saw."""
+
+    prepare_presentation = None
 
     def __init__(self, fail: Exception | None = None) -> None:
         self.seen: dict[str, object] = {}
@@ -292,3 +298,87 @@ def test_a_state_stream_that_cannot_be_created_fails_the_run(tmp_path: Path, mon
     detail = json.loads(events[-1]["detail"])
     assert detail["stage"] == "lsl_state" and "no network interface" in detail["error"]
     assert "streams_opened" not in [row["event"] for row in events]
+
+
+@pytest.mark.parametrize("name", ["web_grid", "center_out"])
+@pytest.mark.parametrize("action", ["start", "stop", "resize"])
+def test_stream_has_measured_geometry_before_entering_paradigm(tmp_path, monkeypatch, name, action):
+    steps = []
+    win = SimpleNamespace(size=(1440, 900), close=lambda: steps.append("close"))
+
+    def set_visible(visible):
+        steps.append("show" if visible else "hide")
+        if visible and action == "resize":
+            win.size = (1280, 720)
+
+    win.winHandle = SimpleNamespace(
+        fullscreen=True, set_visible=set_visible, dispatch_events=lambda: None,
+    )
+
+    def open_window(config):
+        steps.append("open")
+        return win
+
+    class Publisher:
+        def __init__(self, snapshot, stream_name, rate, *, metadata, source_id):
+            self.stream_name = stream_name
+            self.metadata = metadata
+
+        def start(self):
+            steps.append("publish")
+
+        def join(self, timeout):
+            return True
+
+    class StartupMonitor(Monitor):
+        def streams_opened(self, publisher):
+            metadata = publisher.metadata
+            assert steps == ["open", "hide", "publish"]
+            assert metadata["screen_resolution"] == {"width_px": 2880, "height_px": 1800}
+            assert metadata["window"] == {
+                "width_px": 1440, "height_px": 900, "screen": 0, "fullscreen": True,
+                "origin": "window_center", "x_axis": "right", "y_axis": "up",
+            }
+            self.layout = metadata["layout"]
+            return True
+
+        def wait_step(self, step):
+            if step == "paradigm":
+                assert steps == ["open", "hide", "publish"]
+                return action != "stop"
+            return True
+
+    paradigm = get_paradigm(name)
+    monitor = StartupMonitor()
+
+    def run(config, recorder, *, monitor, presentation):
+        steps.append("run")
+        assert presentation.window is win
+        assert presentation.geometry.stream_geometry() == monitor.layout
+        if name == "web_grid":
+            layout = monitor.layout
+            assert presentation.geometry.centre_px(Cell(1, 2)) == (
+                layout["left_px"] + layout["line_width_px"] + 2 * layout["pitch_px"] + layout["cell_size_px"] / 2,
+                layout["top_px"] - layout["line_width_px"] - layout["pitch_px"] - layout["cell_size_px"] / 2,
+            )
+        else:
+            assert presentation.geometry.target_radius_px == monitor.layout["target_radius_px"]
+        return ExperimentResult()
+
+    monkeypatch.setattr(window, "create_window", open_window)
+    monkeypatch.setattr(window, "screen_resolution", lambda screen: (2880, 1800))
+    monkeypatch.setattr("bci_mi_paradigm.recording.lsl_state.LslStatePublisher", Publisher)
+    monkeypatch.setattr(paradigm, "run", run)
+    resolved = resolved_for(paradigm, tmp_path, lsl_state=True)
+
+    if action == "resize":
+        with pytest.raises(RuntimeError, match="窗口尺寸"):
+            run_session(resolved, monitor)
+    else:
+        assert run_session(resolved, monitor).aborted is (action == "stop")
+    expected = ["open", "hide", "publish"]
+    if action != "stop":
+        expected.append("show")
+    if action == "start":
+        expected.append("run")
+    assert steps == [*expected, "close"]

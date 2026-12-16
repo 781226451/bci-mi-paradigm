@@ -5,6 +5,7 @@ from __future__ import annotations
 import csv
 from functools import partial
 import threading
+from types import SimpleNamespace
 
 from loguru import logger
 import pytest
@@ -16,12 +17,15 @@ from bci_mi_paradigm.app.station import Station
 from bci_mi_paradigm.core.config_resolve import Layer, resolve
 from bci_mi_paradigm.core.paradigm import ExperimentResult
 from bci_mi_paradigm.paradigms.web_grid.paradigm import WebGridParadigm
+from bci_mi_paradigm.presentation import window
 from bci_mi_paradigm.recording import lsl_state
 from bci_mi_paradigm.recording.lsl_state import LslStatePublisher
 from conftest import RecordingStateOutlet
 
 
 class ScoreParadigm(WebGridParadigm):
+    prepare_presentation = None
+
     def __init__(self, first_sample, failure=None):
         self.first_sample = first_sample
         self.failure = failure
@@ -61,6 +65,8 @@ def make_app(tmp_path, paradigm):
     [(None, "finished"), (RuntimeError("failed run"), "failed"), (KeyboardInterrupt(), "stopped")],
 )
 def test_headless_run_publishes_one_final_sample(tmp_path, monkeypatch, failure, outcome):
+    import pyglet.canvas
+
     first_sample = threading.Event()
     outlets = []
 
@@ -71,12 +77,20 @@ def test_headless_run_publishes_one_final_sample(tmp_path, monkeypatch, failure,
         return outlet
 
     monkeypatch.setattr(lsl_state, "LslStatePublisher", partial(LslStatePublisher, outlet_factory=create))
+    secondary = SimpleNamespace(
+        width=1280, height=720, get_mode=lambda: SimpleNamespace(width=2560, height=1440),
+    )
+    monkeypatch.setattr(window, "sys", SimpleNamespace(platform="win32"))
+    monkeypatch.setattr(
+        pyglet.canvas, "get_display",
+        lambda: SimpleNamespace(get_screens=lambda: [object(), secondary]),
+    )
     station, loop = make_app(tmp_path, ScoreParadigm(first_sample, failure))
     try:
         previous = None
         for _ in range(2):
             first_sample.clear()
-            run_id = station.start({}, manual=False)["run_id"]
+            run_id = station.start({"values": {"fullscreen": False, "screen": 1}}, manual=False)["run_id"]
             if failure is None:
                 assert not loop.run_once().aborted
             else:
@@ -89,6 +103,7 @@ def test_headless_run_publishes_one_final_sample(tmp_path, monkeypatch, failure,
             previous = outlet.source_id
             assert outlet.metadata["schema"] == "bcimi.state/3"
             assert outlet.metadata["session"]["run_id"] == run_id
+            assert outlet.metadata["screen_resolution"] == {"width_px": 2560, "height_px": 1440}
             assert outlet.closed.is_set()
             assert len(samples) >= 2 and not any(sample["final"] for sample in samples[:-1])
             assert {sample["run_id"] for sample in samples} == {run_id}
