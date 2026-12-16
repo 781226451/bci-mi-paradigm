@@ -562,7 +562,7 @@ def test_panel_json_error_is_valid_json(
 ) -> None:
     monkeypatch.setattr(
         "bci_mi_paradigm.panel.server.config_payload",
-        lambda _station: {"reward_magnitude": float("nan")},
+        lambda _station, *, read_only=False: {"reward_magnitude": float("nan")},
     )
     with pytest.raises(urllib.error.HTTPError) as failure:
         urllib.request.urlopen(_url(station, "/api/config"), timeout=5)
