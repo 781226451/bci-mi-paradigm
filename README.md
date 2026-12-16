@@ -686,7 +686,8 @@ data/
         ├── summary.json     # 汇总指标；引用 session-config.toml（文件名 + sha256）
         ├── code_version.json # 分支、完整 commit、dirty 状态、变更列表
         ├── code.diff        # 仅 dirty 时：相对 HEAD 的已跟踪文件差异
-        └── session.log      # loguru 运行日志（DEBUG 级）
+        ├── session.log      # loguru 运行日志（DEBUG 级）
+        └── video/           # 启用相机录像时，保存本次会话的 MP4
 ```
 
 - CSV 为 UTF-8 with BOM，方便 Excel 直接打开中文；JSON 为 UTF-8。
@@ -701,6 +702,20 @@ data/
 - 按 Esc 中止时仍会写出已产生的数据，`summary.json` 中 `aborted` 为 `true`。
 - 同一秒内重复启动（或会话标签重复）会自动加 `-2`、`-3` 后缀，会话 ID 同步加后缀，与目录名一致，不覆盖已有数据。
 - `events.csv` 还记录启动过程：`window_opened`（实际窗口尺寸与屏幕）、`startup_failed`（打不开的组件：`window` / `input` / `reward`，以及步骤 ② 的状态流 `lsl_state`）。
+
+### 会话视频与摄像头预览
+
+在运行范式的电脑上启动支持自定义录像目录的 Basler `camera-service`（默认 `127.0.0.1:8090`）和 MediaMTX。在 WebGrid 控制台「会话」分组点击「摄像头序列号」右侧的「查询摄像头」，会列出相机名称、序列号、型号以及连接、打开、推流和录制状态。点击某台相机的「开启并预览」会填入序列号、打开相机并启动 WebRTC 推流，右侧的「实时监控」卡片随即开始播放。**开启摄像头或预览不会自动录像**；是否在范式运行中保存视频由同一分组里独立的「保存范式视频」开关决定，默认关闭。未连接或正在录制的相机不能选择，首次查询可能要约 13 秒。Center-Out 控制台没有实时监控卡片，这里选择的是后续录像使用的摄像头。也可以手动填写序列号，或用命令行指定：
+
+```powershell
+uv run webgrid --video-camera-serial 40159941 --record-video
+```
+
+也可在设备配置中设置 `video_camera_serial = "40159941"` 和 `record_video = true`。只有 `record_video = true` 且已选择摄像头时才会录像；如果打开「保存范式视频」却没有选择摄像头，启动会被拒绝并提示先选择摄像头。如果服务启用了 `--token`，在启动范式的环境中设置 `BCIMI_CAMERA_SERVICE_TOKEN`，查询摄像头、打开相机/启动预览和开始录像都会使用这个令牌。预览功能需要 MediaMTX 正在运行，详细的监控配置见 [WebGrid 前端说明](<webui/web_grid/README.md#L40-L81>)。
+
+开启「保存范式视频」后，点击「进入范式」时程序会打开尚未打开的相机并开始录制，再进入实验窗口；如果已通过 WebUI 开启预览，则直接使用已打开的相机。关闭该开关时，即使相机预览正在播放，范式运行中也不会录制。范式到达**结束页（停止页）时即停止录像**并等待服务完成 MP4 写入，不需要等到离开结束页；按 Esc/中止或异常退出时也会停止录制。预览流保持可用。视频与 `events.csv`、`session.log` 位于同一个 `ses-*` 目录，视频文件保存在其 `video/` 子目录中。相机由服务继续管理。
+
+如果录像未能开始，范式会在打开实验窗口前报错，`events.csv` 会记录 `startup_failed`（`stage=video`）。录像开始、保存或保存未能确认也会写入事件日志。请使用 `camera-service` 的运行账户可写入的本地数据目录。服务的单文件一小时录制上限仍然适用。
 
 ## 参数保存、导入导出与重跑
 
@@ -888,6 +903,10 @@ src/bci_mi_paradigm/
 ├── recording/           # 数据与事件输出（与范式解耦）
 │   ├── recorder.py      # CSV/JSON 写入与启动事件，试次列由范式提供
 │   └── lsl.py           # LSL 状态流出口：建 StreamInfo、写 desc（validate_desc/create_desc）、显式关闭 outlet
+├── video/               # 视频模块：本机 camera-service 的唯一接入点
+│   ├── client.py        # HTTP 客户端：地址、令牌、超时、错误分类、相机/WebRTC 接口
+│   ├── preview.py       # 选择相机、打开相机、启动 WebRTC，并记住面板的预览路径
+│   └── recording.py     # 会话视频生命周期：按目录开始录制，结束页出现或退出时保存并确认
 ├── reward/              # 奖励子系统：三个角色，互不越界
 │   ├── policy.py        # 何时给：per_hit / ratio / none（返回 RewardDecision）
 │   ├── sink.py          # 怎么送：serial / test / off（单位、编码、传输）
@@ -904,9 +923,11 @@ src/bci_mi_paradigm/
 前端：每个范式有自己的前端工程，页面不共享。`webui/web_grid/` 与 `webui/center_out/` 都用
 Vue 3 + TypeScript + Vite + Naive UI 编写，构建产物分别写入对应范式的
 `paradigms/<name>/webui/static/`；控制台按 `--paradigm` 选择要服务的 `webui` 包，在根路径
-`/` 提供。开发/构建见 [webui/README.md](<webui/README.md>)。
+`/` 提供。视频专属的界面与接口封装放在各自的 `src/video/`（摄像头查询与选择；WebGrid
+还包含实时监控卡片），参数表单通过字段的 `lookup: "camera"` 元数据挂载它，不把摄像头逻辑
+写进通用输入控件。开发/构建见 [webui/README.md](<webui/README.md>)。
 
-依赖方向：`core` 不依赖 PsychoPy，也不依赖任何具体范式；`presentation`、`velocity_inputs` 只依赖 `core`；`recording` 依赖 `core`；`reward` 只依赖 `core`；`paradigms/*` 可以使用共享层，但不能依赖 `app`/`panel`，范式之间也互不依赖；`app` 是唯一同时依赖所有子系统的组合根；`panel` 依赖 `core`/`reward`/`recording` 与范式注册表，不依赖 `app`。`core` 不导入输入源注册表和奖励设备目录，二者由 `app` 组合成 `DeviceFamilies` 后注入。
+依赖方向：`core` 不依赖 PsychoPy，也不依赖任何具体范式；`presentation`、`velocity_inputs` 只依赖 `core`；`recording` 依赖 `core`；`video` 通过 `client.py` 对接本机 camera-service，并通过 `recording.py` 使用 `recording` 的会话写入器；`reward` 只依赖 `core`；`paradigms/*` 可以使用共享层，但不能依赖 `app`/`panel`，范式之间也互不依赖；`app` 是唯一同时依赖所有子系统的组合根；`panel` 依赖 `core`/`reward`/`recording`/`video` 与范式注册表，不依赖 `app`。`core` 不导入输入源注册表和奖励设备目录，二者由 `app` 组合成 `DeviceFamilies` 后注入。
 
 ## 从旧版本升级
 

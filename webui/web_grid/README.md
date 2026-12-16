@@ -44,7 +44,13 @@ WebGrid 可以通过 MediaMTX 播放一路监控视频。监控服务负责采�
 如果监控服务已有 RTSP 输出，也可以在 MediaMTX 的 `paths.webgrid.source` 指定它。
 优先使用浏览器兼容的 H.264 无 B 帧视频。
 
-在启动 WebGrid 的终端设置播放路径。留空时，右栏顶部的「实时监控」卡片会提示未配置播放地址。
+也可以在 WebGrid 页面里直接开启预览：「会话」分组 →「查询摄像头」→ 选择相机 →
+「开启并预览」。控制台会通过 camera-service 打开相机、启动 WebRTC 推流，并把该相机
+的 WHEP 路径交给「实时监控」卡片自动播放。**开启预览不会自动录像**；只有打开同一分组
+的「保存范式视频」开关，进入范式后才会录制这台相机。下面的 `BCIMI_WEBGRID_WHEP_PATH`
+是在不经过页面开启摄像头时使用的固定回退地址。
+
+在启动 WebGrid 的终端设置播放路径。留空且尚未通过页面开启摄像头时，右栏顶部的「实时监控」卡片会提示先“查询摄像头 → 开启并预览”。
 
 ```powershell
 $env:BCIMI_WEBGRID_WHEP_PATH = '/media/webgrid/whep'
@@ -72,13 +78,18 @@ uv run webgrid --dashboard --dashboard-host 0.0.0.0
 B 的地址只要仍在该网段内，DHCP 换址就不影响访问。WebGrid 把播放信令转发给本机 MediaMTX，浏览器直接连接
 MediaMTX 的媒体端口 `8189/udp`。页面和状态走明文 HTTP，适合受信任的实验室局域网。
 
+如果预览由 WebGrid 页面选择相机后开启，不需要设置 `BCIMI_WEBGRID_WHEP_PATH`：
+页面会打开相机并把当前 WHEP 路径提供给它。局域网只读客户端也能看到同一个预览并随相机切换自动重连。
+要让 B 上也能选择/开启摄像头、启动实验，需要设置 `BCIMI_WEBGRID_LAN_CONTROL=1`（见下）。
+
 如需让该网段内的所有电脑都能改参数、启动和中止实验，在同一个终端执行
 `$env:BCIMI_WEBGRID_LAN_CONTROL = '1'`，再启动 WebGrid。已经运行的 WebGrid 需重启。
 开启后，该网段内的电脑无需登录即可控制实验。将开关设为 `0` 并重启可恢复只读。
 
 如果 MediaMTX 另外提供了低码率预览流，可设置 `BCIMI_WEBGRID_LAN_WHEP_PATH`（例如
 `/media/camera-local/40159941-preview/whep`），让局域网观看端使用预览流。A 本机仍使用
-`BCIMI_WEBGRID_WHEP_PATH` 指定的原始流。
+`BCIMI_WEBGRID_WHEP_PATH` 指定的原始流。这个回退路径只在不经过页面选择摄像头时生效；
+通过页面「开启并预览」打开的相机始终使用它自己的 WHEP 路径。
 
 ### 对比接收端的高低帧率负载
 
@@ -144,8 +155,9 @@ MediaMTX 的 WebRTC HTTP 信令端口默认为 `8889`，媒体默认使用 `8189
 - `pnpm build` 的产物**入库**（`paradigms/web_grid/webui/static/`），这样 `uv build` / 离线环境无需 Node。
 - 只在构建期需要 Node ≥ 22 与 pnpm；运行时只依赖 Python 与浏览器。
 - 目标浏览器 `chrome100+`；不引入 CDN、不下载网络字体（中文用系统字体）。
-- 服务端 API 契约保持不变：`/api/state`、`/api/config`、`/events`(SSE)、
-  `/api/start`、`/api/stop`、`/api/run/{streams,enter}`、`/api/reward/test`。
+- 服务端 API 契约：`/api/state`、`/api/config`、`/api/cameras`、`/api/monitor`、
+  `/api/video/open`、`/events`(SSE)、`/api/start`、`/api/stop`、
+  `/api/run/{streams,enter}`、`/api/reward/test`。
 - 表单继续由服务端 `/api/config` 的 `schema`/`groups` 驱动（`SchemaForm.vue`）。
 - 当前 block 的 BPS 由前端计算（`lib/metrics.ts`，与 `scoring.py` 同公式），
   `useBlockMetrics()` 提供实时值；SSE 里的 `block_bps` 保留用于对照。
