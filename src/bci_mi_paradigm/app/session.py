@@ -20,6 +20,7 @@ from ..core.paradigm import ExperimentResult
 from ..recording.recorder import SessionRecorder, startup_stage
 from ..reward.sink import RewardCatalog, get_reward_catalog, use_reward_catalog
 from ..velocity_inputs import input_summary
+from ..video import record_session_video
 from .log import add_session_log
 from .run_state import SessionView, validate_value
 from .provenance import collect_code_version, format_code_version, write_code_version
@@ -228,9 +229,17 @@ def start_session(
         })
         if not monitor.wait_step(PARADIGM) or not monitor.enter():
             return _abort_before(locked, PARADIGM)
-        recorder.event("paradigm_entered", recorder.now())
-        with use_reward_catalog(reward_catalog or get_reward_catalog()):
-            result = paradigm.run(config, recorder, monitor=monitor)
+        with record_session_video(recorder) as video:
+            if video is not None:
+                # The built-in runners report completion as soon as the end
+                # screen appears; stop recording at that point, not after the
+                # operator leaves the end screen.
+                monitor.on_complete(video.finish)
+            if monitor.stop_requested:
+                return _abort_before(locked, PARADIGM)
+            recorder.event("paradigm_entered", recorder.now())
+            with use_reward_catalog(reward_catalog or get_reward_catalog()):
+                result = paradigm.run(config, recorder, monitor=monitor)
         validate_value((dict(result.metrics), result.duration_s))
         monitor.complete(metrics=result.metrics, aborted=result.aborted)
         return result

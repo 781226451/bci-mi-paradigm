@@ -28,6 +28,10 @@ from bci_mi_paradigm.app.run_loop import RunLoop
 from bci_mi_paradigm.core.paradigm import ExperimentResult
 from bci_mi_paradigm.panel.sse import stream as stream_events
 from bci_mi_paradigm.paradigms import get_paradigm
+from bci_mi_paradigm.video import (
+    CameraServiceRejected,
+    CameraServiceUnavailable,
+)
 from conftest import current_view, finish_run, queue_run, begin_run, make_resolved, make_station
 
 WEB_GRID = get_paradigm("web_grid")
@@ -330,6 +334,10 @@ def test_config_endpoint_returns_schema_and_values(station) -> None:
     }
     assert fields["trials"]["scope"] == "experiment"
     assert fields["lsl_state"]["scope"] == "device"
+    assert fields["video_camera_serial"]["lookup"] == "camera"
+    assert fields["record_video"]["type"] == "bool"
+    assert fields["record_video"]["default"] is False
+    assert payload["capabilities"] == {"video_preview": True}
     assert "reward" in payload["schema"]["devices"]
     assert payload["sources"]["blocks"] == "default"
     assert payload["sources"]["reward_devices.serial.port"] == "device_default"
@@ -337,6 +345,103 @@ def test_config_endpoint_returns_schema_and_values(station) -> None:
     assert payload["editable"]["blocks"] is True
     assert "dashboard_port" not in payload["editable"]
     assert "serial_ports" in payload["options"]
+
+
+def test_camera_endpoint_lists_cameras_from_the_service(station, monkeypatch) -> None:
+    cameras = [
+        {
+            "serial": "40159941",
+            "name": "Basler acA720-520uc (40159941) · USB3",
+            "connected": True,
+            "open": False,
+            "recording": None,
+        }
+    ]
+    monkeypatch.setattr("bci_mi_paradigm.panel.server.list_cameras", lambda: cameras)
+    status, payload = _get(station, "/api/cameras")
+    assert status == 200
+    assert payload == {"cameras": cameras}
+
+
+def test_camera_endpoint_explains_an_unavailable_service(station, monkeypatch) -> None:
+    def unavailable():
+        raise CameraServiceUnavailable("connection refused")
+
+    monkeypatch.setattr("bci_mi_paradigm.panel.server.list_cameras", unavailable)
+    status, payload = _get(station, "/api/cameras")
+    assert status == 503
+    assert "camera-service" in payload["error"]
+
+
+def test_camera_endpoint_explains_a_missing_token(station, monkeypatch) -> None:
+    def rejected():
+        raise CameraServiceRejected("GET", "/api/cameras", 401, "invalid token")
+
+    monkeypatch.setattr("bci_mi_paradigm.panel.server.list_cameras", rejected)
+    status, payload = _get(station, "/api/cameras")
+    assert status == 502
+    assert "BCIMI_CAMERA_SERVICE_TOKEN" in payload["error"]
+
+
+def test_video_preview_capability_belongs_to_web_grid_only() -> None:
+    board = make_station("center_out")
+    try:
+        _, payload = _get(board, "/api/config")
+        assert payload["capabilities"] == {"video_preview": False}
+    finally:
+        board.close()
+
+
+def test_video_open_endpoint_publishes_the_preview_path(monkeypatch) -> None:
+    class FakePreview:
+        whep_path = None
+
+        def open(self, serial):
+            if serial != "40159941":
+                raise ValueError("摄像头序列号格式无效")
+            self.whep_path = f"/media/camera-local/{serial}/whep"
+            return {"serial": serial, "whep_path": self.whep_path}
+
+    monkeypatch.setattr("bci_mi_paradigm.panel.server.CameraPreview", FakePreview)
+    monkeypatch.delenv("BCIMI_WEBGRID_WHEP_PATH", raising=False)
+    board = make_station()
+    try:
+        status, monitor = _get(board, "/api/monitor")
+        assert status == 200
+        assert monitor == {"whep_path": None}
+        status, opened = _post(board, "/api/video/open", {"serial": "40159941"})
+        assert status == 200
+        assert opened == {
+            "serial": "40159941",
+            "whep_path": "/media/camera-local/40159941/whep",
+        }
+        _, monitor = _get(board, "/api/monitor")
+        assert monitor == {"whep_path": "/media/camera-local/40159941/whep"}
+        status, error = _post(board, "/api/video/open", {"serial": 123})
+        assert status == 400
+        assert "serial" in error["error"]
+        status, error = _post(board, "/api/video/open", {"serial": "bad"})
+        assert status == 400
+        assert "序列号" in error["error"]
+    finally:
+        board.close()
+
+
+def test_video_open_endpoint_reports_a_camera_service_failure(monkeypatch) -> None:
+    class OfflinePreview:
+        whep_path = None
+
+        def open(self, serial):
+            raise CameraServiceUnavailable("connection refused")
+
+    monkeypatch.setattr("bci_mi_paradigm.panel.server.CameraPreview", OfflinePreview)
+    board = make_station()
+    try:
+        status, payload = _post(board, "/api/video/open", {"serial": "40159941"})
+        assert status == 503
+        assert "camera-service" in payload["error"]
+    finally:
+        board.close()
 
 
 def test_snapshot_reports_the_running_paradigm(station) -> None:

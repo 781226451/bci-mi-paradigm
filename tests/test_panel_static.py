@@ -69,6 +69,7 @@ def test_legacy_path_is_gone(station: Station) -> None:
     [
         (None, None),
         ("/media/webgrid/whep", "/media/webgrid/whep"),
+        ("/media/camera-local/4015~2E9941/whep", "/media/camera-local/4015~2E9941/whep"),
         ("https://outside.example/webgrid/whep", None),
         ("/media/webgrid/whep?token=test", None),
     ],

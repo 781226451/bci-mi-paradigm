@@ -35,6 +35,7 @@ from .params import (
     HOST,
     NON_BLANK,
     SAFE_LABEL,
+    ConfigError,
     Form,
     device_sections,
     device_families_of,
@@ -98,6 +99,22 @@ class BaseConfig:
     output_dir: Path = param(
         Path("data"), scope=EXPERIMENT, replay=ARCHIVE,
         form=Form("数据目录", _SESSION_GROUP), help="data root directory",
+    )
+    video_camera_serial: str = param(
+        "", scope=DEVICE, replay=HOST, stream=False, pattern=f"(?:{SAFE_LABEL})?",
+        form=Form(
+            "摄像头序列号", _SESSION_GROUP,
+            hint="用于预览或录像；可查询并选择", lookup="camera",
+        ),
+        help="camera-service serial number for preview or session video",
+    )
+    record_video: bool = param(
+        False, scope=DEVICE, replay=HOST, stream=False,
+        form=Form(
+            "保存范式视频", _SESSION_GROUP,
+            hint="开启后，进入范式时开始录像，结束时保存",
+        ),
+        help="record the selected camera while the paradigm runs",
     )
     language: str = param(
         "zh", scope=EXPERIMENT, replay=CONDITION, stream=False, choices=("zh", "en"),
@@ -242,9 +259,13 @@ class BaseConfig:
     def validate_relations(self) -> None:
         """Cross-field rules; single values are checked by their declaration.
 
-        The shared fields have none; paradigms override this for their own.
+        Paradigms override this for their own rules and call ``super()``.
         """
-        return None
+        if self.record_video and not self.video_camera_serial:
+            raise ConfigError(
+                "开启「保存范式视频」前需要先选择摄像头",
+                path="video_camera_serial",
+            )
 
     # ------------------------------------------------------------------
     def device(self, family: str) -> Mapping[str, Any]:

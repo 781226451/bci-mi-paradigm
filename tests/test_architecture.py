@@ -14,11 +14,12 @@ PACKAGE = "bci_mi_paradigm"
 
 # Each subsystem may only import from the packages allowed to be below it.
 FORBIDDEN = {
-    "core": {"app", "panel", "presentation", "recording", "reward", "velocity_inputs"},
-    "presentation": {"app", "panel", "recording", "reward", "velocity_inputs"},
-    "velocity_inputs": {"app", "panel", "presentation", "recording", "reward"},
-    "recording": {"app", "panel", "presentation", "velocity_inputs"},
-    "reward": {"app", "panel", "presentation", "recording", "velocity_inputs"},
+    "core": {"app", "panel", "presentation", "recording", "reward", "velocity_inputs", "video"},
+    "presentation": {"app", "panel", "recording", "reward", "velocity_inputs", "video"},
+    "velocity_inputs": {"app", "panel", "presentation", "recording", "reward", "video"},
+    "recording": {"app", "panel", "presentation", "velocity_inputs", "video"},
+    "reward": {"app", "panel", "presentation", "recording", "velocity_inputs", "video"},
+    "video": {"app", "panel", "presentation", "reward", "velocity_inputs"},
     "panel": {"app", "presentation", "velocity_inputs"},
     # A paradigm may use the shared layers, but not the panel that runs it
     # (that would be a cycle).  Its console entry point (``cli.py``) is the one

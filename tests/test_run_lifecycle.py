@@ -73,6 +73,19 @@ def test_complete_seals_the_run_into_finishing(aborted, outcome):
         station.close()
 
 
+def test_complete_notifies_hooks_once_after_the_final_state_is_visible():
+    station = make_station()
+    try:
+        run_id, view, _ = enter_with_stream(station)
+        seen = []
+        view.on_complete(lambda: seen.append(station.snapshot()["status"]))
+        view.complete(state={"phase": "done"})
+        view.complete(state={"phase": "done"}, aborted=True)
+        assert seen == ["finishing"]
+    finally:
+        station.close()
+
+
 def test_stop_on_the_end_screen_keeps_the_run_finishing():
     station = make_station()
     try:

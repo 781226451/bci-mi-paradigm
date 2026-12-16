@@ -21,10 +21,16 @@ from uuid import UUID
 
 from loguru import logger
 
+from ..core.control import PanelControl
 from ..core.monitor import PARADIGM, STREAMS
 from ..core.params import ConfigError
-
-from ..core.control import PanelControl
+from ..video import (
+    CameraPreview,
+    CameraServiceError,
+    CameraServiceRejected,
+    CameraServiceUnavailable,
+    list_cameras,
+)
 from .log_buffer import LogBuffer
 from .schema import config_payload
 from .sse import stream
@@ -104,10 +110,28 @@ def _content_type(name: str) -> str:
 
 def _whep_path(variable: str) -> str:
     path = os.environ.get(variable, "").strip()
-    if path and not re.fullmatch(r"/media/(?:[A-Za-z0-9_-]+/)+whep", path):
+    if path and not re.fullmatch(r"/media/(?:[A-Za-z0-9_~-]+/)+whep", path):
         logger.warning("{} must be a path such as /media/webgrid/whep", variable)
         return ""
     return path
+
+
+def _camera_service_error(exc: CameraServiceError) -> tuple[HTTPStatus, str]:
+    """A browser-facing message for a failed camera-service request."""
+    if isinstance(exc, CameraServiceRejected):
+        if exc.status == HTTPStatus.UNAUTHORIZED:
+            return (
+                HTTPStatus.BAD_GATEWAY,
+                "camera-service 需要访问令牌：请设置 BCIMI_CAMERA_SERVICE_TOKEN 后重启控制台",
+            )
+        detail = f"：{exc.detail}" if exc.detail else ""
+        return HTTPStatus.BAD_GATEWAY, f"camera-service 返回 HTTP {exc.status}{detail}"
+    if isinstance(exc, CameraServiceUnavailable):
+        return (
+            HTTPStatus.SERVICE_UNAVAILABLE,
+            "无法连接 camera-service：请确认服务正在运行（默认地址 127.0.0.1:8090）",
+        )
+    return HTTPStatus.BAD_GATEWAY, f"camera-service 调用失败：{exc}"
 
 
 def _make_handler(station: PanelControl, logs: LogBuffer, closed: threading.Event) -> type[BaseHTTPRequestHandler]:
@@ -117,6 +141,7 @@ def _make_handler(station: PanelControl, logs: LogBuffer, closed: threading.Even
 
     lan_subnet = os.environ.get("BCIMI_WEBGRID_LAN_NETWORK", "").strip() if is_web_grid else ""
     lan_control = os.environ.get("BCIMI_WEBGRID_LAN_CONTROL", "").strip() == "1"
+    preview = CameraPreview()
     lan_network = None
     if lan_subnet:
         try:
@@ -160,7 +185,9 @@ def _make_handler(station: PanelControl, logs: LogBuffer, closed: threading.Even
             return not forwarded and not cross_origin_write and (origin is None or origin == f"http://{host}")
 
         def _monitor_path(self) -> str:
-            return (lan_monitor_path if self._lan_authorized else "") or monitor_path
+            return preview.whep_path or (
+                (lan_monitor_path if self._lan_authorized else "") or monitor_path
+            )
 
         @property
         def _lan_read_only(self) -> bool:
@@ -193,6 +220,15 @@ def _make_handler(station: PanelControl, logs: LogBuffer, closed: threading.Even
                     self._json(HTTPStatus.OK, snapshot)
                 elif path == "/api/config":
                     self._json(HTTPStatus.OK, config_payload(station, read_only=self._lan_read_only))
+                elif path == "/api/cameras":
+                    try:
+                        cameras = list_cameras()
+                    except CameraServiceError as exc:
+                        logger.warning("camera lookup failed: {}", exc)
+                        status, error = _camera_service_error(exc)
+                        self._json(status, {"error": error})
+                    else:
+                        self._json(HTTPStatus.OK, {"cameras": cameras})
                 elif path == "/api/monitor" and is_web_grid:
                     self._json(HTTPStatus.OK, {"whep_path": self._monitor_path() or None})
                 elif path.startswith("/api/runs/") and path.endswith("/session-config"):
@@ -217,6 +253,12 @@ def _make_handler(station: PanelControl, logs: LogBuffer, closed: threading.Even
                     self._whep()
                 elif self._lan_read_only:
                     self._json(HTTPStatus.FORBIDDEN, {"error": "局域网入口仅供观看与监控"})
+                elif path == "/api/video/open" and is_web_grid:
+                    payload = self._read_json()
+                    serial = payload.get("serial")
+                    if not isinstance(serial, str):
+                        raise ValueError("serial 必须是摄像头序列号字符串")
+                    self._json(HTTPStatus.OK, preview.open(serial))
                 elif path == "/api/start":
                     payload = self._read_json()
                     self._json(HTTPStatus.OK, station.start(payload))
@@ -259,6 +301,10 @@ def _make_handler(station: PanelControl, logs: LogBuffer, closed: threading.Even
                     self._json(HTTPStatus.NOT_FOUND, {"error": "not found"})
             except ConfigError as exc:
                 self._json(HTTPStatus.BAD_REQUEST, {"error": str(exc), "field": exc.field})
+            except CameraServiceError as exc:
+                logger.warning("camera preview request failed: {}", exc)
+                status, error = _camera_service_error(exc)
+                self._json(status, {"error": error})
             except (TypeError, ValueError) as exc:
                 self._json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
             except RuntimeError as exc:

@@ -126,6 +126,7 @@ def test_lan_subnet_allows_webui_and_whep_without_login(relay):
         assert status == 200
         assert json.loads(body)["control"] is False
     assert request(port, "POST", "/api/stop")[0] == 403
+    assert request(port, "POST", "/api/video/open")[0] == 403
     assert request(port, "OPTIONS", PATH)[0] == 204
     assert request(port, "POST", PATH, b"sdp offer")[0] == 201
     assert request(port, "POST", PATH, Origin="http://other.example")[0] == 403

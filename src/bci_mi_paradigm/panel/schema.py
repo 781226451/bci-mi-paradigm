@@ -114,4 +114,7 @@ def config_payload(station: PanelControl, *, read_only: bool = False) -> dict[st
         "busy": busy,
         "control": station.control and not read_only,
         "options": {"serial_ports": serial_ports()},
+        # The live preview card and the WHEP relay currently ship with the
+        # WebGrid console; other paradigms only select a camera for recording.
+        "capabilities": {"video_preview": station.paradigm.name == "web_grid"},
     }

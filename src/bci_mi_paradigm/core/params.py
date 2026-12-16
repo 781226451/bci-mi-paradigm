@@ -84,6 +84,7 @@ class Form:
     group: str | None = None  # None: placed by the paradigm's form_layout
     hint: str = ""
     step: float | None = None
+    lookup: str | None = None  # optional query control next to the input, e.g. "camera"
 
 
 @dataclass(frozen=True, slots=True)
@@ -207,6 +208,7 @@ class Param:
             "max": self.max,
             "step": form.step,
             "options": list(self.choices),
+            "lookup": form.lookup,
             "hint": form.hint,
             "group": form.group,
             "scope": self.scope,

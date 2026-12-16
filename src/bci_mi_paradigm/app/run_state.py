@@ -5,9 +5,11 @@ from __future__ import annotations
 import math
 import threading
 import time
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
+
+from loguru import logger
 
 from ..core.config_resolve import ResolvedConfig
 from ..core.monitor import StateStream
@@ -84,6 +86,8 @@ class SessionView:
         self._controller = controller
         self._run_id = run.request.run_id
         self._stop = run.stop
+        self._complete_callbacks: list[Callable[[], None]] = []
+        self._completion_notified = False
 
     @property
     def run_id(self) -> str:
@@ -126,6 +130,16 @@ class SessionView:
     def set_blocks(self, blocks: list[dict[str, Any]]) -> None:
         self._controller.report(self.run_id, blocks=blocks)
 
+    def on_complete(self, callback: Callable[[], None]) -> None:
+        """Run ``callback`` once when the end state is first reported.
+
+        The callback runs after the final state has been published and before
+        ``complete`` returns.  Built-in paradigms call ``complete`` when their
+        end screen appears, so this is the point to stop work that belongs to
+        the running paradigm only (for example, session video recording).
+        """
+        self._complete_callbacks.append(callback)
+
     def complete(
         self, row: Mapping[str, Any] | None = None, *, state: Mapping[str, Any] | None = None,
         progress: Mapping[str, Any] | None = None, metrics: Mapping[str, Any] | None = None,
@@ -135,6 +149,14 @@ class SessionView:
             self.run_id, row=row, state=state, progress=progress, metrics=metrics,
             outcome="aborted" if aborted else "finished",
         )
+        if self._completion_notified:
+            return
+        self._completion_notified = True
+        for callback in list(self._complete_callbacks):
+            try:
+                callback()
+            except Exception:  # noqa: BLE001 - cleanup must not hide the sealed outcome
+                logger.exception("completion callback failed")
 
     def seal(self, outcome: str, error: str | None = None) -> None:
         self._controller.seal(self.run_id, outcome, error)
