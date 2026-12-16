@@ -272,7 +272,7 @@ class CenterOutApp:
             (self.cfg.auto_exit and now - self._done_at >= AUTO_EXIT_DELAY_S)
             or "space" in keys
             or "return" in keys
-            or self.input.any_pressed()
+            or self.input.end_screen_pressed(now)
         )
 
     # ------------------------------------------------------------------

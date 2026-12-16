@@ -1,4 +1,4 @@
-"""Startup must wait for a displayed window and confirmed mouse centering."""
+"""Input handling around the start and end of a paradigm run."""
 
 from __future__ import annotations
 
@@ -13,6 +13,31 @@ from bci_mi_paradigm.paradigms.web_grid.config import WebGridConfig
 from bci_mi_paradigm.paradigms.web_grid.geometry import Layout
 from bci_mi_paradigm.velocity_inputs import DeviceContext, MouseVelocitySource, VelocitySourceLost
 from bci_mi_paradigm.velocity_inputs.router import InputReader
+
+
+@pytest.mark.parametrize("app_class", [runner.WebGridApp, CenterOutApp])
+def test_end_screen_waits_for_a_new_press(app_class) -> None:
+    app = object.__new__(app_class)
+    app.cfg = WebGridConfig(auto_exit=False)
+    app._done_at = 10.0
+    layout = Layout.create(1280, 800, 2, 2)
+    device = Mock()
+    device.getPos.return_value = (0, 0)
+    device.getPressed.return_value = (True, False, False)
+    source = MouseVelocitySource(context=DeviceContext(layout=layout), device=device)
+    app.input = InputReader(None, layout, app.cfg, source=source)
+    try:
+        assert app.input.read(10.0, None)[2]  # The last trial consumed this press.
+        assert not app._exit_requested(10.1, [])
+        assert not app._exit_requested(13.0, [])
+
+        device.getPressed.return_value = (False, False, False)
+        assert not app._exit_requested(13.1, [])
+
+        device.getPressed.return_value = (True, False, False)
+        assert app._exit_requested(13.2, [])
+    finally:
+        app.input.close()
 
 
 @pytest.mark.parametrize("app_class", [runner.WebGridApp, CenterOutApp])

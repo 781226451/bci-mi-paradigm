@@ -290,12 +290,12 @@ class WebGridApp:
         self._exit = True
 
     def _exit_requested(self, now: float, keys: list[str]) -> bool:
-        """Leaving the blank end screen (auto-exit, space/return or a click)."""
+        """Leave the blank end screen after the timeout or an explicit input."""
         return (
             (self.cfg.auto_exit and now - self._done_at >= AUTO_EXIT_DELAY_S)
             or "space" in keys
             or "return" in keys
-            or self.input.any_pressed()
+            or self.input.end_screen_pressed(now)
         )
 
     # ------------------------------------------------------------------

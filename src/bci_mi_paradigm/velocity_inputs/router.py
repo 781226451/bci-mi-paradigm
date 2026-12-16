@@ -51,6 +51,8 @@ class InputReader:
             raise
         self.integrator = VelocityIntegrator(layout, clamp_px=clamp_px)
         self._initial_synced = False
+        self._end_buttons_released = False
+        self._end_input_lost = False
         logger.info(
             "input source: {} ({}), clicks={}",
             self.source.name,
@@ -201,9 +203,25 @@ class InputReader:
         return bool(pressed()) if callable(pressed) else False
 
     def any_pressed(self) -> bool:
-        """True while a selection button is held (used on the end screen)."""
+        """True while a selection button is held."""
         pressed = getattr(self.source, "button_pressed", None)
         return bool(pressed()) if callable(pressed) else False
+
+    def end_screen_pressed(self, now: float) -> bool:
+        """Wait for all selection buttons to be released before accepting a press."""
+        if self._end_input_lost or not callable(getattr(self.source, "button_pressed", None)):
+            return False
+        try:
+            # The joystick and LSL sources update their button state when read.
+            self.source.read(now)
+        except VelocitySourceLost as exc:
+            self._end_input_lost = True
+            logger.debug("end-screen button input unavailable: {}", exc)
+            return False
+        if not self.any_pressed():
+            self._end_buttons_released = True
+            return False
+        return self._end_buttons_released
 
     def reset_buttons(self) -> None:
         """Forget button edges when a block starts (keep cursor tracking)."""
