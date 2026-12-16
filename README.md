@@ -305,7 +305,7 @@ uv run webgrid --no-dashboard --lsl-state --lsl-state-stream MyRig --lsl-state-r
   "final": false,
   "state": {
     "phase": "run",
-    "target": {"index": 3, "row": 5, "col": 6, "label": "r6c7", "button": 1},
+    "target": {"index": 3, "row": 6, "col": 7, "label": "r6c7", "button": 1},
     "cursor": [27.9, 14.0],
     "dwell_progress": 0.0,
     "fps": 60.1
@@ -352,19 +352,19 @@ Web Grid 的字段对应关系：
           <origin>window_center</origin><x_axis>right</x_axis><y_axis>up</y_axis></window>
   <layout><left_px>-402.5</left_px><top_px>402.5</top_px><pitch_px>67</pitch_px>
           <line_width_px>1</line_width_px><cell_size_px>66</cell_size_px></layout>
-  <paradigm><required_button>1</required_button><grid_index_base>0</grid_index_base></paradigm>
+  <paradigm><required_button>1</required_button><grid_index_base>1</grid_index_base></paradigm>
 </desc>
 ```
 
 - `<devices>` 只列所选设备的 `CONDITION` 参数（设备种类本身已在 `condition/input`、`condition/reward`）；没有这类参数的设备（如鼠标）不出现，全都没有时整个节点省略。
 - `<screen_resolution>` 记录建流时所选显示器的像素宽高（`width_px` 和 `height_px`），在全屏和窗口模式下都适用。无法查询显示器时省略此节点。
 - `<window>` 来自建流前实测的 `win.size`。`state.cursor` 的像素坐标以窗口中心为原点，X 向右、Y 向上。回放到左上角原点的画布时，用 `x = window.width_px / 2 + x_px`、`y = window.height_px / 2 - y_px`。
-- Web Grid 的 `<layout>` 保存实际网格几何。目标中心为 `left_px + line_width_px + col * pitch_px + cell_size_px / 2` 和 `top_px - line_width_px - row * pitch_px - cell_size_px / 2`。状态流的 `iti` 阶段保留上一目标的信息，回放时该目标应隐藏。
+- Web Grid 的 `<layout>` 保存实际网格几何。先从样本的行列号减去流头的 `grid_index_base`，得到从 0 开始的 `r` 和 `c`。目标中心为 `left_px + line_width_px + c * pitch_px + cell_size_px / 2` 和 `top_px - line_width_px - r * pitch_px - cell_size_px / 2`。状态流的 `iti` 阶段保留上一目标的信息，回放时该目标应隐藏。
 - Center-Out 的 `<layout>` 保存 `ring_radius_px`、`target_radius_px` 和 `start_radius_px`。当前目标中心可直接读取 `state.target.x_px` 和 `state.target.y_px`。
 - `session`、`condition`、`screen_resolution`、`window`、`layout`、`paradigm` 各是一层“名字 → 标量”。`devices` 下每个设备族一层。
 - 值只能是字符串、数字、布尔或空：布尔值写作 `true`/`false`，空值写作空文本。
 - 勾选“发布 LSL 状态流”时，启动请求先检查由配置生成的 metadata。配置或 `stream_extras` 不合规时拒绝启动，错误会指出字段。运行时的窗口和布局在步骤 ② 测量并写入流描述。如果进入范式时窗口尺寸已有变化，本次运行会停止，重新启动即可重新测量。
-- `<paradigm>` 是范式自己补充的派生信息（范式实现可选方法 `stream_extras(config)`，返回一层“名字 → 标量”；名字须以字母或 `_` 开头，只含字母、数字、`_`、`.`、`-`）。Web Grid 的 `state.target.row` 和 `state.target.col` 从 0 开始计数（`grid_index_base`）。
+- `<paradigm>` 是范式自己补充的派生信息（范式实现可选方法 `stream_extras(config)`，返回一层“名字 → 标量”；名字须以字母或 `_` 开头，只含字母、数字、`_`、`.`、`-`）。Web Grid 的 `state.target.row` 和 `state.target.col` 从 1 开始计数，与标签和 `events.csv` 一致。读取旧 XDF 时，按其流头的 `grid_index_base` 解释行列号。
 
 #### 从 `bcimi.state/2` 升级
 

@@ -1024,6 +1024,11 @@ def test_web_grid_publishes_flipped_targets_and_complete_trial_progress(station,
             assert active["state"]["target"]["index"] == index
             assert active["state"]["target"]["onset_s"] == onset
             target = app.engine.target
+            lsl_target = active["state"]["target"]
+            panel_target = station.snapshot()["state"]["target"]
+            assert (lsl_target["row"], lsl_target["col"]) == (target.cell.row + 1, target.cell.col + 1)
+            assert (panel_target["row"], panel_target["col"]) == (target.cell.row, target.cell.col)
+            assert lsl_target["label"] == panel_target["label"] == target.cell.label
             app.input.read.return_value = (*target.centre_px, [target.required_button])
             app._run_frame(offset)
 

@@ -53,7 +53,7 @@ def test_web_grid_metadata_holds_the_session_and_the_condition() -> None:
     assert meta["state_rate"] == config.lsl_state_rate
     assert meta["paradigm"] == {
         "required_button": 1,
-        "grid_index_base": 0,
+        "grid_index_base": 1,
         "event_clock": "psychopy_monotonic",
     }
 

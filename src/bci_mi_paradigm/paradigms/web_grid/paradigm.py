@@ -25,6 +25,8 @@ from .settings import FORM_LAYOUT, TRIAL_FIELDS
 if TYPE_CHECKING:
     from ...presentation.window import PreparedPresentation
 
+LSL_GRID_INDEX_BASE = 1
+
 
 class WebGridParadigm:
     """Paradigm descriptor for the web-grid task."""
@@ -55,12 +57,24 @@ class WebGridParadigm:
         }
 
     def stream_extras(self, config: BaseConfig) -> Mapping[str, Any]:
-        """Derived facts for the LSL state-stream metadata (see panel.stream_meta)."""
+        """Derived facts for the LSL state-stream metadata."""
         return {
             "required_button": REQUIRED_BUTTON,
-            # ``target.row`` / ``target.col`` in the samples count from 0.
-            "grid_index_base": 0,
+            "grid_index_base": LSL_GRID_INDEX_BASE,
             "event_clock": "psychopy_monotonic",
+        }
+
+    def stream_state(self, state: dict[str, Any]) -> dict[str, Any]:
+        """Export LSL target indices in the same convention as the grid labels."""
+        target = state.get("target")
+        if not isinstance(target, dict):
+            return state
+        row, col = target.get("row"), target.get("col")
+        if type(row) is not int or type(col) is not int:
+            return state
+        return {
+            **state,
+            "target": {**target, "row": row + LSL_GRID_INDEX_BASE, "col": col + LSL_GRID_INDEX_BASE},
         }
 
     def describe(self, config: BaseConfig) -> str:
