@@ -7,6 +7,7 @@ import json
 import tomllib
 import urllib.request
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -29,8 +30,10 @@ from bci_mi_paradigm.paradigms import get_paradigm, paradigm_names
 from bci_mi_paradigm.paradigms.center_out.config import CenterOutConfig
 from bci_mi_paradigm.paradigms.center_out.geometry import Field
 from bci_mi_paradigm.paradigms.center_out.reporting import Reporter, trial_row
+from bci_mi_paradigm.paradigms.center_out.runner import CenterOutApp
 from bci_mi_paradigm.paradigms.center_out.session import (
     ClickEvent,
+    SessionEngine,
     Target,
     TrialResult,
 )
@@ -381,12 +384,34 @@ def test_center_out_reports_its_own_target_shape() -> None:
         begin_run(station)
         view = current_view(station)
         assert view.enter()
-        target = {
-            "index": 2, "target_index": 3, "label": "T4",
-            "angle_deg": 135.0, "x_px": -100.0, "y_px": 100.0, "active": True,
+        config = make_config("center_out")
+        field = Field.create(1280, 800, config.target_count, angle_offset_deg=22.5)
+        app = object.__new__(CenterOutApp)
+        app.engine = SessionEngine(config, field)
+        target = app.engine.begin(1.0).target
+        app.state = "run"
+        app.block = 1
+        app._fps = 0.0
+        app._next_publish = 0.0
+        app.monitor = view
+        app.input = SimpleNamespace(cursor_px=(0.0, 0.0))
+        app.renderer = SimpleNamespace(cursor_flash_until=0.0)
+
+        app._publish(1.0, 0.01)
+
+        state = station.snapshot()["state"]
+        assert state["phase"] == "wait_center"
+        position = tuple(round(value, 1) for value in target.centre_px)
+        assert state["target"] == {
+            "index": 1,
+            "target_index": target.index,
+            "label": target.label,
+            "angle_deg": round(target.angle_deg, 1),
+            "x_px": position[0],
+            "y_px": position[1],
+            "position": position,
+            "active": False,
         }
-        view.update(state={"target": target})
-        assert station.snapshot()["state"]["target"] == target
     finally:
         station.close()
 

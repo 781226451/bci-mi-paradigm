@@ -305,7 +305,7 @@ uv run webgrid --no-dashboard --lsl-state --lsl-state-stream MyRig --lsl-state-r
   "final": false,
   "state": {
     "phase": "run",
-    "target": {"index": 3, "row": 5, "col": 6, "label": "r6c7", "button": 1},
+    "target": {"index": 3, "row": 5, "col": 6, "label": "r6c7", "button": 1, "position": [58.0, -29.0]},
     "cursor": [27.9, 14.0],
     "dwell_progress": 0.0,
     "fps": 60.1
@@ -317,6 +317,8 @@ uv run webgrid --no-dashboard --lsl-state --lsl-state-stream MyRig --lsl-state-r
 ```
 
 开流时三个命名空间可以为空。范式自行决定何时提交阶段、目标、进度和指标。只有已提交试次才有 `last_trial`。接收端可以用 `status` 区分启动、运行和收尾。
+
+Web Grid 和 Center-Out 的 `state.target.position` 与 `state.cursor` 都是质心坐标 `[x, y]`，单位为像素，精确到 0.1 像素。原点在窗口中心，x 向右、y 向上。没有目标时，`state.target` 为 `null` 或在启动时省略。
 
 Web Grid 的字段对应关系：
 
@@ -366,7 +368,7 @@ Web Grid 的字段对应关系：
 | `phase` | `state.phase` | `state.phase`，含 `wait_center` |
 | `block` | `progress.block` | `progress.block` |
 | `trial` | `progress.trials_done` | `progress.trials_done` |
-| `target` | `state.target`，含 `index/row/col/label/button/onset_s` | `state.target`，含 `index/target_index/label/angle_deg/x_px/y_px/active` |
+| `target` | `state.target`，含 `index/row/col/label/button/onset_s/position` | `state.target`，含 `index/target_index/label/angle_deg/x_px/y_px/active/position` |
 | `cursor` | `state.cursor` | `state.cursor` |
 | `dwell_progress` | `state.dwell_progress` | `state.dwell_progress` |
 | `elapsed_s` | `progress.block_elapsed` | `progress.block_elapsed` |

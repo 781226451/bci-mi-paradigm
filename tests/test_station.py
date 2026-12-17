@@ -1024,6 +1024,9 @@ def test_web_grid_publishes_flipped_targets_and_complete_trial_progress(station,
             assert active["state"]["target"]["index"] == index
             assert active["state"]["target"]["onset_s"] == onset
             target = app.engine.target
+            assert active["state"]["target"]["position"] == tuple(
+                round(value, 1) for value in app.layout.centre_px(target.cell)
+            )
             app.input.read.return_value = (*target.centre_px, [target.required_button])
             app._run_frame(offset)
 

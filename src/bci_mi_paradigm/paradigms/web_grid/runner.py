@@ -541,7 +541,15 @@ class WebGridApp:
         self.monitor.update(
             state={
                 'phase': 'run',
-                'target': {'row': target.cell.row, 'col': target.cell.col, 'label': target.cell.label, 'button': target.required_button, 'index': target.index, 'onset_s': flip_time},
+                'target': {
+                    'row': target.cell.row,
+                    'col': target.cell.col,
+                    'label': target.cell.label,
+                    'button': target.required_button,
+                    'index': target.index,
+                    'onset_s': flip_time,
+                    'position': tuple(round(value, 1) for value in target.centre_px),
+                },
                 'dwell_progress': 0.0,
             },
             progress={

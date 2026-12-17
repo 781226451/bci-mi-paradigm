@@ -532,19 +532,19 @@ class CenterOutApp:
             elif engine.waiting_for_center:
                 phase = "wait_center"
         target = engine.target
-        target_info = (
-            {
+        target_info = None
+        if target is not None and phase in ("run", "iti", "wait_center"):
+            x_px, y_px = (round(value, 1) for value in target.target.centre_px)
+            target_info = {
                 "index": target.index,
                 "target_index": target.target.index,
                 "label": target.target.label,
                 "angle_deg": round(target.target.angle_deg, 1),
-                "x_px": round(target.target.centre_px[0], 1),
-                "y_px": round(target.target.centre_px[1], 1),
+                "x_px": x_px,
+                "y_px": y_px,
+                "position": (x_px, y_px),
                 "active": engine.phase is Phase.RUNNING,
             }
-            if target is not None and phase in ("run", "iti", "wait_center")
-            else None
-        )
         block_elapsed = (
             engine.elapsed(now) if engine.session_start is not None else None
         )
