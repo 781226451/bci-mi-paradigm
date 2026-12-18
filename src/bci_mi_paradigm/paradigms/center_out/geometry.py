@@ -98,6 +98,13 @@ class Field:
     def centre_px(self) -> tuple[float, float]:
         return 0.0, 0.0
 
+    def stream_geometry(self) -> dict[str, int | float]:
+        return {
+            "ring_radius_px": self.ring_radius_px,
+            "target_radius_px": self.target_radius_px,
+            "start_radius_px": self.start_radius_px,
+        }
+
     def target(self, index: int) -> RingTarget:
         return self.targets[index]
 

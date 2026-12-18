@@ -72,6 +72,9 @@ class RunState:
             "schema": STATE_SCHEMA, "run_id": self.request.run_id, "session_id": self.session_id,
             "status": status, "error": self.error, "final": final, **self.dynamic(),
         }
+        stream_state = getattr(self.request.resolved.paradigm, "stream_state", None)
+        if callable(stream_state):
+            sample["state"] = stream_state(sample["state"])
         if self.trials:
             sample["last_trial"] = self.trials[-1]
         return sample

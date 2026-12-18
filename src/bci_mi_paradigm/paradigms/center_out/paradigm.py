@@ -8,14 +8,19 @@ moves to it and selects it by dwell or click.
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from contextlib import AbstractContextManager
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from ...core.monitor import SessionMonitor
 from ...core.paradigm import ExperimentResult
 from ...core.config import BaseConfig
 from .config import CenterOutConfig
+from .geometry import Field
 from .settings import FORM_LAYOUT, TRIAL_FIELDS
+
+if TYPE_CHECKING:
+    from ...presentation.window import PreparedPresentation
 
 
 class CenterOutParadigm:
@@ -58,16 +63,28 @@ class CenterOutParadigm:
     # ------------------------------------------------------------------
     # running
     # ------------------------------------------------------------------
+    def prepare_presentation(
+        self, config: BaseConfig,
+    ) -> AbstractContextManager[PreparedPresentation[Field]]:
+        from ...presentation.window import prepare_presentation
+
+        cfg = _center_config(config)
+        return prepare_presentation(cfg, lambda width, height: center_out_field(cfg, width, height))
+
     def run(
         self,
         config: BaseConfig,
         recorder: Any,
         monitor: SessionMonitor,
+        *,
+        presentation: PreparedPresentation[Field] | None = None,
     ) -> ExperimentResult:
         from .reporting import result_metrics
         from .runner import run_center_out_session
 
-        summary = run_center_out_session(_center_config(config), recorder, monitor=monitor)
+        summary = run_center_out_session(
+            _center_config(config), recorder, monitor=monitor, presentation=presentation,
+        )
         return ExperimentResult(
             aborted=bool(summary.get("aborted", False)), duration_s=summary["duration_s"],
             metrics=result_metrics(summary),
@@ -84,6 +101,16 @@ class CenterOutParadigm:
             return app.render_preview(path)
         finally:
             app.close()
+
+
+def center_out_field(config: CenterOutConfig, width: int, height: int) -> Field:
+    return Field.create(
+        width, height, config.target_count,
+        ring_radius=config.ring_radius,
+        target_radius=config.target_radius,
+        start_radius=config.start_radius,
+        angle_offset_deg=config.angle_offset_deg,
+    )
 
 
 def _center_config(config: BaseConfig) -> CenterOutConfig:

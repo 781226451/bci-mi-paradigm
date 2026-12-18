@@ -22,7 +22,7 @@ from psychopy import core, event
 from ...core.i18n import Strings
 from ...core.monitor import NullMonitor, SessionMonitor
 from ...presentation.themes import get_theme
-from ...presentation.window import create_window, window_state
+from ...presentation.window import PreparedPresentation, create_window, window_state
 from ...recording.lsl import pylsl
 from ...recording.recorder import startup_stage
 from ...velocity_inputs.base import VelocitySourceLost
@@ -30,7 +30,7 @@ from ...velocity_inputs.router import InputReader
 from .config import WebGridConfig
 from .geometry import Cell, Layout
 from .i18n import STRINGS as WEB_GRID_STRINGS
-from .paradigm import PARADIGM
+from .paradigm import PARADIGM, grid_layout
 from .renderer import Renderer
 from .reporting import Reporter
 from .scoring import SessionStats, merge_stats
@@ -65,6 +65,8 @@ class WebGridApp:
         config: WebGridConfig,
         recorder: Any | None = None,
         monitor: SessionMonitor | None = None,
+        *,
+        presentation: PreparedPresentation[Layout] | None = None,
     ) -> None:
         self.cfg = config
         self.rec = recorder
@@ -72,23 +74,22 @@ class WebGridApp:
         self.strings = Strings(config.language, WEB_GRID_STRINGS)
         self.theme = get_theme(config.theme)
 
-        with startup_stage(recorder, "window"):
-            self.win = create_window(config)
-        width, height = (int(v) for v in self.win.size)
-        if recorder is not None:
-            recorder.window_opened(**window_state(self.win, config))
-        try:
-            self.layout = Layout.create(
-                width,
-                height,
-                config.rows,
-                config.cols,
-                margin_fraction=self.theme.layout.grid_margin,
-                line_width_factor=self.theme.layout.grid_line_width_factor,
-            )
-        except BaseException:
-            self.win.close()
-            raise
+        self._owns_window = presentation is None
+        if presentation is None:
+            with startup_stage(recorder, "window"):
+                self.win = create_window(config)
+                try:
+                    width, height = (int(v) for v in self.win.size)
+                    self.layout = grid_layout(config, width, height)
+                    if recorder is not None:
+                        recorder.window_opened(**window_state(self.win, config))
+                except BaseException:
+                    self.win.close()
+                    raise
+        else:
+            self.win = presentation.window
+            self.layout = presentation.geometry
+        width, height = self.layout.window_w, self.layout.window_h
         self.ui = max(
             UI_SCALE_RANGE[0],
             min(
@@ -116,7 +117,7 @@ class WebGridApp:
                     self.win, self.layout, config, clamp_px=clamp_px, clock=core.getTime
                 )
         except BaseException:
-            self.win.close()
+            self._close_window()
             raise
         try:
             with startup_stage(recorder, "reward"):
@@ -128,7 +129,7 @@ class WebGridApp:
                 )
         except BaseException:
             self.input.close()
-            self.win.close()
+            self._close_window()
             raise
 
         # One engine per block; the shared RNG keeps blocks reproducible but
@@ -677,20 +678,26 @@ class WebGridApp:
         except Exception:  # noqa: BLE001 - backend dependent
             logger.debug("could not restore the operating-system cursor")
         try:
-            self.win.close()
+            self._close_window()
         except Exception:  # noqa: BLE001  # pragma: no cover
             logger.exception("error closing the PsychoPy window")
         if self.rec is not None:
             self.rec.close()
+
+    def _close_window(self) -> None:
+        if self._owns_window:
+            self.win.close()
 
 
 def run_grid_session(
     config: WebGridConfig,
     recorder: Any,
     monitor: SessionMonitor | None = None,
+    *,
+    presentation: PreparedPresentation[Layout] | None = None,
 ) -> dict[str, Any]:
     """Run one grid session and return its summary."""
-    app = WebGridApp(config, recorder=recorder, monitor=monitor)
+    app = WebGridApp(config, recorder=recorder, monitor=monitor, presentation=presentation)
     try:
         app.run()
     finally:

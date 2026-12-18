@@ -21,14 +21,14 @@ from psychopy import core, event
 from ...core.i18n import Strings
 from ...core.monitor import NullMonitor, SessionMonitor
 from ...presentation.themes import get_theme
-from ...presentation.window import create_window, window_state
+from ...presentation.window import PreparedPresentation, create_window, window_state
 from ...recording.recorder import startup_stage
 from ...velocity_inputs.base import VelocitySourceLost
 from ...velocity_inputs.router import InputReader
 from .config import CenterOutConfig
 from .geometry import Field
 from .i18n import STRINGS as CENTER_OUT_STRINGS
-from .paradigm import PARADIGM
+from .paradigm import PARADIGM, center_out_field
 from .renderer import Renderer
 from .reporting import Reporter
 from .scoring import SessionStats, merge_stats
@@ -59,6 +59,8 @@ class CenterOutApp:
         config: CenterOutConfig,
         recorder: Any | None = None,
         monitor: SessionMonitor | None = None,
+        *,
+        presentation: PreparedPresentation[Field] | None = None,
     ) -> None:
         self.cfg = config
         self.rec = recorder
@@ -66,24 +68,22 @@ class CenterOutApp:
         self.strings = Strings(config.language, CENTER_OUT_STRINGS)
         self.theme = get_theme(config.theme)
 
-        with startup_stage(recorder, "window"):
-            self.win = create_window(config)
-        width, height = (int(v) for v in self.win.size)
-        if recorder is not None:
-            recorder.window_opened(**window_state(self.win, config))
-        try:
-            self.field = Field.create(
-                width,
-                height,
-                config.target_count,
-                ring_radius=config.ring_radius,
-                target_radius=config.target_radius,
-                start_radius=config.start_radius,
-                angle_offset_deg=config.angle_offset_deg,
-            )
-        except BaseException:
-            self.win.close()
-            raise
+        self._owns_window = presentation is None
+        if presentation is None:
+            with startup_stage(recorder, "window"):
+                self.win = create_window(config)
+                try:
+                    width, height = (int(v) for v in self.win.size)
+                    self.field = center_out_field(config, width, height)
+                    if recorder is not None:
+                        recorder.window_opened(**window_state(self.win, config))
+                except BaseException:
+                    self.win.close()
+                    raise
+        else:
+            self.win = presentation.window
+            self.field = presentation.geometry
+        width, height = self.field.window_w, self.field.window_h
         self.ui = max(
             UI_SCALE_RANGE[0],
             min(
@@ -105,7 +105,7 @@ class CenterOutApp:
             with startup_stage(recorder, "input"):
                 self.input = InputReader(self.win, self.field, config, clock=core.getTime)
         except BaseException:
-            self.win.close()
+            self._close_window()
             raise
         try:
             with startup_stage(recorder, "reward"):
@@ -117,7 +117,7 @@ class CenterOutApp:
                 )
         except BaseException:
             self.input.close()
-            self.win.close()
+            self._close_window()
             raise
 
         self._rng = random.Random(config.seed)
@@ -623,20 +623,26 @@ class CenterOutApp:
         except Exception:  # noqa: BLE001 - backend dependent
             logger.debug("could not restore the operating-system cursor")
         try:
-            self.win.close()
+            self._close_window()
         except Exception:  # noqa: BLE001  # pragma: no cover
             logger.exception("error closing the PsychoPy window")
         if self.rec is not None:
             self.rec.close()
+
+    def _close_window(self) -> None:
+        if self._owns_window:
+            self.win.close()
 
 
 def run_center_out_session(
     config: CenterOutConfig,
     recorder: Any,
     monitor: SessionMonitor | None = None,
+    *,
+    presentation: PreparedPresentation[Field] | None = None,
 ) -> dict[str, Any]:
     """Run one center-out session and return its summary."""
-    app = CenterOutApp(config, recorder=recorder, monitor=monitor)
+    app = CenterOutApp(config, recorder=recorder, monitor=monitor, presentation=presentation)
     try:
         app.run()
     finally:

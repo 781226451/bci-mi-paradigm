@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import platform
 from collections.abc import Callable
+from contextlib import ExitStack
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -193,6 +194,8 @@ def start_session(
 
     locked = lock_session(resolved)
     recorder = locked.recorder
+    resources = ExitStack()
+    presentation = None
     publisher = None
     transferred = False
     result = ExperimentResult(aborted=True)
@@ -203,23 +206,33 @@ def start_session(
 
         if not monitor.wait_step(STREAMS):
             return _abort_before(locked, STREAMS)
-        with startup_stage(recorder, "lsl_state"):
-            if config.lsl_state:
-                from ..recording.lsl_state import LslStatePublisher
-                from ..recording.stream_meta import state_metadata, state_source_id
+        if config.lsl_state:
+            from ..presentation.window import screen_resolution
+            from ..recording.lsl_state import LslStatePublisher
+            from ..recording.stream_meta import state_metadata, state_source_id
 
-                try:
+            try:
+                prepare = getattr(paradigm, "prepare_presentation", None)
+                if callable(prepare):
+                    with startup_stage(recorder, "window"):
+                        presentation = resources.enter_context(prepare(config))
+                        recorder.window_opened(**presentation.state)
+                with startup_stage(recorder, "lsl_state"):
                     metadata = state_metadata(
                         paradigm, config, families, session_id=locked.session_id, run_id=monitor.run_id,
+                        screen_resolution=screen_resolution(config.screen),
+                        window=presentation.state if presentation is not None else None,
+                        layout=presentation.geometry.stream_geometry() if presentation is not None else None,
                     )
                     publisher = LslStatePublisher(
                         monitor.lsl_snapshot, config.lsl_state_stream, config.lsl_state_rate,
                         metadata=metadata, source_id=state_source_id(monitor.run_id),
                     )
                     publisher.start()
-                except Exception as exc:
-                    monitor.stream_failed(f"{type(exc).__name__}: {exc}")
-                    raise
+            except Exception as exc:
+                monitor.stream_failed(f"{type(exc).__name__}: {exc}")
+                raise
+        with startup_stage(recorder, "lsl_state"):
             transferred = monitor.streams_opened(publisher)
         if not transferred:
             return _abort_before(locked, STREAMS)
@@ -228,9 +241,14 @@ def start_session(
         })
         if not monitor.wait_step(PARADIGM) or not monitor.enter():
             return _abort_before(locked, PARADIGM)
+        run_options: dict[str, Any] = {"monitor": monitor}
+        if presentation is not None:
+            with startup_stage(recorder, "window"):
+                presentation.show()
+            run_options["presentation"] = presentation
         recorder.event("paradigm_entered", recorder.now())
         with use_reward_catalog(reward_catalog or get_reward_catalog()):
-            result = paradigm.run(config, recorder, monitor=monitor)
+            result = paradigm.run(config, recorder, **run_options)
         validate_value((dict(result.metrics), result.duration_s))
         monitor.complete(metrics=result.metrics, aborted=result.aborted)
         return result
@@ -241,11 +259,14 @@ def start_session(
     finally:
         monitor.seal("aborted" if monitor.stop_requested or result.aborted else "finished")
         try:
-            if publisher is not None:
-                if not transferred:
-                    publisher.close()
-                if not publisher.join(timeout=2.0):
-                    logger.warning("timed out waiting for the LSL state outlet to close")
+            try:
+                resources.close()
+            finally:
+                if publisher is not None:
+                    if not transferred:
+                        publisher.close()
+                    if not publisher.join(timeout=2.0):
+                        logger.warning("timed out waiting for the LSL state outlet to close")
         finally:
             locked.close()
 

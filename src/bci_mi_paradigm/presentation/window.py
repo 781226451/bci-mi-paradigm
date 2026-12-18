@@ -6,28 +6,104 @@ is created in exactly one place and can be closed by its owner.
 
 from __future__ import annotations
 
-from typing import Any
+import sys
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any, Generic, Protocol, TypeVar
 
 from loguru import logger
-from psychopy import logging as plog
-from psychopy import visual
 
 from ..core.config import BaseConfig
 from .themes import get_theme
 
+if TYPE_CHECKING:
+    from psychopy import visual
+
+
+class PresentationGeometry(Protocol):
+    def stream_geometry(self) -> Mapping[str, int | float]:
+        """The geometry needed to place the recorded stimuli."""
+
+
+Geometry = TypeVar("Geometry", bound=PresentationGeometry)
+
+
+@dataclass(frozen=True)
+class PreparedPresentation(Generic[Geometry]):
+    window: visual.Window
+    state: dict[str, Any]
+    geometry: Geometry
+
+    def show(self) -> None:
+        """Show the measured window and check that its coordinate space still matches."""
+        handle = self.window.winHandle
+        handle.set_visible(True)
+        handle.dispatch_events()
+        width, height = (int(v) for v in self.window.size)
+        if (width, height) != (self.state["width"], self.state["height"]):
+            raise RuntimeError("实验窗口尺寸在建流后改变，请重新启动实验")
+
+
+@contextmanager
+def prepare_presentation(
+    config: BaseConfig, make_geometry: Callable[[int, int], Geometry],
+) -> Iterator[PreparedPresentation[Geometry]]:
+    """Own the measured window from stream preparation through the end of the run."""
+    win = create_window(config)
+    try:
+        win.winHandle.set_visible(False)
+        state = window_state(win, config)
+        geometry = make_geometry(state["width"], state["height"])
+        yield PreparedPresentation(win, state, geometry)
+    finally:
+        try:
+            win.close()
+        except Exception:  # noqa: BLE001 - preserve a failure during startup or the run
+            logger.exception("error closing the PsychoPy window")
+
+
+def screen_resolution(index: int) -> tuple[int, int] | None:
+    """Read the selected display's pixel dimensions before opening a window."""
+    try:
+        from pyglet import canvas
+
+        # PsychoPy tries a separate X screen before indexing the default display.
+        if sys.platform.startswith("linux") and index > 0:
+            from pyglet.canvas.xlib import NoSuchDisplayException
+
+            try:
+                screens = canvas.Display(x_screen=index).get_screens()
+            except NoSuchDisplayException:
+                screens = canvas.get_display().get_screens()
+        else:
+            screens = canvas.get_display().get_screens()
+        screen = screens[index if 0 <= index < len(screens) else 0]
+        # Windows can report screen bounds in DPI-scaled desktop coordinates.
+        dimensions = screen.get_mode() if sys.platform == "win32" else screen
+        width, height = int(dimensions.width), int(dimensions.height)
+        if width > 0 and height > 0:
+            return width, height
+    except Exception as exc:  # noqa: BLE001 - display backends can be unavailable
+        logger.debug("could not query the resolution of screen {}: {}", index, exc)
+    return None
+
 
 def create_window(config: BaseConfig) -> visual.Window:
     """Open the experiment window (fullscreen by default)."""
+    from psychopy import logging as plog
+    from psychopy import visual
+
     size = (config.window_width, config.window_height)
     if config.fullscreen:
         try:
-            import pyglet
+            from pyglet import canvas
 
-            screens = pyglet.canvas.get_display().get_screens()
+            screens = canvas.get_display().get_screens()
             screen = screens[min(max(config.screen, 0), len(screens) - 1)]
             size = (screen.width, screen.height)
         except Exception:  # noqa: BLE001 - backend fallback
-            logger.debug("could not query the physical screen size")
+            logger.debug("could not query the screen bounds for the fullscreen window")
 
     window = visual.Window(
         size=size,

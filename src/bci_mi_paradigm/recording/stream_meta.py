@@ -10,21 +10,24 @@ without writing code: every ``CONDITION`` parameter (what the subject
 experiences) is exported, plus the ``CONDITION`` parameters of each selected
 device.  ``HOST`` (ports, stream names) and ``ARCHIVE`` (paths) values are left
 out, and so is any parameter declared with ``stream=False`` (presentation
-details such as the UI language, theme or window size).  A paradigm may add
+details such as the UI language, theme or window size). The selected display's
+resolution, when available, is recorded separately. A paradigm may add
 derived facts by defining the optional method
 ``stream_extras(config) -> Mapping``; it is looked up with ``getattr`` so it is
 not part of the :class:`~bci_mi_paradigm.core.paradigm.Paradigm` protocol.
 
 The layout is fixed and written by
 :func:`bci_mi_paradigm.recording.lsl.create_desc`:
-``session``, ``condition`` and ``paradigm`` are flat mappings of scalars
-(str, int, float, bool or None) whose keys are XML element names, and
+``session``, ``condition``, ``screen_resolution``, ``window``, ``layout`` and
+``paradigm`` are flat mappings
+of scalars (str, int, float, bool or None) whose keys are XML element names, and
 ``devices`` holds one such mapping per device family.  ``stream_extras`` must
 return such a flat mapping too; a list or a nested value is refused.
 """
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Any
 
 from ..core.config import BaseConfig
@@ -98,6 +101,9 @@ def state_metadata(
     *,
     session_id: str,
     run_id: str,
+    screen_resolution: tuple[int, int] | None = None,
+    window: Mapping[str, Any] | None = None,
+    layout: Mapping[str, int | float] | None = None,
 ) -> dict[str, Any]:
     """The ``desc`` content of one run's state stream."""
     meta: dict[str, Any] = {
@@ -114,6 +120,21 @@ def state_metadata(
     if devices:
         meta["devices"] = devices
     meta["state_rate"] = config.lsl_state_rate
+    if screen_resolution is not None:
+        width, height = screen_resolution
+        meta["screen_resolution"] = {"width_px": width, "height_px": height}
+    if window is not None:
+        meta["window"] = {
+            "width_px": window["width"],
+            "height_px": window["height"],
+            "screen": window["screen"],
+            "fullscreen": window["fullscreen"],
+            "origin": "window_center",
+            "x_axis": "right",
+            "y_axis": "up",
+        }
+    if layout is not None:
+        meta["layout"] = dict(layout)
     extras = getattr(paradigm, "stream_extras", None)
     if callable(extras):
         meta["paradigm"] = plain(dict(extras(config)))

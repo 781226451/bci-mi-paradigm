@@ -27,11 +27,13 @@ __all__ = ["LslStateOutlet", "create_desc", "pylsl", "validate_desc"]
 # Element names written from parameter names and paradigm extras.
 _NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_.-]*")
 # The sections of the state stream's ``desc``, in the order they are written.
-# Keep in step with panel.stream_meta.state_metadata, which builds them (this
-# layer may not import the panel); tests/test_stream_meta.py runs every
-# registered paradigm through both, so a section added there but not here fails.
+# Keep in step with stream_meta.state_metadata, which builds them.
+# tests/test_stream_meta.py checks both for every registered paradigm.
 _REQUIRED = ("schema", "session", "condition", "state_rate")
-_SECTIONS = ("schema", "session", "condition", "devices", "state_rate", "paradigm")
+_GEOMETRY_SECTIONS = ("screen_resolution", "window", "layout")
+_SECTIONS = (
+    "schema", "session", "condition", "devices", "state_rate", *_GEOMETRY_SECTIONS, "paradigm",
+)
 
 
 def _name(key: Any, path: str) -> str:
@@ -64,10 +66,10 @@ def _check_section(path: str, values: Any) -> None:
 def validate_desc(metadata: Mapping[str, Any]) -> None:
     """Check the state stream's metadata without writing it (no liblsl needed).
 
-    Only the fixed layout built by :func:`panel.stream_meta.state_metadata`:
-    ``schema`` and ``state_rate`` are values; ``session``, ``condition`` and
-    ``paradigm`` are flat sections of scalars; ``devices`` holds one such
-    section per device family.  Anything else - an unknown or missing
+    Only the fixed layout built by :func:`.stream_meta.state_metadata`:
+    ``schema`` and ``state_rate`` are values; ``session``, ``condition``,
+    ``screen_resolution``, ``window``, ``layout`` and ``paradigm`` are flat sections of scalars;
+    ``devices`` holds one such section per device family. Anything else - an unknown or missing
     section, a nested value, a list, a key that is no XML element name -
     raises ``ValueError``/``TypeError`` naming where it is.  The panel calls
     this when a run is requested, so a bad description stops the run before
@@ -88,6 +90,9 @@ def validate_desc(metadata: Mapping[str, Any]) -> None:
     for family, values in devices.items():
         _check_section(f"devices.{_name(family, 'devices')}", values)
     _text(metadata["state_rate"], "state_rate")
+    for section in _GEOMETRY_SECTIONS:
+        if section in metadata:
+            _check_section(section, metadata[section])
     _check_section("paradigm", metadata.get("paradigm") or {})
 
 
@@ -112,6 +117,9 @@ def create_desc(desc: Any, metadata: Mapping[str, Any]) -> None:
         for family, values in metadata["devices"].items():
             _write_section(devices, family, values)
     desc.append_child_value("state_rate", _text(metadata["state_rate"], "state_rate"))
+    for section in _GEOMETRY_SECTIONS:
+        if section in metadata:
+            _write_section(desc, section, metadata[section])
     if metadata.get("paradigm"):
         _write_section(desc, "paradigm", metadata["paradigm"])
 

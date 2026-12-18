@@ -1021,12 +1021,17 @@ def test_web_grid_publishes_flipped_targets_and_complete_trial_progress(station,
             active = publisher.snapshot()
             assert active["state"]["phase"] == "run"
             assert active["progress"]["block"] == block and active["progress"]["trials_done"] == index - 1
-            assert active["state"]["target"]["index"] == index
-            assert active["state"]["target"]["onset_s"] == onset
             target = app.engine.target
-            assert active["state"]["target"]["position"] == tuple(
+            lsl_target = active["state"]["target"]
+            panel_target = station.snapshot()["state"]["target"]
+            assert lsl_target["index"] == index
+            assert lsl_target["onset_s"] == onset
+            assert lsl_target["position"] == tuple(
                 round(value, 1) for value in app.layout.centre_px(target.cell)
             )
+            assert (lsl_target["row"], lsl_target["col"]) == (target.cell.row + 1, target.cell.col + 1)
+            assert (panel_target["row"], panel_target["col"]) == (target.cell.row, target.cell.col)
+            assert lsl_target["label"] == panel_target["label"] == target.cell.label
             app.input.read.return_value = (*target.centre_px, [target.required_button])
             app._run_frame(offset)
 
