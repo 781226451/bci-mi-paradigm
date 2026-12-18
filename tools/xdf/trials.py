@@ -75,9 +75,10 @@ def extract_trials(
                     raise ValueError(f"sample {number}: conflicting onset snapshots for trial {key}")
                 onsets[key] = onset
 
-        if last_trial := sample.get("last_trial"):
+        last_trial: dict | None = sample.get("last_trial")
+        if last_trial is not None:
             key = run_id, last_trial["block"], last_trial["trial"]
-            offset = last_trial.get("offset_s")
+            offset: float | None = last_trial.get("offset_s")
             result = TrialResult(
                 last_trial["cell"], last_trial["outcome"], last_trial["reason"],
                 float(offset) if offset is not None else None, last_trial.get("misclicks"),
@@ -102,10 +103,11 @@ def extract_trials(
         totals = counts[run_id]
         totals["attempts"] += 1
         totals["hits" if result.outcome == "hit" else "timeouts"] += 1
-        if result.misclicks is None:
+        misclicks = result.misclicks
+        if misclicks is None:
             totals["missing_misclicks"] += 1
         else:
-            totals["misclicks"] += result.misclicks
+            totals["misclicks"] += misclicks
         onset, end_s = onsets.get(key), result.end_s
         if onset is None or end_s is None:
             warnings.append(
@@ -118,8 +120,9 @@ def extract_trials(
         if cell != result.cell or duration < 0 or not math.isfinite(duration * 1000):
             raise ValueError(f"invalid target or time range for trial {key}")
         # Web Grid reports rt rounded to four decimal places in seconds.
-        if result.rt is not None and not math.isclose(duration, result.rt, rel_tol=0, abs_tol=0.000050001):
-            warnings.append(f"trial {key}: duration {duration:.9f}s disagrees with last_trial.rt {result.rt}s")
+        rt = result.rt
+        if rt is not None and not math.isclose(duration, rt, rel_tol=0, abs_tol=0.000050001):
+            warnings.append(f"trial {key}: duration {duration:.9f}s disagrees with last_trial.rt {rt}s")
         if result.outcome != "hit" and not include_failures:
             continue
         rows.append({
@@ -133,7 +136,7 @@ def extract_trials(
             "duration_ms": duration * 1000,
             "outcome": result.outcome,
             "reason": result.reason,
-            "misclicks": result.misclicks,
+            "misclicks": misclicks,
         })
 
     if missing_results := sum(key not in results for key in onsets):

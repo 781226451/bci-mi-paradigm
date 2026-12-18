@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import argparse
 import sys
-import xml.etree.ElementTree as ET
 from pathlib import Path
+from xml.etree.ElementTree import ParseError
 
 from .exporter import write_trials_csv
 from .trials import load_trials
@@ -32,7 +32,7 @@ def main() -> int:
         output = args.output or args.xdf.with_suffix(suffix)
         rows, warnings = load_trials(args.xdf, include_failures=args.include_failures, strict=args.strict)
         write_trials_csv(output, rows, include_misclicks=args.include_failures)
-    except (OSError, ValueError, KeyError, TypeError, ET.ParseError) as error:
+    except (OSError, ValueError, KeyError, TypeError, ParseError) as error:
         print(f"Error: {error}", file=sys.stderr)
         return 2
 

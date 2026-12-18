@@ -9,16 +9,24 @@ def validate_sample(sample: dict, number: int) -> None:
         if not condition:
             raise ValueError(f"sample {number}: {field} must be {expected}")
 
-    def string(value, field: str) -> None:
+    def optional_object(value: object, field: str) -> dict | None:
+        if isinstance(value, dict):
+            return value
+        require(value is None, field, "an object or null")
+        return None
+
+    def string(value: object, field: str) -> None:
         require(isinstance(value, str) and bool(value.strip()), field, "a nonempty string")
 
-    def count(value, field: str, minimum: int = 0) -> None:
+    def count(value: object, field: str, minimum: int = 0) -> None:
         require(type(value) is int and value >= minimum, field, f"an integer >= {minimum}")
 
-    def time(value, field: str) -> None:
+    def time(value: object, field: str) -> None:
         if value is not None:
-            require(type(value) in (int, float) and 0 <= value <= sys.float_info.max,
-                    field, "a finite nonnegative time in seconds")
+            require(
+                (type(value) is int or type(value) is float) and 0 <= value <= sys.float_info.max,
+                field, "a finite nonnegative time in seconds",
+            )
 
     require(isinstance(sample, dict), "sample", "an object")
     if "schema" in sample:
@@ -28,18 +36,16 @@ def validate_sample(sample: dict, number: int) -> None:
     require(isinstance(sample.get("state"), dict), "state", "an object")
     require(type(sample.get("final")) is bool, "final", "a boolean")
 
-    target = sample["state"].get("target")
+    target = optional_object(sample["state"].get("target"), "state.target")
     if target is not None:
-        require(isinstance(target, dict), "state.target", "an object or null")
         require(isinstance(sample.get("progress"), dict), "progress", "an object")
         count(sample["progress"].get("block"), "progress.block", 1)
         count(target.get("index"), "state.target.index", 1)
         string(target.get("label"), "state.target.label")
         time(target.get("onset_s"), "state.target.onset_s")
 
-    result = sample.get("last_trial")
+    result = optional_object(sample.get("last_trial"), "last_trial")
     if result is not None:
-        require(isinstance(result, dict), "last_trial", "an object or null")
         count(result.get("block"), "last_trial.block", 1)
         count(result.get("trial"), "last_trial.trial", 1)
         string(result.get("cell"), "last_trial.cell")
@@ -52,9 +58,9 @@ def validate_sample(sample: dict, number: int) -> None:
 
     if sample["final"]:
         require(isinstance(sample.get("metrics"), dict), "metrics", "an object")
-        for field in ("attempts", "hits", "timeouts", "misclicks"):
-            if field in sample["metrics"]:
-                count(sample["metrics"][field], f"metrics.{field}")
+        for metric in ("attempts", "hits", "timeouts", "misclicks"):
+            if metric in sample["metrics"]:
+                count(sample["metrics"][metric], f"metrics.{metric}")
         if "status" in sample:
             string(sample["status"], "status")
         if sample.get("error") is not None:

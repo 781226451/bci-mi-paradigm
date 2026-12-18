@@ -4,10 +4,10 @@ from __future__ import annotations
 
 import io
 import json
-import xml.etree.ElementTree as ET
 from collections.abc import Iterator
 from pathlib import Path
 from typing import BinaryIO
+from xml.etree import ElementTree
 
 
 def read_exact(file: BinaryIO, size: int) -> bytes:
@@ -79,7 +79,7 @@ def state_samples(path: str | Path) -> Iterator[dict]:
                     raise ValueError("XDF stream chunk is missing its stream ID")
                 stream_id = int.from_bytes(read_exact(file, 4), "little")
                 if tag == 2:
-                    info = ET.fromstring(read_exact(file, length - 6).rstrip(b"\0"))
+                    info = ElementTree.fromstring(read_exact(file, length - 6).rstrip(b"\0"))
                     if (info.findtext("type") == "BciMiState"
                             and info.findtext("desc/session/paradigm") == "web_grid"):
                         if (info.findtext("channel_format"), info.findtext("channel_count")) != ("string", "1"):
