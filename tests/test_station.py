@@ -1042,6 +1042,7 @@ def test_web_grid_publishes_flipped_targets_and_complete_trial_progress(station,
             assert result["progress"]["trials_done"] == result["last_trial"]["trial"] == index
             assert result["progress"]["block"] == result["last_trial"]["block"] == block
             assert result["last_trial"]["offset_s"] == offset
+            assert result["state"]["cursor"] == lsl_target["position"]
             assert result["metrics"]["hits"] == (block - 1) * 2 + index
             assert result["state"]["target"] == (active["state"]["target"] if index == 1 else None)
 

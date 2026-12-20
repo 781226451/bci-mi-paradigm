@@ -68,6 +68,7 @@ class TrialResult:
     straight_px: float
     path_efficiency: float | None
     dwell: bool
+    end_px: tuple[float, float] | None = None
 
 
 @dataclass(slots=True)
@@ -280,6 +281,7 @@ class SessionEngine:
             straight_px=straight,
             path_efficiency=efficiency,
             dwell=dwell,
+            end_px=self._current_px,
         )
         self.stats.add_trial(hit=trial.correct, rt=rt, efficiency=efficiency)
         # Finish the trial and go straight to the optional inter-trial

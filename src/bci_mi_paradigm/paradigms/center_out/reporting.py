@@ -92,6 +92,7 @@ class Reporter:
         self.monitor = monitor or NullMonitor()
         self._live_stats = SessionStats()
         self._held_trial: dict[str, Any] | None = None
+        self._held_state: dict[str, Any] | None = None
         backend = reward_backend or build_reward_backend(
             config, recorder.dir if recorder is not None else None
         )
@@ -289,12 +290,16 @@ class Reporter:
                 round(trial.path_efficiency, 4) if trial.path_efficiency is not None else None
             ),
         }
+        state: dict[str, Any] = {"phase": next_phase, "target": None, "dwell_progress": 0.0}
+        if trial.end_px is not None:
+            state["cursor"] = tuple(round(value, 1) for value in trial.end_px)
         if next_phase == "done":
             self._held_trial = row
+            self._held_state = state
         else:
             self.monitor.add_trial(
                 row,
-                state={"phase": next_phase, "target": None, "dwell_progress": 0.0},
+                state=state,
                 progress={"block": block, "trials_done": trial.index},
                 metrics=result_metrics(self._live_stats.summary(0.0)),
             )
@@ -414,15 +419,16 @@ class Reporter:
             },
         )
         held, self._held_trial = self._held_trial, None
+        state, self._held_state = self._held_state, None
         progress = {"block": held["block"], "trials_done": held["trial"]} if held is not None else None
         metrics = {**result_metrics(summary), "duration_s": summary["duration_s"]}
         if publish_end:
             self.monitor.complete(
-                held, state={"phase": "done", "target": None, "dwell_progress": 0.0},
+                held, state=state or {"phase": "done", "target": None, "dwell_progress": 0.0},
                 progress=progress, metrics=metrics, aborted=aborted,
             )
         elif held is not None:
-            self.monitor.add_trial(held, progress=progress, metrics=metrics)
+            self.monitor.add_trial(held, state=state, progress=progress, metrics=metrics)
 
 
     def close(self) -> None:
