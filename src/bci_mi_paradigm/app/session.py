@@ -208,6 +208,7 @@ def start_session(
             return _abort_before(locked, STREAMS)
         if config.lsl_state:
             from ..presentation.window import screen_resolution
+            from ..recording.lsl_cursor import LslCursorPublisher
             from ..recording.lsl_state import LslStatePublisher
             from ..recording.stream_meta import state_metadata, state_source_id
 
@@ -229,6 +230,11 @@ def start_session(
                         metadata=metadata, source_id=state_source_id(monitor.run_id),
                     )
                     publisher.start()
+                if presentation is not None:
+                    with startup_stage(recorder, "lsl_cursor"):
+                        recorder.cursor_stream = resources.enter_context(
+                            LslCursorPublisher(metadata, recorder.clock)
+                        )
             except Exception as exc:
                 monitor.stream_failed(f"{type(exc).__name__}: {exc}")
                 raise
@@ -238,6 +244,7 @@ def start_session(
             return _abort_before(locked, STREAMS)
         recorder.event("streams_opened", recorder.now(), detail={
             "state": publisher.stream_name if publisher is not None else None,
+            **({"cursor": recorder.cursor_stream.stream_name} if recorder.cursor_stream else {}),
         })
         if not monitor.wait_step(PARADIGM) or not monitor.enter():
             return _abort_before(locked, PARADIGM)

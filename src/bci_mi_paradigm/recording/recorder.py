@@ -22,11 +22,14 @@ from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Self
+from typing import TYPE_CHECKING, Any, Self
 
 from ..core.clicks import DiscardedClick, DiscardReason, UnresolvedClick
 from ..core.config import BaseConfig
 from ..core.protocols import LabelledCell
+
+if TYPE_CHECKING:
+    from .lsl_cursor import LslCursorPublisher
 
 _EVENT_FIELDS = [
     "subject",
@@ -153,6 +156,7 @@ class SessionRecorder:
         # stimulus clock before anything is written, so events written by the
         # recorder itself or by the panel share the time base of the trial events.
         self.clock: Callable[[], float] = time.monotonic
+        self.cursor_stream: LslCursorPublisher | None = None
         self.closed_utc = ""
         self.block = 1  # current block for new events, trials and reward attempts
         self._pending_reward_blocks: dict[int, int] = {}

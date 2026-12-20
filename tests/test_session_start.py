@@ -301,7 +301,7 @@ def test_a_state_stream_that_cannot_be_created_fails_the_run(tmp_path: Path, mon
 
 
 @pytest.mark.parametrize("name", ["web_grid", "center_out"])
-@pytest.mark.parametrize("action", ["start", "stop", "resize"])
+@pytest.mark.parametrize("action", ["start", "stop", "resize", "cursor_failure"])
 def test_stream_has_measured_geometry_before_entering_paradigm(tmp_path, monkeypatch, name, action):
     steps = []
     win = SimpleNamespace(size=(1440, 900), close=lambda: steps.append("close"))
@@ -327,13 +327,32 @@ def test_stream_has_measured_geometry_before_entering_paradigm(tmp_path, monkeyp
         def start(self):
             steps.append("publish")
 
+        def close(self):
+            steps.append("publisher closed")
+
         def join(self, timeout):
             return True
+
+    class CursorPublisher:
+        stream_name = "BcimiCursor"
+
+        def __init__(self, metadata, clock):
+            assert metadata["session"]["run_id"] == monitor.run_id
+            assert callable(clock)
+
+        def __enter__(self):
+            if action == "cursor_failure":
+                raise RuntimeError("cursor unavailable")
+            steps.append("cursor")
+            return self
+
+        def __exit__(self, *_):
+            steps.append("cursor closed")
 
     class StartupMonitor(Monitor):
         def streams_opened(self, publisher):
             metadata = publisher.metadata
-            assert steps == ["open", "hide", "publish"]
+            assert steps == ["open", "hide", "publish", "cursor"]
             assert metadata["screen_resolution"] == {"width_px": 2880, "height_px": 1800}
             assert metadata["window"] == {
                 "width_px": 1440, "height_px": 900, "screen": 0, "fullscreen": True,
@@ -344,7 +363,7 @@ def test_stream_has_measured_geometry_before_entering_paradigm(tmp_path, monkeyp
 
         def wait_step(self, step):
             if step == "paradigm":
-                assert steps == ["open", "hide", "publish"]
+                assert steps == ["open", "hide", "publish", "cursor"]
                 return action != "stop"
             return True
 
@@ -354,6 +373,7 @@ def test_stream_has_measured_geometry_before_entering_paradigm(tmp_path, monkeyp
     def run(config, recorder, *, monitor, presentation):
         steps.append("run")
         assert presentation.window is win
+        assert isinstance(recorder.cursor_stream, CursorPublisher)
         assert presentation.geometry.stream_geometry() == monitor.layout
         if name == "web_grid":
             layout = monitor.layout
@@ -368,17 +388,23 @@ def test_stream_has_measured_geometry_before_entering_paradigm(tmp_path, monkeyp
     monkeypatch.setattr(window, "create_window", open_window)
     monkeypatch.setattr(window, "screen_resolution", lambda screen: (2880, 1800))
     monkeypatch.setattr("bci_mi_paradigm.recording.lsl_state.LslStatePublisher", Publisher)
+    monkeypatch.setattr("bci_mi_paradigm.recording.lsl_cursor.LslCursorPublisher", CursorPublisher)
     monkeypatch.setattr(paradigm, "run", run)
     resolved = resolved_for(paradigm, tmp_path, lsl_state=True)
 
+    if action == "cursor_failure":
+        with pytest.raises(RuntimeError, match="cursor unavailable"):
+            run_session(resolved, monitor)
+        assert steps == ["open", "hide", "publish", "close", "publisher closed"]
+        return
     if action == "resize":
         with pytest.raises(RuntimeError, match="窗口尺寸"):
             run_session(resolved, monitor)
     else:
         assert run_session(resolved, monitor).aborted is (action == "stop")
-    expected = ["open", "hide", "publish"]
+    expected = ["open", "hide", "publish", "cursor"]
     if action != "stop":
         expected.append("show")
     if action == "start":
         expected.append("run")
-    assert steps == [*expected, "close"]
+    assert steps == [*expected, "cursor closed", "close"]

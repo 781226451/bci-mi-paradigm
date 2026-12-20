@@ -999,6 +999,7 @@ def test_web_grid_publishes_flipped_targets_and_complete_trial_progress(station,
     app._next_publish = 0.0
     app._fps = 0.0
     app._lsl_clock_start = None
+    app.cursor_stream = Mock()
     observable = ObservableStates(station, run_id)
 
     app._begin_countdown(10.0)
@@ -1018,6 +1019,7 @@ def test_web_grid_publishes_flipped_targets_and_complete_trial_progress(station,
             offset = onset + 0.125
             app.win.flip.return_value = onset
             app._run_frame(onset - 0.025)
+            app.cursor_stream.sample.assert_called_with(onset, app.input.cursor_px)
             active = publisher.snapshot()
             assert active["state"]["phase"] == "run"
             assert active["progress"]["block"] == block and active["progress"]["trials_done"] == index - 1
@@ -1034,6 +1036,7 @@ def test_web_grid_publishes_flipped_targets_and_complete_trial_progress(station,
             assert lsl_target["label"] == panel_target["label"] == target.cell.label
             app.input.read.return_value = (*target.centre_px, [target.required_button])
             app._run_frame(offset)
+            assert app.cursor_stream.frame.call_args.args[:3] == (offset, *target.centre_px)
 
             finished = (block, index) == (2, 2)
             result = publisher.final if finished else publisher.snapshot()
@@ -1056,6 +1059,7 @@ def test_web_grid_publishes_flipped_targets_and_complete_trial_progress(station,
         for s in observable.samples
     )
     assert publisher.rate == 50.0
+    app.cursor_stream.finish.assert_called_once()
     finish_run(station, run_id, "finished")
 
 

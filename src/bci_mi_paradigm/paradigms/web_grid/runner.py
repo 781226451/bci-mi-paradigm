@@ -13,7 +13,7 @@ import platform
 import random
 import time
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import psychopy
 from loguru import logger
@@ -36,6 +36,9 @@ from .reporting import Reporter
 from .scoring import SessionStats, merge_stats
 from .session import FrameOutcome, Phase, SessionEngine, Target
 from .stimuli import Stimuli
+
+if TYPE_CHECKING:
+    from ...recording.lsl_cursor import LslCursorPublisher
 
 UI_SCALE_RANGE = (0.65, 2.2)
 REFERENCE_SIZE = (1280, 800)
@@ -70,6 +73,7 @@ class WebGridApp:
     ) -> None:
         self.cfg = config
         self.rec = recorder
+        self.cursor_stream: LslCursorPublisher | None = getattr(recorder, "cursor_stream", None)
         self.monitor = monitor or NullMonitor()
         self.strings = Strings(config.language, WEB_GRID_STRINGS)
         self.theme = get_theme(config.theme)
@@ -260,7 +264,10 @@ class WebGridApp:
                     self._begin_run(now)
                 else:
                     # The cursor stays at the centre until the block starts.
-                    self.renderer.draw_countdown(now, self.input.hold_center(now))
+                    xy = self.input.hold_center(now)
+                    if self.cursor_stream:
+                        self.cursor_stream.sample(now, xy)
+                    self.renderer.draw_countdown(now, xy)
                     self.win.flip()
                     continue
 
@@ -268,7 +275,9 @@ class WebGridApp:
                 if now >= self._rest_until:
                     self._next_block(now)
                 else:
-                    self.input.poll_cursor(now)
+                    xy = self.input.poll_cursor(now)
+                    if self.cursor_stream:
+                        self.cursor_stream.sample(now, xy)
                     self.renderer.draw_rest()
                     self.win.flip()
                     continue
@@ -468,20 +477,20 @@ class WebGridApp:
             if target is not None:
                 self._pending_target_onset = True
 
-        if self.engine.phase is Phase.RUNNING and not self._pending_target_onset:
+        if not self._pending_target_onset:
             x, y, clicks = self.input.read(now, self.engine.target)
-            self._handle_outcome(self.engine.update(now, x, y, clicks))
+            outcome = self.engine.update(now, x, y, clicks)
+            if self.cursor_stream:
+                self.cursor_stream.frame(now, x, y, outcome.clicks)
+            self._handle_outcome(outcome)
             if self.engine.phase is Phase.DONE:
                 self._end_block(now)
                 self.win.flip()
                 return
-        elif self.engine.phase is Phase.ITI:
-            x, y, clicks = self.input.read(now, self.engine.target)
-            self._handle_outcome(self.engine.update(now, x, y, clicks))
 
         self.renderer.draw_run(now, self.engine, self.input.cursor_px)
         flipped = self.win.flip()
-        flip_time = float(flipped) if flipped is not None else None
+        flip_time = float(flipped) if flipped is not None else float(core.getTime())
 
         if self._pending_target_onset:
             self._mark_target_onset(flip_time)
@@ -539,6 +548,8 @@ class WebGridApp:
         if target is None:
             return
         self.engine.retime_onset(flip_time)
+        if self.cursor_stream:
+            self.cursor_stream.sample(flip_time, self.input.cursor_px)
         self.monitor.update(
             state={
                 'phase': 'run',
@@ -640,6 +651,8 @@ class WebGridApp:
                 "start": self._lsl_clock_start,
                 "end": _sample_lsl_clocks(),
             }
+        if self.cursor_stream and publish_end:
+            summary["lsl_cursor"] = self.cursor_stream.finish()
         self._summary = summary
         self._done_at = now
         self.state = "done"
