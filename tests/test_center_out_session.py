@@ -67,6 +67,7 @@ def test_dwell_selects_the_target() -> None:
     trial = outcome.trial
     assert trial.correct and trial.outcome == "hit" and trial.dwell
     assert trial.reason == "dwell"
+    assert trial.end_px == (tx, ty)
     assert trial.target_label == f"T{trial.target_index + 1}"
     assert trial.rt == pytest.approx(0.35 - 0.11)
     assert trial.path_efficiency is not None and 0.0 < trial.path_efficiency <= 1.0
@@ -120,6 +121,7 @@ def test_clicks_use_their_own_positions_and_the_armed_time() -> None:
     assert [click.reason for click in outcome.discarded_clicks] == ["outside_trial_window"]
     assert outcome.trial is not None and outcome.trial.correct
     assert outcome.trial.rt == pytest.approx(0.25 - 0.11)
+    assert outcome.trial.end_px == target_px
 
 
 def test_clicking_a_target_with_the_wrong_button_is_an_error() -> None:

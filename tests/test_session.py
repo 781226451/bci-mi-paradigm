@@ -68,6 +68,7 @@ def test_clicks_are_judged_at_their_own_positions_and_times() -> None:
     assert [click.cell for click in outcome.clicks] == [wrong, target.cell]
     assert outcome.trial is not None and outcome.trial.correct
     assert outcome.trial.offset == pytest.approx(1.15)
+    assert outcome.trial.end_px == target_px
     assert outcome.trial.rt == pytest.approx(0.15)
 
 
@@ -128,6 +129,7 @@ def test_timeout_ends_the_trial() -> None:
     assert outcome.trial is not None
     assert outcome.trial.outcome == "timeout"
     assert outcome.trial.reason == "trial_timeout"
+    assert outcome.trial.end_px == (x, y)
     assert engine.stats.timeouts == 1
     assert engine.stats.attempts == 1
     assert engine.phase is Phase.ITI

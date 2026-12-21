@@ -118,6 +118,7 @@ const info = computed(() => {
         ? `${String(config.lsl_state_stream ?? "")} @ ${String(config.lsl_state_rate ?? "")} Hz`
         : "关闭",
     ],
+    ["LSL 光标流", config.lsl_state ? "BcimiCursor · 逐帧及点击" : "关闭"],
     ["奖励", sessionDevice("reward")],
     ["数据目录", String(station.dataDir ?? "–")],
     ["错误", String(station.runError ?? "–")],

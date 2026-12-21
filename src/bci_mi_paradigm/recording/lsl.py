@@ -1,4 +1,4 @@
-"""The LSL state-stream outlet.
+"""LSL outlets for state snapshots and cursor positions.
 
 liblsl's log settings (``lsl_api.cfg``, only errors reach the console) must be
 in place before ``pylsl`` is first imported; the package root
@@ -22,7 +22,7 @@ from loguru import logger
 _LIB_MODULE = getattr(pylsl, "lib", None)  # pylsl.lib, which holds the CDLL as .lib
 _LIB = getattr(_LIB_MODULE, "lib", None)
 
-__all__ = ["LslStateOutlet", "create_desc", "pylsl", "validate_desc"]
+__all__ = ["LslCursorOutlet", "LslStateOutlet", "create_desc", "pylsl", "validate_desc"]
 
 # Element names written from parameter names and paradigm extras.
 _NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_.-]*")
@@ -124,11 +124,11 @@ def create_desc(desc: Any, metadata: Mapping[str, Any]) -> None:
         _write_section(desc, "paradigm", metadata["paradigm"])
 
 
-def _info(stream_name: str, stream_type: str, fmt: str, source_id: str) -> Any:
+def _info(stream_name: str, stream_type: str, fmt: str, source_id: str, channels: int = 1) -> Any:
     info = pylsl.StreamInfo(
         name=stream_name,
         type=stream_type,
-        channel_count=1,
+        channel_count=channels,
         nominal_srate=0,
         channel_format=fmt,
         source_id=source_id,
@@ -136,6 +136,37 @@ def _info(stream_name: str, stream_type: str, fmt: str, source_id: str) -> Any:
     desc = info.desc()
     desc.append_child_value("manufacturer", "bci-mi-paradigm")
     return info
+
+
+class LslCursorOutlet:
+    """One irregular, timestamped pair of window pixels per cursor update."""
+
+    def __init__(self, metadata: Mapping[str, Any], offset_s: float, source_id: str) -> None:
+        info = _info("BcimiCursor", "BciMiCursor", "double64", source_id, channels=2)
+        desc = info.desc()
+        desc.append_child_value("schema", "bcimi.cursor/1")
+        desc.append_child_value("psychopy_to_lsl_offset_s", str(offset_s))
+        for key in ("session", *_GEOMETRY_SECTIONS, "paradigm"):
+            if key in metadata:
+                _write_section(desc, key, metadata[key])
+        channels = desc.append_child("channels")
+        for label in ("x", "y"):
+            _write_section(channels, "channel", {"label": label, "unit": "px"})
+        self._outlet = pylsl.StreamOutlet(info)
+
+    def push(self, timestamp: float, x: float, y: float) -> None:
+        self._outlet.push_sample([x, y], timestamp=timestamp)
+
+    def consumers(self) -> int:
+        try:
+            return int(self._outlet.have_consumers())
+        except Exception:  # A failed status query must not interrupt cursor recording.
+            return 0
+
+    def close(self) -> None:
+        outlet, self._outlet = self._outlet, None
+        if outlet is not None:
+            _destroy_outlet(outlet)
 
 
 class LslStateOutlet:

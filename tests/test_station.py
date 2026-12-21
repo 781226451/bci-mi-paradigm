@@ -197,12 +197,12 @@ def _post(station, path: str, payload: dict | None = None) -> tuple[int, dict]:
     return status, json.loads(body)
 
 
-def open_test_stream(station, view, resolved=None):
+def open_test_stream(station, view, resolved=None, *, cursor=None):
     config = (resolved or station.draft).config
     publisher = FakePublisher(view.lsl_snapshot, config.lsl_state_stream, config.lsl_state_rate) if config.lsl_state else None
     if publisher is not None:
         publisher.start()
-    assert view.streams_opened(publisher)
+    assert view.streams_opened(publisher, cursor)
     return publisher
 
 
@@ -999,6 +999,7 @@ def test_web_grid_publishes_flipped_targets_and_complete_trial_progress(station,
     app._next_publish = 0.0
     app._fps = 0.0
     app._lsl_clock_start = None
+    app.cursor_stream = Mock()
     observable = ObservableStates(station, run_id)
 
     app._begin_countdown(10.0)
@@ -1018,6 +1019,7 @@ def test_web_grid_publishes_flipped_targets_and_complete_trial_progress(station,
             offset = onset + 0.125
             app.win.flip.return_value = onset
             app._run_frame(onset - 0.025)
+            app.cursor_stream.sample.assert_called_with(onset, app.input.cursor_px)
             active = publisher.snapshot()
             assert active["state"]["phase"] == "run"
             assert active["progress"]["block"] == block and active["progress"]["trials_done"] == index - 1
@@ -1034,6 +1036,7 @@ def test_web_grid_publishes_flipped_targets_and_complete_trial_progress(station,
             assert lsl_target["label"] == panel_target["label"] == target.cell.label
             app.input.read.return_value = (*target.centre_px, [target.required_button])
             app._run_frame(offset)
+            assert app.cursor_stream.frame.call_args.args[:3] == (offset, *target.centre_px)
 
             finished = (block, index) == (2, 2)
             result = publisher.final if finished else publisher.snapshot()
@@ -1042,8 +1045,17 @@ def test_web_grid_publishes_flipped_targets_and_complete_trial_progress(station,
             assert result["progress"]["trials_done"] == result["last_trial"]["trial"] == index
             assert result["progress"]["block"] == result["last_trial"]["block"] == block
             assert result["last_trial"]["offset_s"] == offset
+            assert result["last_trial"]["end_position"] == list(target.centre_px)
+            assert result["state"]["cursor"] == lsl_target["position"]
             assert result["metrics"]["hits"] == (block - 1) * 2 + index
             assert result["state"]["target"] == (active["state"]["target"] if index == 1 else None)
+            if index == 1:
+                # A panel refresh may precede the next periodic LSL snapshot.
+                app.monitor.update(state={"cursor": (12.5, -7.5)})
+                later = publisher.snapshot()
+                assert later["state"]["cursor"] == (12.5, -7.5)
+                assert later["last_trial"]["end_position"] == list(target.centre_px)
+                assert later["last_trial"]["offset_s"] == offset
 
     # No moment a periodic sample could be taken shows contradicting fields,
     # including between a block's last result and its rest/done; the last
@@ -1055,6 +1067,7 @@ def test_web_grid_publishes_flipped_targets_and_complete_trial_progress(station,
         for s in observable.samples
     )
     assert publisher.rate == 50.0
+    app.cursor_stream.finish.assert_called_once()
     finish_run(station, run_id, "finished")
 
 
@@ -1481,12 +1494,15 @@ def test_no_opening_state_without_a_state_stream(station) -> None:
 # ---------------------------------------------------------------------------
 def test_the_page_sees_a_recorder_connect_while_step_3_waits(station, fake_lsl) -> None:
     """Nothing else changes at the step-3 gate; the card must still update."""
+    from types import SimpleNamespace
+
     run_id, view = _locked_run(station, lsl_state=True)
     waiter = _Waiter(view, "streams")
     _wait_for(lambda: station.snapshot()["startup"]["await"] == "streams")
     _post(station, "/api/run/streams", {"run_id": station.snapshot()["run_id"]})
     assert waiter.join() is True
-    open_test_stream(station, view)
+    cursor = SimpleNamespace(stream_name="BcimiCursor", sent=0, consumers=0, error=None)
+    open_test_stream(station, view, cursor=cursor)
     waiter = _Waiter(view, "paradigm")
     _wait_for(lambda: station.snapshot()["startup"]["await"] == "paradigm")
     publisher = fake_lsl.instances[0]
@@ -1502,8 +1518,17 @@ def test_the_page_sees_a_recorder_connect_while_step_3_waits(station, fake_lsl) 
 
     _wait_for(lambda: lsl_seen())
     assert lsl_seen()[-1]["consumers"] == 0
+    assert lsl_seen()[-1]["cursor"] == {
+        "stream": "BcimiCursor", "live": True, "sent": 0, "consumers": 0, "error": None,
+    }
+    cursor.consumers = 1
+    _wait_for(lambda: lsl_seen()[-1]["cursor"]["consumers"] == 1, timeout=2)
+    assert lsl_seen()[-1]["consumers"] == 0
     publisher.consumers = 1  # LabRecorder connects; no state change, no log line
     _wait_for(lambda: lsl_seen()[-1]["consumers"] == 1, timeout=2)
+    cursor.consumers = 0
+    _wait_for(lambda: lsl_seen()[-1]["cursor"]["consumers"] == 0, timeout=2)
+    assert lsl_seen()[-1]["consumers"] == 1
     publisher.sent = 25  # 2.5 s of samples at 10 Hz
     _wait_for(lambda: lsl_seen()[-1]["sent"] == 25, timeout=2)
     count = len(messages)

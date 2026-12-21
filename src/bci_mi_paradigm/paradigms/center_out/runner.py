@@ -12,7 +12,7 @@ import random
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import psychopy
 from loguru import logger
@@ -34,6 +34,9 @@ from .reporting import Reporter
 from .scoring import SessionStats, merge_stats
 from .session import FrameOutcome, Phase, SessionEngine, Target, TrialResult
 from .stimuli import Stimuli
+
+if TYPE_CHECKING:
+    from ...recording.lsl_cursor import LslCursorPublisher
 
 UI_SCALE_RANGE = (0.65, 2.2)
 REFERENCE_SIZE = (1280, 800)
@@ -64,6 +67,7 @@ class CenterOutApp:
     ) -> None:
         self.cfg = config
         self.rec = recorder
+        self.cursor_stream: LslCursorPublisher | None = getattr(recorder, "cursor_stream", None)
         self.monitor = monitor or NullMonitor()
         self.strings = Strings(config.language, CENTER_OUT_STRINGS)
         self.theme = get_theme(config.theme)
@@ -233,7 +237,9 @@ class CenterOutApp:
                 if now - self.countdown_start >= self.cfg.countdown_seconds:
                     self._begin_run(now)
                 else:
-                    self.input.poll_cursor(now)
+                    xy = self.input.poll_cursor(now)
+                    if self.cursor_stream:
+                        self.cursor_stream.sample(now, xy)
                     remaining = self.cfg.countdown_seconds - (
                         now - self.countdown_start
                     )
@@ -245,7 +251,9 @@ class CenterOutApp:
                 if now >= self._rest_until:
                     self._next_block(now)
                 else:
-                    self.input.poll_cursor(now)
+                    xy = self.input.poll_cursor(now)
+                    if self.cursor_stream:
+                        self.cursor_stream.sample(now, xy)
                     self.renderer.draw_rest()
                     self.win.flip()
                     continue
@@ -408,21 +416,24 @@ class CenterOutApp:
                 self._pending_cue = True
                 self._pending_armed = False
 
-        if self.engine.phase in (Phase.WAIT_CENTER, Phase.RUNNING):
-            x, y, clicks = self.input.read(now, self._goal())
-            self._handle_outcome(self.engine.update(now, x, y, clicks))
+        if self.engine.phase in (Phase.WAIT_CENTER, Phase.RUNNING, Phase.ITI):
+            goal = None if self.engine.phase is Phase.ITI else self._goal()
+            x, y, clicks = self.input.read(now, goal)
+            outcome = self.engine.update(now, x, y, clicks)
+            if self.cursor_stream:
+                self.cursor_stream.frame(now, x, y, outcome.clicks)
+            self._handle_outcome(outcome)
             if self.engine.phase is Phase.DONE:
                 self._end_block(now)
                 self.win.flip()
                 return
-        elif self.engine.phase is Phase.ITI:
-            x, y, clicks = self.input.read(now, None)
-            self._handle_outcome(self.engine.update(now, x, y, clicks))
 
         self.renderer.draw_run(now, self.engine, self.input.cursor_px)
         flipped = self.win.flip()
-        flip_time = float(flipped) if flipped is not None else None
+        flip_time = float(flipped) if flipped is not None else float(core.getTime())
 
+        if self.cursor_stream and (self._pending_cue or self._pending_armed):
+            self.cursor_stream.sample(flip_time, self.input.cursor_px)
         if self._pending_cue:
             self._mark_cue(flip_time)
             self._pending_cue = False
@@ -594,6 +605,8 @@ class CenterOutApp:
         )
         if aborted:
             summary["aborted"] = True
+        if self.cursor_stream and publish_end:
+            summary["lsl_cursor"] = self.cursor_stream.finish()
         self._summary = summary
         self._done_at = now
         self.state = "done"

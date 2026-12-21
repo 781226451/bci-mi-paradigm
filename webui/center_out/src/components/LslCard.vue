@@ -5,82 +5,104 @@ import { computed } from "vue";
 import { fieldValue } from "@/stores/config";
 import { station } from "@/stores/station";
 
-// While idle the stream is configured by the form fields of the “LSL 状态流” group.
-// A run opens it in its startup step 2 (“开启 LSL”) from the locked
-// configuration and closes it at the end screen; it cannot be switched during
-// the run, so this card only reports its status.
-const status = computed(() => station.lsl ?? null);
-const live = computed(() => Boolean(status.value?.live));
+const status = computed(() => station.lsl);
 
-// liblsl only reports whether *some* inlet is connected, not how many.
-function connected(value: number | undefined): string {
-  return value ? "已有客户端连接" : "暂无客户端";
-}
-
-const statusText = computed(() => {
+const streams = computed(() => {
   const current = status.value;
-  if (current === null) {
-    return "未知";
-  }
-  if (!current.running) {
-    const enabled = Boolean(fieldValue("lsl_state") ?? current.enabled);
-    const stream = String(fieldValue("lsl_state_stream") ?? current.stream);
-    const rate = Number(fieldValue("lsl_state_rate") ?? current.rate);
-    return enabled
-      ? `空闲 · 下次运行时打开 ${stream} @ ${rate} Hz`
-      : "空闲 · 下次运行不发布状态流";
-  }
-  // The run's locked config decides; `enabled` only means "open" while running.
-  const wanted = Boolean((station.config as Record<string, unknown> | null)?.lsl_state);
-  if (!wanted) {
-    return "本次运行不发布状态流";
-  }
-  if (current.opening) {
-    // “开启 LSL” was clicked: the stream is being created (up to its timeout).
-    return `正在创建状态流 ${current.stream} @ ${current.rate} Hz…`;
-  }
-  if (!current.streams_open) {
-    return `等待“开启 LSL”：将打开 ${current.stream} @ ${current.rate} Hz`;
-  }
-  if (current.live) {
-    return `发布中 ${current.stream} @ ${current.rate} Hz · 已推送 ${current.sent} 条 · ${connected(current.consumers)}`;
-  }
-  return `已关闭 · 共推送 ${current.sent} 条`;
+  if (!current) return [];
+  const enabled = current.running ? current.enabled : Boolean(fieldValue("lsl_state") ?? current.enabled);
+  const name = current.running ? current.stream : String(fieldValue("lsl_state_stream") ?? current.stream);
+  const rate = current.running ? current.rate : Number(fieldValue("lsl_state_rate") ?? current.rate);
+  const cursor = current.cursor;
+  return [
+    { id: "status", label: "状态流", name, cadence: `${rate} Hz`, source: current },
+    { id: "cursor", label: "光标流", name: cursor?.stream ?? "BcimiCursor", cadence: "逐帧及点击", source: cursor },
+  ].map(({ id, label, name, cadence, source }) => {
+    const live = Boolean(current.running && source?.live);
+    let text: string;
+    if (!enabled) text = "未启用";
+    else if (!current.running) text = "下次运行时打开";
+    else if (current.opening) text = "正在创建";
+    else if (!current.streams_open) text = "等待“开启 LSL”";
+    else if (!source) text = "未获取到发布状态";
+    else if (source.error) text = "发布异常";
+    else if (live) text = source.consumers ? "已有客户端连接" : "暂无客户端";
+    else text = "已关闭";
+    const sent = current.running && current.streams_open && source ? source.sent : null;
+    return { id, label, name, cadence, text, live, sent, error: source?.error };
+  });
 });
 </script>
 
 <template>
-  <n-card title="LSL 状态流（供其他 LSL 客户端读取）" size="small">
-    <span class="status" :class="live ? 'on' : ''" data-lsl="status">{{ statusText }}</span>
-    <div v-if="!status?.running" class="note">
-      空闲时由“LSL 状态流”组的“发布 LSL 状态流 / 状态流名称 / 状态流频率”控制；运行时在“开启 LSL”一步按本次锁定的配置打开，运行中不能开关。
+  <n-card title="LSL 数据流" size="small">
+    <div v-if="!status" class="note">等待面板数据…</div>
+    <div v-for="stream in streams" :key="stream.id" class="stream" :data-lsl="stream.id">
+      <div class="line">
+        <strong>{{ stream.label }}</strong>
+        <span class="name">{{ stream.name }}</span>
+        <span class="cadence">{{ stream.cadence }}</span>
+      </div>
+      <div class="line note">
+        <span :class="{ on: stream.live && !stream.error }">
+          {{ stream.live && !stream.error ? "发布中 · " : "" }}{{ stream.text }}
+        </span>
+        <span v-if="stream.sent !== null" class="count">已推送 {{ stream.sent }} 条</span>
+      </div>
+      <div v-if="stream.error" class="error" data-lsl="error">{{ stream.error }}</div>
     </div>
-    <!-- A stream that cannot be created fails the run: the reason stays here. -->
-    <div v-if="status?.error" class="error" data-lsl="error">
-      {{ status.running ? "" : "上次运行未能创建状态流，运行已终止：" }}{{ status.error }}
+    <div v-if="status && !status.running" class="note hint">
+      空闲时由“LSL 状态流”组的“发布 LSL 状态流”同时控制两条流。名称和频率设置仅用于状态流。
+    </div>
+    <div v-else-if="status?.live" class="note hint">
+      请在 LabRecorder 勾选两条流。客户端连接仅表示有订阅，无法确认录制是否开始。
     </div>
   </n-card>
 </template>
 
 <style scoped>
-.status {
-  color: var(--muted);
+.stream + .stream {
+  border-top: 1px solid var(--line);
+  margin-top: 8px;
+  padding-top: 8px;
+}
+
+.line {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
   font-size: 12px;
 }
 
-.status.on {
+.name {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+strong, .cadence, .count {
+  flex-shrink: 0;
+}
+
+.cadence, .count {
+  margin-left: auto;
+  font-variant-numeric: tabular-nums;
+}
+
+.cadence, .note {
+  color: var(--muted);
+}
+
+.on {
   color: var(--green);
 }
 
-.note {
+.hint, .error {
   margin-top: 6px;
-  color: var(--muted);
   font-size: 11px;
 }
 
 .error {
-  margin-top: 4px;
   color: var(--red);
-  font-size: 12px;
+  overflow-wrap: anywhere;
 }
 </style>

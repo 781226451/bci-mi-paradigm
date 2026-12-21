@@ -82,6 +82,7 @@ class Reporter:
         # The result of the session's last trial: published with phase=done
         # by session_end, so the final sample carries it.
         self._held_trial: dict[str, Any] | None = None
+        self._held_state: dict[str, Any] | None = None
         backend = reward_backend or build_reward_backend(
             config, recorder.dir if recorder is not None else None
         )
@@ -280,6 +281,7 @@ class Reporter:
             "reason": trial.reason,
             "rt": round(trial.rt, 4),
             "offset_s": trial.offset,
+            "end_position": list(trial.end_px) if trial.end_px is not None else None,
             "misclicks": trial.misclicks,
             "path_efficiency": (
                 round(trial.path_efficiency, 4)
@@ -287,16 +289,18 @@ class Reporter:
                 else None
             ),
         }
+        state: dict[str, Any] = {"phase": next_phase, "dwell_progress": 0.0}
+        if next_phase != "iti":
+            state["target"] = None
+        if trial.end_px is not None:
+            state["cursor"] = tuple(round(value, 1) for value in trial.end_px)
         if next_phase == "done":
             self._held_trial = row
+            self._held_state = state
         else:
             self.monitor.add_trial(
                 row,
-                state={
-                    'phase': next_phase,
-                    'dwell_progress': 0.0,
-                    **({"target": None} if next_phase != "iti" else {}),
-                },
+                state=state,
                 progress={
                     'block': block,
                     'trials_done': trial.index,
@@ -415,15 +419,16 @@ class Reporter:
     ) -> None:
         # Publish the held trial and end screen together before draining rewards.
         held, self._held_trial = self._held_trial, None
+        state, self._held_state = self._held_state, None
         progress = {"block": block, "trials_done": trials_done, "block_elapsed": block_elapsed}
         metrics = {**result_metrics(summary), "duration_s": summary["duration_s"]}
         if publish_end:
             self.monitor.complete(
-                held, state={"phase": "done", "target": None, "dwell_progress": 0.0},
+                held, state=state or {"phase": "done", "target": None, "dwell_progress": 0.0},
                 progress=progress, metrics=metrics, aborted=aborted,
             )
         elif held is not None:
-            self.monitor.add_trial(held, progress=progress, metrics=metrics)
+            self.monitor.add_trial(held, state=state, progress=progress, metrics=metrics)
         self.reward_system.close(aborted=aborted)
         summary["reward"] = self.reward_system.state().as_dict()
         if self.rec is not None:

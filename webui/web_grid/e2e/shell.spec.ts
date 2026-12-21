@@ -492,11 +492,18 @@ test.describe("control panel shell", () => {
     await expect(page.locator("[data-field=lsl_state_stream] input")).toHaveValue("E2EState");
     await expect(page.locator("[data-field=lsl_state_rate] input")).toHaveValue("25.00");
     const status = page.locator("[data-lsl=status]");
-    await expect(status).toContainText("下次运行不发布状态流");
+    const cursor = page.locator("[data-lsl=cursor]");
+    await expect(status).toContainText("未启用");
+    await expect(cursor).toContainText("BcimiCursor");
+    await expect(cursor).toContainText("未启用");
     await expect(page.getByText("空闲时由“LSL 状态流”组", { exact: false })).toBeVisible();
 
     await toggle(page, "lsl_state", true);
-    await expect(status).toContainText("下次运行时打开 E2EState @ 25 Hz");
+    await expect(status).toContainText("下次运行时打开");
+    await expect(status).toContainText("E2EState");
+    await expect(status).toContainText("25 Hz");
+    await expect(cursor).toContainText("下次运行时打开");
+    await expect(cursor).toContainText("逐帧及点击");
   });
 
   test("shows the monitoring and hardware cards", async ({ page }) => {
@@ -506,7 +513,7 @@ test.describe("control panel shell", () => {
       "实验参数",
       PARADIGM.canvasCard,
       "会话信息",
-      "LSL 状态流（供其他 LSL 客户端读取）",
+      "LSL 数据流",
       "进度",
       "本次运行表现",
       "Block 结果",

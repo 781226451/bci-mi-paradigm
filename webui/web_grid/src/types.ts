@@ -133,6 +133,14 @@ export interface RunResult {
 }
 
 export interface LslStatus {
+  /** Independent cursor publisher, available after startup. */
+  cursor?: {
+    stream: string;
+    live: boolean;
+    sent: number;
+    consumers: number;
+    error: string | null;
+  } | null;
   /** Running: the stream is open; idle: the draft lsl_state value. */
   enabled: boolean;
   live: boolean;

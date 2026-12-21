@@ -73,16 +73,16 @@ uv run webgrid --input lsl --input-lsl-stream BcimiVelocity
 | 步骤 | 面板按钮 | 做了什么 |
 | --- | --- | --- |
 | ① 锁定配置 | “启动实验” | git 检查 → 分配 session_id 和目录 → 写 `session-config.toml` → 打开数据文件。此后本次运行的配置不再改变 |
-| ② 开启 LSL | “开启 LSL” | 准备实验窗口和布局，隐藏窗口并创建 LSL 状态流。metadata 包含本次的 session_id、实验条件和实际窗口坐标信息。“LSL 状态流”卡片显示是否已有客户端（如 LabRecorder）连接 |
+| ② 开启 LSL | “开启 LSL” | 准备并隐藏实验窗口，创建状态流与光标流。两条流共享本次运行标识和窗口坐标信息。面板分别显示状态流与光标流的客户端连接状态 |
 | ③ 进入范式 | “进入范式” | 显示已准备好的窗口，或在未启用 LSL 时打开窗口。开始页上点击或按空格后进入倒计时。开了状态流却还没有任何客户端连接时，先弹出确认框（“暂无客户端连接状态流”），点“仍要进入”才继续 |
 
 - 没有勾选“发布 LSL 状态流”（`--lsl-state`）时，没有要开的流，步骤 ② 自动跳过，只需要点“进入范式”。
-- 步骤 ③ 的确认框是为了确认录制软件已经连上：忘了看“LSL 状态流”卡片，或者双击“开启 LSL”时第二下落在随即出现的“进入范式”上（刚开流时不可能已有客户端连接），都会先停在确认框；点“取消”或按 Esc，运行仍停在步骤 ③；点框外不会关闭它，免得双击“进入范式”时第二下落在框外把提示关掉。按钮点过后保持忙碌，直到页面收到步骤已变化的推送（最多 3 秒），所以双击不会在旧按钮上报“操作失败”。
+- 步骤 ③ 的确认框是为了确认录制软件已经连上：忘了看“LSL 数据流”卡片，或者双击“开启 LSL”时第二下落在随即出现的“进入范式”上（刚开流时不可能已有客户端连接），都会先停在确认框；点“取消”或按 Esc，运行仍停在步骤 ③；点框外不会关闭它，免得双击“进入范式”时第二下落在框外把提示关掉。按钮点过后保持忙碌，直到页面收到步骤已变化的推送（最多 3 秒），所以双击不会在旧按钮上报“操作失败”。
 - 勾选了状态流时，状态流的问题一律快速失败，运行不会在没有状态流的情况下继续：
   - 点“启动实验”时先检查这次运行的 metadata，不合规就直接拒绝启动，不创建会话目录（见下文“流 metadata”）；
-  - 步骤 ② 准备窗口或创建状态流失败时，运行结束并关闭已经创建的窗口。`events.csv` 记录 `startup_failed`（`stage` 为 `window` 或 `lsl_state`）。历史运行显示“出错”，面板显示失败原因。
+  - 步骤 ② 准备窗口或创建任一流失败时，运行结束并关闭已创建的资源。`events.csv` 的 `startup_failed` 事件会标明失败阶段（`window`、`lsl_state` 或 `lsl_cursor`）。
 - 等待期间按钮旁显示已等待的时长，不会超时；“中止”随时有效。在步骤 ②、③ 之前中止时，会话照常收尾：`summary.json` 里 `aborted_before` 记下停在哪一步，`events.csv` 记录 `aborted_before_paradigm`。
-- `events.csv` 依次记录 `session_locked`、`streams_opened`（含状态流名称，没有状态流时为空）、`paradigm_entered`，用来审计每一步的时刻。
+- `events.csv` 依次记录 `session_locked`、`streams_opened`（记录开启的状态流与光标流名称）、`paradigm_entered`，用来审计每一步的时刻。
 - 所有确认都在全屏窗口打开之前完成，单显示器也能操作面板。
 - `--run-now` 由命令行直接启动，以及不带面板的运行（`--no-dashboard`），三步自动连续执行。
 
@@ -254,13 +254,13 @@ while True:
 
 `input=lsl` 时如果启动阶段找不到流，会直接报“no LSL control stream matched …”，不会带着空输入开始实验。
 
-## LSL 状态流（在网页上启动）
+## LSL 状态流与光标流（在网页上启动）
 
-状态流持续推送“当前是什么状态”（阶段、block/trial 进度、目标、计分），供 LabRecorder 等 LSL 客户端读取。本仓库不再发布 LSL 事件标记流；逐个事件（目标出现、命中、超时……）的精确时刻记录在 `events.csv` 中。
+Web Grid 与 Center-Out 在开启 LSL 时同时创建状态流和光标流。状态流定时推送阶段、目标、试次进度和计分。光标流按实验帧记录轨迹，独立于面板和状态流的刷新频率。逐个事件的实验时间保存在 `events.csv` 中。
 
 1. 在参数表的“LSL 状态流”分组里勾选“发布 LSL 状态流”，确认流名（默认 `BcimiState`）和频率（默认 10 Hz）；也可以用 `--lsl-state` 及配置文件中的 `lsl_state` / `lsl_state_stream` / `lsl_state_rate` 设置；
 2. 这三个值和其他参数一样写入本次会话的 `session-config.toml`；
-3. 状态流在步骤 ②（“开启 LSL”）按本次锁定的配置打开，运行中不能开关：要改，请中止后修改表单再启动。“LSL 状态流”卡片只显示状态（是否发布、已推送条数、是否已有客户端连接）。
+3. 状态流在步骤 ②（“开启 LSL”）按本次锁定的配置打开，运行中不能开关：要改，请中止后修改表单再启动。“LSL 数据流”卡片分别显示状态流和光标流的名称、发布状态、已推送条数及客户端连接状态。
 
 **生命周期：流只在实验运行期间存在，范式一结束立即关闭。**
 
@@ -275,7 +275,7 @@ while True:
 
 状态流的 `source_id` 为 `bcimi-state-<run_id>`。UUID 在启动受理时生成，同一会话标签的多个运行各有独立的流标识。`session_id` 用于对应会话目录。无面板运行同样按锁定配置开流，自动放行启动步骤。
 
-结束后不会再有任何数据；客户端在步骤 ② 之后 resolve 即可连上，实验结束时流随之结束：默认的 inlet 会在超时后返回 `None`，用 `recover=False` 打开的 inlet 会立即抛出 `LostError`（下方示例用的是后者）。建议在步骤 ② 和 ③ 之间确认 LabRecorder 已经连上状态流，再点“进入范式”。
+在步骤 ② 和 ③ 之间，请在 LabRecorder 同时勾选状态流和 `BcimiCursor` 并开始录制。确认“LSL 数据流”卡片中两行均显示“已有客户端连接”。该提示表示有客户端订阅，是否正在写入文件请在 LabRecorder 中确认。光标流在范式开始前可以已连接且发送条数为零。进入范式前的确认框只检查状态流。没有订阅光标流时，LabRecorder 录制的状态流仍可用于提取试次。实验结束后，默认的 inlet 会在超时后返回 `None`，用 `recover=False` 打开的 inlet 会抛出 `LostError`（下方示例用的是后者）。
 
 > ⚠️ **已知限制：最后一条样本（`final=true`）不保证送达。**
 >
@@ -312,7 +312,10 @@ uv run webgrid --no-dashboard --lsl-state --lsl-state-stream MyRig --lsl-state-r
   },
   "progress": {"block": 1, "trials_done": 2, "block_elapsed": 2.5},
   "metrics": {"hits": 2, "timeouts": 0, "misclicks": 0, "block_bps": 2.37},
-  "last_trial": {"block": 1, "trial": 2, "cell": "r3c2", "outcome": "hit", "rt": 0.135}
+  "last_trial": {
+    "block": 1, "trial": 2, "cell": "r3c2", "outcome": "hit", "rt": 0.135,
+    "offset_s": 6.135, "end_position": [-232.125, 145.25]
+  }
 }
 ```
 
@@ -331,11 +334,31 @@ Web Grid 的字段对应关系：
 
 试次结果与随后的阶段一起出现：命中或超时后，同一条快照里已是 `iti`、`rest` 或 `done`，不会出现目标已有结果但仍标记为 `run` 的快照。
 
-样本的发送时刻使用 LSL 自带的时间戳（`pull_sample()` 返回的第二个值，LabRecorder 也会写进 XDF）。LabRecorder 用流的时钟校正把样本与其他流对齐。Web Grid 的状态可额外携带 `state.target.onset_s`（目标翻帧）和 `last_trial.offset_s`（试次结束）。这两个值与 `events.csv` 的 `monotonic_s` 使用同一个 PsychoPy 时钟，流描述中的 `<event_clock>` 标明时钟来源。
+样本的发送时刻使用 LSL 自带的时间戳（`pull_sample()` 返回的第二个值，LabRecorder 也会写进 XDF）。LabRecorder 用流的时钟校正把样本与其他流对齐。Web Grid 的 `state.target.onset_s` 记录目标翻帧时间。两种范式的 `last_trial.offset_s` 都记录试次结束时间。这些值与 `events.csv` 的 `monotonic_s` 使用同一个 PsychoPy 时钟，流描述中的 `<event_clock>` 标明时钟来源。
 
-会话的 `summary.json` 在 `results.lsl_clock_alignment` 保存首尾的 PsychoPy 与 LSL 时钟配对。计算事件到首条快照的延迟时，先用配对将事件时间转到 LSL 时钟。如果分析使用了 XDF 流时钟校正，也给换算后的事件时间应用同一校正。墙上时钟见 `events.csv` 的 `utc` 列。
+两种范式的 `last_trial.end_position` 都以 `[x, y]` 保存试次结束时的光标位置，使用与 `BcimiCursor` 相同的窗口像素坐标和计算精度。点击命中取按下时的位置，驻留命中和超时取判定帧的位置。光标随后移动或回到中心时，已记录的终点保持不变，直到下一个结果替换 `last_trial`。State 定期发送快照，连续两次快照之间结束的多个试次可能只保留最后一个结果。
 
-#### 流 metadata（`desc`）
+Web Grid 会话的 `summary.json` 在 `results.lsl_clock_alignment` 保存首尾的 PsychoPy 与 LSL 时钟配对。计算事件到首条快照的延迟时，先用配对将事件时间转到 LSL 时钟。如果分析使用了 XDF 流时钟校正，也给换算后的事件时间应用同一校正。墙上时钟见 `events.csv` 的 `utc` 列。
+
+### 光标轨迹流 BcimiCursor
+
+| 属性 | 约定 |
+|---|---|
+| 名称与类型 | `BcimiCursor`，`BciMiCursor` |
+| 关联标识 | `bcimi-cursor-<run_id>`，通过 `desc/session/run_id` 与状态流配对 |
+| 格式 | `bcimi.cursor/1`，两个 double64 通道 `[x, y]`，非固定频率（标称 0 Hz） |
+| 坐标 | 窗口中心为原点，向右、向上为正，单位为窗口像素，保留计算精度 |
+| 时间 | 实验帧或事件的 PsychoPy 时间加上流头 `desc/psychopy_to_lsl_offset_s`，单位为秒 |
+
+倒计时、运动、试次间隔和休息阶段在更新光标时记录样本。相同位置在不同时间仍会记录。目标首次显示、Center-Out 目标激活时也记录对应翻帧样本。一次有效点击可能在帧内发生，这时先记录点击位置，再记录帧末位置。驻留命中和超时使用判定帧的样本。同一时刻、同一坐标只写一次。
+
+离线切段时，在原始 XDF 时间轴上用 `t_lsl = t_psychopy + psychopy_to_lsl_offset_s` 换算试次边界。偏移量在每次开流时测一次，适用于本机原始时间戳。若读取器已进行跨设备时钟校正，边界和样本需要应用一致的校正。该时间表示实验处理的位置或事件时刻，不代表输入设备硬件的采样时刻。
+
+光标流使用独立的发送线程，最多缓冲 4096 条。队列满或发送失败会报错并中止运行。结束时先排空队列，再提交最终状态。可用 `summary.json` 中的 `results.lsl_cursor.sent` 与 XDF 的光标样本数对照，检查录制是否完整。发送计数表示已交给本机 LSL 的样本数，接收端仍可能因晚订阅或断开而少录。
+
+实时监控使用保留一位小数的 `state.cursor`。读取试次终点请使用 `last_trial.end_position`，即使首次收到结果时光标已经移动，也能取得该试次的终点。连续轨迹分析请使用独立的光标流。
+
+#### 状态流 metadata（`desc`）
 
 一次运行内不变的信息只在建流时写一次，放在流描述 `desc` 里；LabRecorder 会把它存进 XDF 的 stream header。内容由参数声明自动生成：所有 `CONDITION` 类参数（被试经历的实验条件）都会导出，所选设备的 `CONDITION` 参数也会导出；端口、流名等 `HOST` 参数和数据目录等 `ARCHIVE` 参数不导出。界面语言、字体、主题、全屏、窗口宽高、隐藏系统光标这些显示细节在声明里标了 `stream=False`，也不导出；新增参数如果和分析无关，同样在 `param(...)` 里加 `stream=False`。
 
@@ -386,7 +409,7 @@ Web Grid 的字段对应关系：
 | `hits` | `metrics.hits` | `metrics.hits` |
 | `timeouts` | `metrics.timeouts` | `metrics.timeouts` |
 | `misclicks` | `metrics.misclicks` | `metrics.misclicks` |
-| `last_trial` | `last_trial`，含 `offset_s` | `last_trial`，含 `angle_deg` 和 `path_efficiency` |
+| `last_trial` | 含 `offset_s`、`end_position` | 含 `offset_s`、`end_position`、`angle_deg` 和 `path_efficiency` |
 | `error` | `error` | `error` |
 | `final` | `final` | `final` |
 | 新字段 | `run_id`、`state.cursor`、`metrics.block_bps` | `run_id`、`state.cursor`、`metrics.mean_rt_s`、`metrics.mean_path_efficiency` |
@@ -712,7 +735,7 @@ data/
 - 一个 block 内：目标 → 选中/超时 → trial 间休息（`--iti`，空网格）→ 下一个目标；没有额外停留，最后一个 trial 之后不再休息，直接结束 block。`events.csv` 记录 `iti_start`；反应时从目标真正出现（flip）开始计时，不含休息时间。
 - 按 Esc 中止时仍会写出已产生的数据，`summary.json` 中 `aborted` 为 `true`。
 - 同一秒内重复启动（或会话标签重复）会自动加 `-2`、`-3` 后缀，会话 ID 同步加后缀，与目录名一致，不覆盖已有数据。
-- `events.csv` 还记录启动过程：`window_opened`（实际窗口尺寸与屏幕）、`startup_failed`（打不开的组件：`window` / `input` / `reward`，以及步骤 ② 的状态流 `lsl_state`）。
+- `events.csv` 还记录启动过程：`window_opened`（实际窗口尺寸与屏幕）、`startup_failed`（打不开的组件：`window` / `input` / `reward`，以及步骤 ② 的状态流 `lsl_state` 和光标流 `lsl_cursor`）。
 
 ## 参数保存、导入导出与重跑
 
@@ -815,9 +838,9 @@ uv run webgrid export --from <快照> --to exported/
 | `--language` | `zh` | `zh` / `en` |
 | `--font` | 主题字体 | 覆盖当前主题的字体 |
 | `--theme` | `dark` | 视觉主题：`dark` / `classic` |
-| `--lsl-state` / `--no-lsl-state` | 关 | 面板运行实验时是否发布 LSL 状态流 |
+| `--lsl-state` / `--no-lsl-state` | 关 | 同时启用或关闭状态流与光标流 |
 | `--lsl-state-stream` | `BcimiState` | 状态流名称 |
-| `--lsl-state-rate` | 10 | 状态流推送频率（Hz，0.5–100） |
+| `--lsl-state-rate` | 10 | 状态流推送频率（Hz，0.5–100），不限制光标流 |
 | `--reward` | `serial` | 奖励设备：内置 `serial` / `test` / `off`，可注册新设备 |
 | `--reward-policy` | `per_hit` | 发放策略：`per_hit` / `ratio` / `none` |
 | `--reward-ratio` | 2 | `ratio` 策略的 N（每 N 次命中给一次） |
