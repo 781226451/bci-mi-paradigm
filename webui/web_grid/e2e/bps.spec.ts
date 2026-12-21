@@ -13,7 +13,7 @@ const payload = {
   session_id: "e2e",
   version: 1,
   startup: { phase: "entering", await: null, await_since: null, streams_open: true },
-  config: { blocks: 1, trials: 8, rows: 8, cols: 10, max_seconds: 0, reward: "test", reward_devices: {} },
+  config: { blocks: 1, trials: 8, rows: 8, cols: 10, reward: "test", reward_devices: {} },
   progress: { block: 1, trials_done: 1, block_elapsed: 4 },
   metrics: { reward_count: 0, reward_total: 0, block_bps: 0 },
   state: {
@@ -60,4 +60,6 @@ test("a negative net count clamps the block BPS to zero", async ({ page }) => {
   const card = page.locator('[data-kpi="本 block BPS"]');
   await expect(card).toHaveAttribute("title", /max\(命中 − 误点, 0\)/);
   await expect(page.locator(".progress .meta")).toContainText("0.00 BPS");
+  const elapsed = page.locator(".progress .row").filter({ hasText: "本 block" }).locator("span").last();
+  await expect(elapsed).toHaveText(/^\d+\.\d s$/);
 });

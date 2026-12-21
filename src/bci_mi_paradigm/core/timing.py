@@ -13,7 +13,7 @@ class Deadline(NamedTuple):
 
 def resolve_deadline(
     trial_start: float | None, trial_timeout: float,
-    block_start: float | None, max_seconds: float,
+    block_start: float | None = None, max_seconds: float = 0.0,
 ) -> Deadline | None:
     """Use the first enabled limit. The trial wins an exact tie."""
     deadline = None

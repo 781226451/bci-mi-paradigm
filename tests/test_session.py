@@ -16,7 +16,6 @@ def make_config(**overrides: object) -> WebGridConfig:
         rows=4,
         cols=4,
         trials=3,
-        max_seconds=0,
         countdown_seconds=0,
         trial_timeout=10.0,
         seed=1,
@@ -245,14 +244,34 @@ def test_advance_uses_current_pointer_position() -> None:
     assert next_target.start_px == (123.0, -45.0)
 
 
-def test_session_limit_ends_mid_trial() -> None:
-    engine = make_engine(max_seconds=0.5, trial_timeout=0)
+def test_trial_without_timeout_stays_active_until_selected() -> None:
+    engine = make_engine(trials=1, trial_timeout=0)
+    target = engine.begin(0.0)
+    assert engine.update(301.0, *target.centre_px).trial is None
+    assert engine.phase is Phase.RUNNING
+    result = engine.update(302.0, *target.centre_px, [1])
+    assert result.trial is not None and result.trial.correct
+    assert engine.phase is Phase.DONE
+    assert engine.summary(302.0)["wall_duration_s"] == pytest.approx(302.0)
+
+
+@pytest.mark.parametrize("selection", ["click", "dwell"])
+def test_block_counts_trials_even_after_a_long_interval(selection: str) -> None:
+    engine = make_engine(trials=2, selection=selection, trial_timeout=0.5, dwell_time=0.2)
     engine.begin(0.0)
-    x, y = centre(engine)
-    outcome = engine.update(0.6, x, y, [])
-    assert outcome.trial is not None
-    assert outcome.trial.reason == "session_limit"
-    assert engine.advance(0.8) is None
+    first = engine.update(0.51, 0.0, 0.0)
+    assert first.trial is not None and first.trial.reason == "trial_timeout"
+
+    target = engine.advance(301.0)
+    assert target is not None and target.index == 2
+    if selection == "dwell":
+        assert engine.update(301.05, *target.centre_px).trial is None
+        second = engine.update(301.26, *target.centre_px)
+    else:
+        second = engine.update(301.05, *target.centre_px, [1])
+    assert second.trial is not None and second.trial.correct
+    assert engine.stats.timeouts == engine.stats.hits == 1
+    assert engine.session_end == second.trial.offset
     assert engine.phase is Phase.DONE
 
 

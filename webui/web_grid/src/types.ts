@@ -29,7 +29,6 @@ export interface ExperimentConfigView {
   selection?: string;
   dwell_time?: number;
   input?: string;
-  max_seconds?: number;
   reward?: string;
   reward_policy?: string;
   reward_ratio?: number;

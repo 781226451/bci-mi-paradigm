@@ -15,7 +15,6 @@ FORM_LAYOUT: tuple[tuple[str, tuple[str, ...]], ...] = (
             "clamp_cursor_to_grid",
             "dwell_time",
             "trial_timeout",
-            "max_seconds",
             "countdown_seconds",
             "seed",
             "require_clean_git",

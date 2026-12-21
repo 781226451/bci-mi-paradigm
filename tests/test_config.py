@@ -123,6 +123,14 @@ def test_cross_field_rules_still_apply() -> None:
         make_config(selection="dwell", dwell_time=2.0, trial_timeout=1.0)
 
 
+def test_block_limit_is_specific_to_center_out() -> None:
+    assert "max_seconds" not in make_config("web_grid").to_dict()
+    with pytest.raises(ConfigError, match="unknown configuration key"):
+        make_config("web_grid", max_seconds=300)
+    assert make_config("center_out").to_dict()["max_seconds"] == 300.0
+    assert make_config("center_out", max_seconds=45).to_dict()["max_seconds"] == 45.0
+
+
 def test_the_removed_marker_stream_keys_are_unknown() -> None:
     # The LSL event-marker stream was removed without a compatibility shim.
     for key, value in (("lsl", True), ("lsl_stream", "BcimiMarkers")):

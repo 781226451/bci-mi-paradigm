@@ -161,7 +161,7 @@ LSL 状态流（`lsl_state`、`lsl_state_stream`、`lsl_state_rate`）不涉及�
 
 ### 4.4 表单布局
 
-字段声明只描述字段本身，分组和顺序由布局决定。`blocks`、`block_rest`、`max_seconds`、`countdown_seconds`、`seed`、`require_clean_git` 等共享字段由各范式放进自己的“实验设计”“任务”分组，因此：
+字段声明只描述字段本身，分组和顺序由布局决定。`blocks`、`block_rest`、`countdown_seconds`、`seed`、`require_clean_git` 等共享字段由各范式放进自己的“实验设计”“任务”分组，因此：
 
 - 框架提供共享分组的布局（会话、奖励设备、奖励策略、输入、显示、LSL 状态流）。声明中带默认分组的字段，按声明顺序进入这些分组。
 - 范式的 `form_layout` 按显示顺序列出自己的分组及其中的字段，其中可以包含共享字段和范式字段。
@@ -177,7 +177,7 @@ LSL 状态流（`lsl_state`、`lsl_state_stream`、`lsl_state_rate`）不涉及�
 | `demo_speed` | 0.1–20 | > 0 |
 | `joystick_speed_factor` | 0.05–5 | > 0 |
 | `window_width` | 640–7680 | ≥ 640 |
-| `max_seconds` | 0–36000 | ≥ 0 |
+| `max_seconds`（仅 Center Out） | 0–36000 | ≥ 0 |
 
 声明时每个参数只保留一组范围，原则上采用表单的范围，CLI 和 TOML 也按这组范围检查。
 

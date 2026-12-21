@@ -22,7 +22,7 @@ from bci_mi_paradigm.recording.recorder import SessionRecorder
 from conftest import current_view, finish_run, begin_run, make_station
 
 SHARED_TASK_FIELDS = (
-    "blocks", "block_rest", "max_seconds", "countdown_seconds", "seed", "require_clean_git",
+    "blocks", "block_rest", "countdown_seconds", "seed", "require_clean_git",
 )
 
 

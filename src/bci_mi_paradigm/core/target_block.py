@@ -38,9 +38,9 @@ class TargetBlock(ABC, Generic[TargetT, StatsT]):
         *,
         window_size: tuple[int, int],
         trials: int,
-        max_seconds: float,
         iti: float,
         dwell_time: float,
+        max_seconds: float = 0.0,
     ) -> None:
         self.stats = stats
         self.phase = Phase.READY

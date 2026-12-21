@@ -123,11 +123,6 @@ class BaseConfig:
         form=Form("Block 间休息 (s)", step=5),
         help="blank rest between blocks in seconds",
     )
-    max_seconds: float = param(
-        300.0, scope=EXPERIMENT, replay=CONDITION, min=0, max=36000,
-        form=Form("单 Block 时间上限 (s)", hint="0 = 关闭", step=30),
-        help="per-block time limit in seconds (0 = off)",
-    )
     countdown_seconds: float = param(
         2.0, scope=EXPERIMENT, replay=CONDITION, min=0, max=10,
         form=Form("倒计时 (s)", step=0.5), help="countdown duration in seconds",

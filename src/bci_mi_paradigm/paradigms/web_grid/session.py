@@ -86,7 +86,6 @@ class SessionEngine(TargetBlock[Target, SessionStats]):
             SessionStats(),
             window_size=(layout.window_w, layout.window_h),
             trials=config.trials,
-            max_seconds=config.max_seconds,
             iti=config.iti,
             dwell_time=config.dwell_time,
         )
@@ -143,9 +142,7 @@ class SessionEngine(TargetBlock[Target, SessionStats]):
         x_px = _clamp(x_px, -self.layout.window_w / 2, self.layout.window_w / 2)
         y_px = _clamp(y_px, -self.layout.window_h / 2, self.layout.window_h / 2)
         onset = self.target.onset
-        deadline = resolve_deadline(
-            onset, self.config.trial_timeout, self.session_start, self.config.max_seconds,
-        )
+        deadline = resolve_deadline(onset, self.config.trial_timeout)
         selecting = self.config.selection == "click"
         eligible_until = deadline.at if deadline is not None else None
         dwell_at: float | None = None
@@ -198,7 +195,7 @@ class SessionEngine(TargetBlock[Target, SessionStats]):
                 ClickEvent(dwell_at, x_px, y_px, None, True, self.target.cell)
             )
         elif deadline is not None and now >= deadline.at:
-            offset = now if selecting else max(onset, deadline.at)
+            offset = now if selecting else deadline.at
             self._track_cursor(offset, x_px, y_px)
             outcome.trial = self._finish(
                 offset, "timeout", deadline.reason, button=None, dwell=False, frame_time=now

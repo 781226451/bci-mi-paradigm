@@ -82,7 +82,7 @@
 | 输入与奖励 | `demo` 输入，速度为默认 2.2。奖励为 `off` |
 | 范式参数 | `rows = 7`、`cols = 7`、`blocks = 2`、`trials = 20`、`selection = "dwell"`、`dwell_time = 0.1`、`block_rest = 3`、`auto_exit = true` |
 | 状态流 | `lsl_state = true`、`lsl_state_stream = "BcimiBench"`、`lsl_state_rate = 50` |
-| 其余参数 | 默认值：`countdown_seconds = 2`、`iti = 0`、`trial_timeout = 15`、`max_seconds = 300`、`seed = 20261107` |
+| 其余参数 | `countdown_seconds = 2`、`iti = 0`、`trial_timeout = 15`、`seed = 20261107`。本次测量使用的历史版本将每个 Block 限制为 300 秒，当前 Web Grid 已取消该限制。 |
 | 运行方式 | 两个版本共用一个虚拟环境，通过 `PYTHONPATH` 指向各自 worktree 的 `src`。每轮间隔约 2 秒，测试期间不操作窗口 |
 
 每轮的运行命令（`<label>` 为 `dev_r1` 至 `fix_r5`）：

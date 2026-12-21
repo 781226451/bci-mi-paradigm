@@ -23,12 +23,7 @@ const totalPercent = computed(() =>
 
 const elapsed = computed(() => {
   const seconds = elapsedSeconds.value;
-  if (seconds === null) {
-    return "";
-  }
-  const limit = Number(cfg.value.max_seconds ?? 0);
-  const text = `${seconds.toFixed(1)} s`;
-  return limit > 0 ? `${text} / ${limit} s` : text;
+  return seconds === null ? "" : `${seconds.toFixed(1)} s`;
 });
 </script>
 

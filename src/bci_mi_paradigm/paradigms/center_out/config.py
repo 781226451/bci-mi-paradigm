@@ -22,6 +22,11 @@ class CenterOutConfig(BaseConfig):
         40, scope=EXPERIMENT, replay=CONDITION, min=1, max=10000,
         form=Form("每个 Block 的 Trial 数"), help="trials (reaches) per block",
     )
+    max_seconds: float = param(
+        300.0, scope=EXPERIMENT, replay=CONDITION, min=0, max=36000,
+        form=Form("单 Block 时间上限 (s)", hint="0 = 关闭", step=30),
+        help="per-block time limit in seconds (0 = off)",
+    )
     selection: str = param(
         "dwell", scope=EXPERIMENT, replay=CONDITION, choices=("dwell", "click"),
         form=Form("选择方式"), help="selection channel",
