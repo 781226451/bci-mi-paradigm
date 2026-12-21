@@ -242,10 +242,11 @@ uv run webgrid --input lsl --input-lsl-stream BcimiVelocity
 最小的发送端（Python，需要 `pylsl`）：
 
 ```python
-from pylsl import StreamInfo, StreamOutlet
 import time
 
-info = StreamInfo("BcimiVelocity", "Control", 3, 100, "float32", "demo")
+from pylsl import StreamInfo, StreamOutlet, cf_float32
+
+info = StreamInfo("BcimiVelocity", "Control", 3, 100, cf_float32, "demo")
 outlet = StreamOutlet(info)
 while True:
     outlet.push_sample([0.0, 0.5, 0.0])  # [timestamp, control_x, control_y]
@@ -423,7 +424,11 @@ Web Grid 会话的 `summary.json` 在 `results.lsl_clock_alignment` 保存首尾
 客户端示例（Python / pylsl）：
 
 ```python
-import json, pylsl
+import json
+
+import pylsl
+from pylsl.util import LostError
+
 streams = pylsl.resolve_byprop("name", "BcimiState", timeout=10)  # 步骤 ②“开启 LSL”之后
 inlet = pylsl.StreamInlet(streams[0], recover=False)
 inlet.open_stream()  # 流结束时抛 LostError
@@ -434,7 +439,7 @@ print(session.child_value("subject"), condition.child_value("selection"))
 while True:
     try:
         sample, ts = inlet.pull_sample(timeout=5)
-    except pylsl.LostError:  # 流已结束（这次运行结束）
+    except LostError:  # 流已结束（这次运行结束）
         break
     if sample is None:      # 5 s 内没有数据（状态流至少每 2 s 推送一次）：连接出了问题
         break
