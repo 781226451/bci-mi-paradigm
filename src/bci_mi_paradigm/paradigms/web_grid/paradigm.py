@@ -113,8 +113,7 @@ class WebGridParadigm:
             cursor_stream=cursor_stream,
         )
         return ExperimentResult(
-            status="aborted" if summary.get("aborted") else "finished",
-            duration_s=summary["duration_s"],
+            status=summary["status"], duration_s=summary["duration_s"],
             metrics=result_metrics(summary),
         )
 

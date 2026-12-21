@@ -98,7 +98,7 @@ flowchart TD
 | 查询端 | `snapshot(trials_from=None)`、`wait_for_change(version, timeout)` | 返回一致的只读快照和数据版本。超时用于心跳和轮询，关闭唤醒等待者 |
 | 主线程 | `acquire()`、`finish(run_id, outcome)` | 领取得到锁定的请求和本轮句柄，重复完成不能重复记历史 |
 | 启动编排 | `wait_step(step)`、会话锁定与流状态通知、发布器移交 | 通过本轮句柄执行，启动步骤顺序归 `start_session` 所有 |
-| 范式运行器 | `stop_requested`、`update(...)`、`add_trial(row, ...)`、`set_blocks(...)`、`complete(...)` | 只使用需要的能力。试次和关联状态一次提交，最后一次提交可以标记结束 |
+| 范式运行器 | `stop_requested`、`update(...)`、`add_trial(row, ...)`、`set_blocks(...)`、`resolve_outcome(...)`、`complete(...)` | 只使用需要的能力。试次和关联状态一次提交，最后一次提交可以标记结束 |
 
 `snapshot()` 不带参数时返回公共状态和本轮全部试次。`trials_from` 是调用方已持有的 `(run_id, offset)`。运行身份相同时只返回该偏移之后的试次；不同时从零返回当前一轮的试次。响应带上 `run_id` 和 `trial_offset`，调用方据此截断并追加。增量在与公共状态相同的临界区内取出，SSE 每帧的复制量与本轮已有的试次数无关。
 
@@ -106,7 +106,7 @@ flowchart TD
 
 范式入口为 `Paradigm.run(config, recorder, monitor)`。`monitor` 提供停止查询和状态上报。Web Grid 和 Center-Out 通过 `update(...)` 上报光标及帧率，光标字段由各自范式定义。应用层负责启动等待、分配目录和打开状态流。实验窗口、输入设备与正式奖励后端由范式运行器及其报告模块管理。
 
-范式返回结构化 `ExperimentResult`，包含 `aborted`、可选 `duration_s` 和 `metrics`。两个内置范式从各自完整摘要中选取需要展示的指标。框架归类执行失败、启动前中止和进程中断。缺失指标按缺失处理，计数零保留为零。
+范式返回结构化 `ExperimentResult`，包含 `status`（`finished`、`aborted`、`failed` 或 `stopped`）、可选 `duration_s` 和 `metrics`。两个内置范式从各自完整摘要中选取需要展示的指标。框架归类执行失败、启动前中止和进程中断。缺失指标按缺失处理，计数零保留为零。
 
 ### 3.2 数据所有权与样例
 
@@ -156,7 +156,7 @@ flowchart TD
 | `pending` | 取消 | `idle` | 撤销请求并记一次取消，尚未分配会话目录 |
 | `starting` | 进入范式 | `running` | 再次检查停止信号，清空等待步骤 |
 | `starting` 或 `running` | 中止 | `stopping` | 设置停止信号并唤醒等待者，保持运行资格 |
-| `starting`、`running` 或 `stopping` | 结果写定（结束页 `complete`、启动或运行出错、中止后收尾） | `finishing` | 在同一临界区写定结果、冻结并发出最终样本、清空闸门。`stopping` 中写定的结果记为 `aborted` |
+| `starting`、`running` 或 `stopping` | 结果写定（结束页 `complete`、启动或运行出错、中止后收尾） | `finishing` | 在同一临界区写定结果、冻结并发出最终样本、清空闸门。已请求中止时，正常结束记为 `aborted`，故障仍记为 `failed` |
 | `finishing` | 中止 | `finishing` | 只设置停止信号，让范式离开结束页。结果保持不变 |
 | `starting`、`running`、`stopping` 或 `finishing` | 会话退出 | `idle` | 写一次历史，保留本轮快照，允许下一次启动。开始前已收到中止时可不经过 `finishing` |
 | `idle` | 获得自检独占权 | `testing` | 与任何启动请求、其他自检互斥 |
@@ -167,7 +167,9 @@ flowchart TD
 
 控制状态与范式阶段分开。启动期间通过 `startup` 暴露 `locked`、`opening`、`ready`、`entering` 等信息。范式接管后在 `state.phase` 中自由定义倒计时、回中、想象等阶段。结束页出现时即可封存最终样本，主线程完成清理后才释放运行资格。
 
-结果是否写定只由状态表达：运行期间 `outcome` 非空当且仅当处于 `finishing`。写定的结果不再改变，历史记录与 LSL 最终样本一致。写定后收尾阶段出现的错误（例如关闭奖励设备失败）只记入 `error`，历史状态保持原结果，面板显示“完成（有错误）”。`finishing` 拒绝范式上报、启动确认和 LSL 周期样本，因此不会产生比最终样本更新的数据。面板据此判断收尾，不依赖范式私有的 `state.phase`，标签由 `outcome` 决定：`aborted` 显示“正在中止”，`failed` 显示“运行失败，收尾中…”，其余显示“收尾中…”。回到 `idle` 后保留本轮的 `run_id` 和 `outcome`，用于显示上一轮结果。`testing` 表示奖励设备被自检占用，不属于运行生命周期；关闭中由独立的 `closing` 标志表示，资源释放后进入 `closed`。
+两个内置范式共用 `SessionCoordinator`。收尾时先排空光标队列并结清奖励回执，再调用 `resolve_outcome(...)` 在控制器锁内核对中止请求。此后到达的中止只用于离开结束页。协调器在锁外写入摘要并记录结束事件，然后用 `complete(...)` 一次提交最后的试次、指标和结果。光标发送失败时仍执行本地收尾。摘要写入失败会将预定的成功改为失败。
+
+结果是否写定只由状态表达：运行期间 `outcome` 非空当且仅当处于 `finishing`。写定的结果不再改变，历史记录与 LSL 最终样本一致。写定后收尾阶段出现的错误（例如关闭窗口失败）只记入 `error`，历史状态保持原结果，面板显示“完成（有错误）”。`finishing` 拒绝范式上报、启动确认和 LSL 周期样本，因此不会产生比最终样本更新的数据。面板据此判断收尾，不依赖范式私有的 `state.phase`，标签由 `outcome` 决定：`aborted` 显示“正在中止”，`failed` 显示“运行失败，收尾中…”，其余显示“收尾中…”。回到 `idle` 后保留本轮的 `run_id` 和 `outcome`，用于显示上一轮结果。`testing` 表示奖励设备被自检占用，不属于运行生命周期；关闭中由独立的 `closing` 标志表示，资源释放后进入 `closed`。
 
 自检在 HTTP 线程中执行，单次耗时有上限。关闭时如果处于 `testing`，应用入口在限定时间内等待自检释放设备，超时后记录告警并继续关闭。
 

@@ -19,7 +19,7 @@ from loguru import logger
 from psychopy import core, event
 
 from ...core.i18n import Strings
-from ...core.monitor import NullMonitor, SessionMonitor
+from ...core.monitor import NullMonitor, RunStatus, SessionMonitor
 from ...presentation.themes import get_theme
 from ...presentation.window import PreparedPresentation, create_window, window_state
 from ...recording.recorder import startup_stage
@@ -30,7 +30,7 @@ from .geometry import Field
 from .i18n import STRINGS as CENTER_OUT_STRINGS
 from .paradigm import PARADIGM, center_out_field
 from .renderer import Renderer
-from .reporting import Reporter
+from .reporting import Reporter, result_metrics
 from .scoring import SessionStats, merge_stats
 from .session import FrameOutcome, Phase, SessionEngine, Target, TrialResult
 from .stimuli import Stimuli
@@ -68,7 +68,6 @@ class CenterOutApp:
     ) -> None:
         self.cfg = config
         self.rec = recorder
-        self.cursor_stream = cursor_stream
         self.monitor = monitor or NullMonitor()
         self.strings = Strings(config.language, CENTER_OUT_STRINGS)
         self.theme = get_theme(config.theme)
@@ -119,7 +118,9 @@ class CenterOutApp:
                     self.field,
                     recorder=recorder,
                     monitor=self.monitor,
+                    cursor_stream=cursor_stream,
                 )
+                self.session = self.reporter.session
         except BaseException:
             self.input.close()
             self._close_window()
@@ -139,8 +140,6 @@ class CenterOutApp:
         self._done_at = 0.0
         self._exit = False
         self._closed = False
-        self._finalized = False
-        self._summary: dict[str, Any] = {}
 
         self._pending_cue = False
         self._pending_armed = False
@@ -169,7 +168,9 @@ class CenterOutApp:
                     self.rec.input_failed(
                         now, source=exc.source, reason=exc.reason, error=exc.detail
                     )
-                self._finalize(now, aborted=True, publish_end=False)
+                self._finalize(
+                    now, status="stopped" if isinstance(exc, KeyboardInterrupt) else "failed", failure=exc,
+                )
             except Exception:  # noqa: BLE001  # pragma: no cover - never mask the original error
                 logger.exception("could not write the abort summary")
             raise
@@ -205,7 +206,7 @@ class CenterOutApp:
 
     @property
     def summary(self) -> dict[str, Any]:
-        return dict(self._summary)
+        return self.session.summary
 
     # ------------------------------------------------------------------
     # main loop
@@ -239,8 +240,7 @@ class CenterOutApp:
                     self._begin_run(now)
                 else:
                     xy = self.input.poll_cursor(now)
-                    if self.cursor_stream:
-                        self.cursor_stream.sample(now, xy)
+                    self.session.cursor(now, xy)
                     remaining = self.cfg.countdown_seconds - (
                         now - self.countdown_start
                     )
@@ -253,8 +253,7 @@ class CenterOutApp:
                     self._next_block(now)
                 else:
                     xy = self.input.poll_cursor(now)
-                    if self.cursor_stream:
-                        self.cursor_stream.sample(now, xy)
+                    self.session.cursor(now, xy)
                     self.renderer.draw_rest()
                     self.win.flip()
                     continue
@@ -273,7 +272,7 @@ class CenterOutApp:
         else:
             logger.warning("escape pressed during '{}'; ending session", self.state)
         if self.state in ("run", "countdown", "intro", "rest"):
-            self._finalize(now, aborted=True)
+            self._finalize(now, status="aborted")
         self._exit = True
 
     def _exit_requested(self, now: float, keys: list[str]) -> bool:
@@ -349,10 +348,12 @@ class CenterOutApp:
         self.reporter.run_start(now, self.block)
         self.reporter.block_start(now, self.block)
 
-    def _close_block(self, now: float, *, aborted: bool) -> None:
+    def _close_block(self, now: float) -> None:
         if self._block_closed or self.engine.session_start is None:
             return
         self._block_closed = True
+        # A cursor error can arrive after the engine scored the last trial.
+        aborted = self.engine.phase is not Phase.DONE
         if aborted:
             self.engine.abort(now)
         result = self.engine.summary(now)
@@ -373,9 +374,9 @@ class CenterOutApp:
         self.reporter.block_end(now, self.block, result, aborted=aborted)
 
     def _end_block(self, now: float) -> None:
-        self._close_block(now, aborted=False)
+        self._close_block(now)
         if self.block >= self.cfg.blocks:
-            self._finalize(now, aborted=False)
+            self._finalize(now, status="finished")
             return
         self.state = "rest"
         self._rest_until = now + self.cfg.block_rest
@@ -421,8 +422,7 @@ class CenterOutApp:
             goal = None if self.engine.phase is Phase.ITI else self._goal()
             x, y, clicks = self.input.read(now, goal)
             outcome = self.engine.update(now, x, y, clicks)
-            if self.cursor_stream:
-                self.cursor_stream.frame(now, x, y, outcome.clicks)
+            self.session.frame(now, x, y, outcome.clicks)
             self._handle_outcome(outcome)
             if self.engine.phase is Phase.DONE:
                 self._end_block(now)
@@ -433,8 +433,8 @@ class CenterOutApp:
         flipped = self.win.flip()
         flip_time = float(flipped) if flipped is not None else float(core.getTime())
 
-        if self.cursor_stream and (self._pending_cue or self._pending_armed):
-            self.cursor_stream.sample(flip_time, self.input.cursor_px)
+        if self._pending_cue or self._pending_armed:
+            self.session.cursor(flip_time, self.input.cursor_px)
         if self._pending_cue:
             self._mark_cue(flip_time)
             self._pending_cue = False
@@ -467,7 +467,7 @@ class CenterOutApp:
                 next_phase = "done" if self.block >= self.cfg.blocks else "rest"
             self.reporter.trial(outcome.trial, block=self.block, next_phase=next_phase)
             self._maybe_recenter(outcome.trial)
-            self.reporter.reward_trial(
+            self.session.reward_trial(
                 outcome.trial.offset, outcome.trial, block=self.block
             )
             if (
@@ -580,42 +580,29 @@ class CenterOutApp:
     # ------------------------------------------------------------------
     # finalisation
     # ------------------------------------------------------------------
-    def _finalize(self, now: float, aborted: bool, *, publish_end: bool = True) -> None:
-        if self._finalized:
+    def _finalize(self, now: float, *, status: RunStatus, failure: BaseException | None = None) -> None:
+        if self.session.summary:
             return
-        self._finalized = True
-        self._close_block(now, aborted=aborted)
+        self._close_block(now)
         summary = merge_stats(self._block_stats)
-        summary.update(
-            {
-                "blocks_planned": self.cfg.blocks,
-                "blocks_completed": sum(
-                    1 for block in self._block_results if not block["aborted"]
-                ),
-                "trials_per_block": self.cfg.trials,
-                "blocks": self._block_results,
-                "paradigm": PARADIGM.name,
-                "subject": self.cfg.subject,
-                "session_id": self.rec.session_id if self.rec else self.cfg.session_id,
-                "data_dir": str(self.rec.dir) if self.rec else "",
-                "software": {
-                    "python": platform.python_version(),
-                    "psychopy": psychopy.__version__,
-                },
-            }
+        summary.pop("aborted", None)
+        summary["trials_per_block"] = self.cfg.trials
+        self.session.finalize(
+            now, summary, status=status, failure=failure,
+            paradigm=PARADIGM.name, blocks=self._block_results,
+            software={"python": platform.python_version(), "psychopy": psychopy.__version__},
+            progress={
+                "block": self.block, "trials_done": self.engine.stats.attempts,
+                "block_elapsed": round(self.engine.elapsed(now), 2) if self.engine.session_start is not None else None,
+            },
+            metrics=result_metrics(summary),
         )
-        if aborted:
-            summary["aborted"] = True
-        if self.cursor_stream and publish_end:
-            summary["lsl_cursor"] = self.cursor_stream.finish()
-        self._summary = summary
         self._done_at = now
         self.state = "done"
-        self.reporter.session_end(now, summary, aborted=aborted, publish_end=publish_end)
         logger.info(
             "session {}: blocks={}/{} attempts={} hits={} misclicks={} "
             "mean_rt={}",
-            "aborted" if aborted else "finished",
+            summary["status"],
             summary["blocks_completed"],
             self.cfg.blocks,
             summary["attempts"],
