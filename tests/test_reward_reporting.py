@@ -58,10 +58,10 @@ def test_reward_system_writes_csv_event_and_counters(tmp_path: Path) -> None:
     messages: list[str] = []
     log_sink = logger.add(messages.append, format="{message}")
     try:
-        reporter.reward_system.deliver(
+        reporter.session.reward_system.deliver(
             1.5, RewardDecision(reason="hit"), trial_index=3
         )
-        reporter.reward_system.deliver(
+        reporter.session.reward_system.deliver(
             2.5, RewardDecision(reason="hit"), trial_index=4
         )
     finally:
@@ -98,10 +98,10 @@ def test_reward_system_writes_csv_event_and_counters(tmp_path: Path) -> None:
     assert detail["status"] == "simulated"
     assert detail["reward_id"] == 1
 
-    assert reporter.reward_system.accepted == 2
-    assert reporter.reward_system.dispatched == 0
-    assert reporter.reward_system.state().as_dict()["simulated"] == 2
-    assert reporter.reward_system.total == pytest.approx(80.0)
+    assert reporter.session.reward_system.accepted == 2
+    assert reporter.session.reward_system.dispatched == 0
+    assert reporter.session.reward_system.state().as_dict()["simulated"] == 2
+    assert reporter.session.reward_system.total == pytest.approx(80.0)
     assert not (recorder.dir / "reward_out.txt").exists()
     assert [message.strip() for message in messages] == [
         "Simulated reward: trial=3, magnitude=40 pulse_ms, reason=hit",
@@ -119,9 +119,9 @@ def test_reporter_without_recorder_still_simulates() -> None:
         recorder=None,
         reward_backend=backend,
     )
-    reporter.reward_system.deliver(0.5, RewardDecision(reason="hit"))
-    assert reporter.reward_system.state().simulated == 1
-    assert reporter.reward_system.total == pytest.approx(50.0)
+    reporter.session.reward_system.deliver(0.5, RewardDecision(reason="hit"))
+    assert reporter.session.reward_system.state().simulated == 1
+    assert reporter.session.reward_system.total == pytest.approx(50.0)
     reporter.close()
 
 
@@ -132,12 +132,12 @@ def test_off_backend_records_nothing(tmp_path: Path) -> None:
     )
     recorder = open_recorder(cfg, tmp_path)
     reporter = Reporter(cfg, Layout.create(800, 600, 4, 4), recorder=recorder)
-    assert reporter.reward_system.deliver(
+    assert reporter.session.reward_system.deliver(
         1.0, RewardDecision(reason="hit")
     ) is None
     with recorder.rewards_path.open(encoding="utf-8-sig", newline="") as handle:
         assert list(csv.DictReader(handle)) == []
-    assert reporter.reward_system.accepted == 0
+    assert reporter.session.reward_system.accepted == 0
     reporter.close()
     recorder.close()
 
@@ -170,7 +170,7 @@ def test_failed_delivery_is_recorded_as_error(tmp_path: Path) -> None:
         recorder=recorder,
         reward_backend=BrokenBackend(),
     )
-    record = reporter.reward_system.deliver(
+    record = reporter.session.reward_system.deliver(
         1.0, RewardDecision(reason="hit"), trial_index=7
     )
     assert record is not None
@@ -182,7 +182,7 @@ def test_failed_delivery_is_recorded_as_error(tmp_path: Path) -> None:
     assert rows[0]["device_id"] == "test"
     assert rows[0]["status"] == "error"
     assert "wire disconnected" in rows[0]["error"]
-    assert reporter.reward_system.errors == 1
+    assert reporter.session.reward_system.errors == 1
     reporter.close()
     recorder.close()
 
@@ -328,7 +328,7 @@ def test_async_delivery_outcome_is_logged_under_reward_block(
         recorder=recorder,
         reward_backend=backend,  # type: ignore[arg-type]
     )
-    reporter.reward_system.deliver(1.0, RewardDecision(reason="hit"))
+    reporter.session.reward_system.deliver(1.0, RewardDecision(reason="hit"))
     recorder.block = report_block
     backend.reports = [
         DeliveryReport(
@@ -339,7 +339,7 @@ def test_async_delivery_outcome_is_logged_under_reward_block(
             utc="2026-11-23T15:14:54.764+00:00",
         )
     ]
-    reporter.reward_system.poll()
+    reporter.session.reward_system.poll()
     reporter.close()
     recorder.close()
 

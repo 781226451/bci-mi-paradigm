@@ -23,6 +23,7 @@ from .session import REQUIRED_BUTTON
 from .settings import FORM_LAYOUT, TRIAL_FIELDS
 
 if TYPE_CHECKING:
+    from ...recording.lsl_cursor import LslCursorPublisher
     from ...presentation.window import PreparedPresentation
 
 LSL_GRID_INDEX_BASE = 1
@@ -102,15 +103,17 @@ class WebGridParadigm:
         monitor: SessionMonitor,
         *,
         presentation: PreparedPresentation[Layout] | None = None,
+        cursor_stream: LslCursorPublisher | None = None,
     ) -> ExperimentResult:
         from .reporting import result_metrics
         from .runner import run_grid_session
 
         summary = run_grid_session(
             _grid_config(config), recorder, monitor=monitor, presentation=presentation,
+            cursor_stream=cursor_stream,
         )
         return ExperimentResult(
-            aborted=bool(summary.get("aborted", False)), duration_s=summary["duration_s"],
+            status=summary["status"], duration_s=summary["duration_s"],
             metrics=result_metrics(summary),
         )
 

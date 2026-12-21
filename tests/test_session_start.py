@@ -223,7 +223,7 @@ def test_an_abort_at_a_wait_closes_the_session_without_running(
     paradigm = RecordingParadigm()
     monitor = Monitor(refuse=step)
     summary = run_session(resolved_for(paradigm, tmp_path), monitor)
-    assert summary.aborted is True
+    assert summary.status == "aborted"
     assert "run" not in monitor.steps
     assert ("streams" in monitor.steps) is (step == "paradigm")
     directory = tmp_path / "sub-01" / "ses-S1"
@@ -298,6 +298,9 @@ def test_a_state_stream_that_cannot_be_created_fails_the_run(tmp_path: Path, mon
     detail = json.loads(events[-1]["detail"])
     assert detail["stage"] == "lsl_state" and "no network interface" in detail["error"]
     assert "streams_opened" not in [row["event"] for row in events]
+    summary = json.loads((directory / "summary.json").read_text(encoding="utf-8"))["results"]
+    assert summary["status"] == "failed" and "no network interface" in summary["error"]
+    assert summary["recording"]["trials_written"] == 0
 
 
 @pytest.mark.parametrize("name", ["web_grid", "center_out"])
@@ -371,10 +374,11 @@ def test_stream_has_measured_geometry_before_entering_paradigm(tmp_path, monkeyp
     paradigm = get_paradigm(name)
     monitor = StartupMonitor()
 
-    def run(config, recorder, *, monitor, presentation):
+    def run(config, recorder, *, monitor, presentation, cursor_stream):
         steps.append("run")
         assert presentation.window is win
-        assert isinstance(recorder.cursor_stream, CursorPublisher)
+        assert isinstance(cursor_stream, CursorPublisher)
+        assert not hasattr(recorder, "cursor_stream")
         assert presentation.geometry.stream_geometry() == monitor.layout
         if name == "web_grid":
             layout = monitor.layout
@@ -397,12 +401,15 @@ def test_stream_has_measured_geometry_before_entering_paradigm(tmp_path, monkeyp
         with pytest.raises(RuntimeError, match="cursor unavailable"):
             run_session(resolved, monitor)
         assert steps == ["open", "hide", "publish", "close", "publisher closed"]
+        path = next((tmp_path / "sub-01").glob("*/summary.json"))
+        summary = json.loads(path.read_text(encoding="utf-8"))["results"]
+        assert summary["status"] == "failed" and "cursor unavailable" in summary["error"]
         return
     if action == "resize":
         with pytest.raises(RuntimeError, match="窗口尺寸"):
             run_session(resolved, monitor)
     else:
-        assert run_session(resolved, monitor).aborted is (action == "stop")
+        assert run_session(resolved, monitor).status == ("aborted" if action == "stop" else "finished")
     expected = ["open", "hide", "publish", "cursor"]
     if action != "stop":
         expected.append("show")

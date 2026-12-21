@@ -46,6 +46,7 @@ class LslCursorPublisher:
         self._failure: Exception | None = None
         self._last: tuple[float, float, float] | None = None
         self._worker = threading.Thread(target=self._run, name="bcimi-lsl-cursor", daemon=True)
+        self.enqueued = 0
         self.sent = 0
         self.consumers = 0
 
@@ -87,6 +88,7 @@ class LslCursorPublisher:
             if len(self._queue) == self._queue.maxlen:
                 raise BufferError("BcimiCursor queue full: experiment cannot keep up")
             self._queue.append(point)
+            self.enqueued += 1
             self._condition.notify()
         self._last = point
 
@@ -102,13 +104,20 @@ class LslCursorPublisher:
             self._closing = True
             self._condition.notify()
 
+    def statistics(self) -> dict[str, Any]:
+        """Local counters, also available after a failed or timed out drain."""
+        return {
+            "source_id": self.source_id, "enqueued": self.enqueued, "sent": self.sent,
+            "psychopy_to_lsl_offset_s": self.offset_s, "error": self.error,
+        }
+
     def finish(self) -> dict[str, Any]:
         """Flush before the final State snapshot so a send failure fails the run."""
         self._stop()
         if not self._drained.wait(2.0):
             raise TimeoutError("Timed out draining BcimiCursor")
         self._check()
-        return {"source_id": self.source_id, "sent": self.sent, "psychopy_to_lsl_offset_s": self.offset_s}
+        return self.statistics()
 
     def __exit__(self, exc_type, exc, tb) -> None:
         self._stop()

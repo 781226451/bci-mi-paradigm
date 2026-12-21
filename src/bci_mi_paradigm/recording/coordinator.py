@@ -1,0 +1,234 @@
+"""Shared trial publication, reward journals and one-shot session finalization."""
+
+from __future__ import annotations
+
+from collections.abc import Iterable
+from typing import TYPE_CHECKING, Any
+
+from loguru import logger
+
+from ..core.config import BaseConfig
+from ..core.monitor import RunStatus, SessionMonitor
+from ..reward.sink import DeliveryReport, RewardBackend, build_reward_backend
+from ..reward.system import RewardRecord, RewardState, RewardSystem
+from .recorder import SessionRecorder
+
+if TYPE_CHECKING:
+    from .lsl_cursor import CursorEvent, LslCursorPublisher
+
+
+def _describe(exc: BaseException) -> str:
+    return f"{type(exc).__name__}: {exc}"
+
+
+class SessionCoordinator:
+    """One per run. Only the experiment thread records events and settles the run."""
+
+    def __init__(
+        self, config: BaseConfig, recorder: SessionRecorder | None, monitor: SessionMonitor,
+        *, cursor_stream: LslCursorPublisher | None = None, reward_backend: RewardBackend | None = None,
+    ) -> None:
+        self.config = config
+        self.rec = recorder
+        self.monitor = monitor
+        self._cursor = cursor_stream
+        self._cursor_error: str | None = None
+        self._held_trial: dict[str, Any] | None = None
+        self._final_state: dict[str, Any] = {"phase": "done", "target": None, "dwell_progress": 0.0}
+        self._summary: dict[str, Any] | None = None
+        backend = reward_backend or build_reward_backend(
+            config, recorder.dir if recorder is not None else None
+        )
+        try:
+            self.reward_system = RewardSystem(
+                config,
+                backend=backend,
+                journal=self._reward_record,
+                delivery_journal=self._reward_delivery,
+                on_state=self._reward_state,
+                validate_configured_magnitude=reward_backend is not None,
+            )
+            self._reward_state(self.reward_system.state())
+        except BaseException:
+            if reward_backend is None:
+                try:
+                    backend.close()
+                except Exception:
+                    logger.exception("could not close reward backend after reporter setup failed")
+            raise
+
+    def publish_trial(
+        self, row: dict[str, Any], *, state: dict[str, Any],
+        progress: dict[str, Any], metrics: dict[str, Any],
+    ) -> None:
+        """The reporter has already written the trial and its event locally."""
+        if state["phase"] == "done":
+            # Include the last trial atomically with the final snapshot, even on failure.
+            self._held_trial, self._final_state = row, state
+        else:
+            self.monitor.add_trial(row, state=state, progress=progress, metrics=metrics)
+
+    def cursor(self, when: float, xy: tuple[float, float]) -> None:
+        if self._cursor is not None:
+            try:
+                self._cursor.sample(when, xy)
+            except Exception as exc:
+                self._cursor_error = _describe(exc)
+                raise
+
+    def frame(self, now: float, x: float, y: float, clicks: Iterable[CursorEvent]) -> None:
+        if self._cursor is not None:
+            try:
+                self._cursor.frame(now, x, y, clicks)
+            except Exception as exc:
+                self._cursor_error = _describe(exc)
+                raise
+
+    def reward_trial(
+        self, now: float, trial: Any, *, block: int
+    ) -> RewardRecord | None:
+        """Poll pending deliveries, then ask the policy about one trial."""
+        self.reward_system.poll()
+        record = self.reward_system.on_trial(now, trial, block=block)
+        self.reward_system.poll()
+        return record
+
+    def _reward_record(
+        self,
+        record: RewardRecord,
+        *,
+        now: float,
+        trial_index: int | None,
+    ) -> None:
+        if self.rec is not None:
+            self.rec.reward(
+                now,
+                magnitude=record.magnitude,
+                unit=record.unit,
+                device_id=record.device_id,
+                payload=record.payload,
+                wire=record.wire,
+                description=record.description,
+                payload_schema=record.payload_schema,
+                status=record.status,
+                error=record.error,
+                reason=record.reason,
+                trial_index=trial_index,
+                reward_id=record.reward_id,
+            )
+            self.rec.event("reward", now, target_index=trial_index, detail=record.as_detail())
+
+    def _reward_delivery(self, report: DeliveryReport) -> None:
+        if self.rec is not None:
+            self.rec.reward_delivery(
+                device_id=report.device_id,
+                reward_id=report.reward_id,
+                status=report.status.value,
+                error=report.error,
+                latency_ms=report.latency_ms,
+                utc=report.utc,
+            )
+
+    def _reward_state(self, state: RewardState) -> None:
+        self.monitor.update(
+            metrics={
+                "reward_mode": self.reward_system.device_id,
+                "reward_policy": self.config.reward_policy,
+                "reward_count": state.accepted,
+                "reward_total": state.total,
+                "reward_dispatched": state.dispatched,
+                "reward_simulated": state.simulated,
+                "reward_errors": state.errors,
+                "reward_dropped": state.dropped,
+                "reward_unit": state.unit,
+            },
+        )
+
+    def finalize(
+        self, now: float, summary: dict[str, Any], *, status: RunStatus,
+        paradigm: str, blocks: list[dict[str, Any]], software: dict[str, str],
+        progress: dict[str, Any], metrics: dict[str, Any], failure: BaseException | None = None,
+    ) -> dict[str, Any]:
+        """Persist the local result even if draining the last cursor sample fails."""
+        if self._summary is not None:
+            return self._summary
+
+        summary.update(
+            blocks_planned=self.config.blocks, blocks_completed=sum(not b["aborted"] for b in blocks),
+            blocks=blocks, paradigm=paradigm,
+            subject=self.config.subject, session_id=self.rec.session_id if self.rec else self.config.session_id,
+            data_dir=str(self.rec.dir) if self.rec else "", software=software,
+        )
+        already_propagating = status in ("failed", "stopped") and failure is not None
+        error = failure
+        if self._cursor is not None:
+            try:
+                stats = self._cursor.finish()
+            except Exception as exc:
+                self._cursor_error = self._cursor_error or _describe(exc)
+                error = error or exc
+                stats = self._cursor.statistics()
+            summary["lsl_cursor"] = {**stats, "error": self._cursor_error}
+
+        # Close before taking the final metrics so pending deliveries are included.
+        try:
+            abort_rewards = error is not None or status != "finished" or self.monitor.stop_requested
+            self.reward_system.close(aborted=abort_rewards)
+        except Exception as exc:
+            logger.exception("reward shutdown failed")
+            error = error or exc
+        summary["reward"] = self.reward_system.state().as_dict()
+
+        if self.rec is not None:
+            written = self.rec.trials_written
+            complete = written == summary["attempts"]
+            summary["recording"] = {"trials_written": written, "trials_complete": complete}
+            if not complete:
+                error = error or RuntimeError(f"recorded {written} of {summary['attempts']} trials")
+
+        if error is not None:
+            status = "stopped" if isinstance(error, KeyboardInterrupt) else "failed"
+        status = self.monitor.resolve_outcome(status)
+        summary["status"] = status
+        summary["error"] = _describe(error) if error else None
+        if self.rec is not None:
+            try:
+                self.rec.write_summary(summary)
+            except Exception as exc:
+                logger.exception("could not save the session summary")
+                error = error or exc
+                status = "failed"
+                summary.update(status=status, error=_describe(error))
+
+        # Do not repeat drains or duplicate the terminal event if cleanup fails.
+        self._summary = summary
+        if self.rec is not None:
+            try:
+                if self._cursor_error:
+                    self.rec.event("lsl_cursor_failed", now, detail={"error": self._cursor_error})
+                event = {"finished": "run_end", "failed": "run_failed"}.get(status, "abort")
+                self.rec.event(event, now, detail={**metrics, "status": status, "error": summary["error"]})
+            except Exception as exc:
+                logger.exception("could not record the terminal event")
+                error = error or exc
+
+        self.monitor.complete(
+            self._held_trial, state=self._final_state, progress=progress,
+            metrics={**metrics, "duration_s": summary["duration_s"]}, status=status, error=summary["error"],
+        )
+        # The runner re-raises its own error. Surface any error first seen here.
+        if not already_propagating and error is not None:
+            raise error
+        return summary
+
+    @property
+    def summary(self) -> dict[str, Any]:
+        return dict(self._summary or {})
+
+    def close(self) -> None:
+        if self._summary is not None:
+            return
+        try:
+            self.reward_system.close(aborted=True)
+        except Exception:  # noqa: BLE001 - teardown must not fail
+            logger.exception("error closing the reward system")

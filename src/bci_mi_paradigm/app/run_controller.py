@@ -13,7 +13,7 @@ from loguru import logger
 
 from ..core.config_resolve import ResolvedConfig
 from ..core.control import TrialCursor
-from ..core.monitor import STREAMS, STEPS, CursorStreamStatus, StateStream
+from ..core.monitor import STREAMS, STEPS, CursorStreamStatus, RunStatus, StateStream
 from ..core.params import plain
 from .draft import ConfigDraft
 from .startup_gate import StartupGate
@@ -118,8 +118,8 @@ class RunController:
         run.gate.clear()
         if self._status == "pending":
             self._finish(run, RunOutcome("cancelled"))
-        elif self._status == "finishing":
-            # The outcome is sealed: the stop only lets the paradigm leave its end screen.
+        elif self._status == "finishing" or run.pending_outcome is not None:
+            # The stop decision is fixed. Only release the end screen.
             self._bump()
         else:
             self._status = "stopping"
@@ -222,11 +222,23 @@ class RunController:
             self._status = "closed" if self._closing else "idle"
             self._bump()
 
+    def resolve_outcome(self, run_id: str, requested: RunStatus) -> RunStatus:
+        """Freeze the stop decision before writing files, without holding the lock for I/O."""
+        with self._cond:
+            run = self._unsealed(run_id)
+            if run is None:
+                raise RuntimeError("cannot finalize an inactive run")
+            if run.pending_outcome is None:
+                run.pending_outcome = (
+                    "aborted" if requested == "finished" and run.stop.is_set() else requested
+                )
+            return run.pending_outcome
+
     def report(
         self, run_id: str, *, row: Mapping[str, Any] | None = None,
         state: Mapping[str, Any] | None = None, progress: Mapping[str, Any] | None = None,
         metrics: Mapping[str, Any] | None = None, blocks: list[dict[str, Any]] | None = None,
-        outcome: str | None = None,
+        outcome: RunStatus | None = None, error: str | None = None,
     ) -> None:
         updates = (dict(state or {}), dict(progress or {}), dict(metrics or {}))
         trial = dict(row) if row is not None else None
@@ -246,7 +258,10 @@ class RunController:
             if blocks is not None:
                 run.blocks = list(blocks)
             if outcome is not None:
-                self._seal(run, "aborted" if run.stop.is_set() else outcome)
+                # A local write failure may still override a reserved success.
+                if outcome == "finished":
+                    outcome = run.pending_outcome or ("aborted" if run.stop.is_set() else "finished")
+                self._seal(run, outcome, error)
             if changed or trial is not None or blocks is not None or outcome is not None:
                 self._bump()
 

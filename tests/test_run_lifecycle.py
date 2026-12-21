@@ -35,8 +35,8 @@ def enter_with_stream(station):
     return run_id, view, stream
 
 
-@pytest.mark.parametrize("aborted, outcome", [(False, "finished"), (True, "aborted")])
-def test_complete_seals_the_run_into_finishing(aborted, outcome):
+@pytest.mark.parametrize("outcome", ["finished", "aborted", "failed", "stopped"])
+def test_complete_seals_the_run_into_finishing(outcome):
     station = make_station()
     try:
         run_id, view, stream = enter_with_stream(station)
@@ -44,7 +44,7 @@ def test_complete_seals_the_run_into_finishing(aborted, outcome):
         view.add_trial({"score": 1})
         assert station.snapshot()["outcome"] is None
 
-        view.complete(state={"phase": "done"}, aborted=aborted)
+        view.complete(state={"phase": "done"}, status=outcome)
         snapshot = station.snapshot()
         assert snapshot["status"] == "finishing"
         assert snapshot["outcome"] == outcome
@@ -69,6 +69,20 @@ def test_complete_seals_the_run_into_finishing(aborted, outcome):
         snapshot = station.snapshot()
         assert snapshot["status"] == "idle"
         assert snapshot["outcome"] == snapshot["runs"][0]["status"] == outcome
+    finally:
+        station.close()
+
+
+def test_stop_while_writing_the_summary_does_not_change_the_reserved_outcome():
+    station = make_station()
+    try:
+        run_id, view, stream = enter_with_stream(station)
+        assert view.resolve_outcome("finished") == "finished"
+        assert station.stop(run_id) and view.stop_requested
+        view.complete(status="finished")
+        finish_run(station, run_id, "finished")
+        assert station.snapshot()["runs"][0]["status"] == "finished"
+        assert [final["status"] for final in stream.finals] == ["finished"]
     finally:
         station.close()
 

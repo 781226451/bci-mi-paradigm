@@ -15,6 +15,8 @@ from __future__ import annotations
 import csv
 import json
 import math
+import os
+import tempfile
 import threading
 import time
 from collections import Counter
@@ -22,14 +24,11 @@ from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Self
+from typing import Any, Self
 
 from ..core.clicks import DiscardedClick, DiscardReason, UnresolvedClick
 from ..core.config import BaseConfig
 from ..core.protocols import LabelledCell
-
-if TYPE_CHECKING:
-    from .lsl_cursor import LslCursorPublisher
 
 _EVENT_FIELDS = [
     "subject",
@@ -156,7 +155,8 @@ class SessionRecorder:
         # stimulus clock before anything is written, so events written by the
         # recorder itself or by the panel share the time base of the trial events.
         self.clock: Callable[[], float] = time.monotonic
-        self.cursor_stream: LslCursorPublisher | None = None
+        self.trials_written = 0
+        self._trial_keys: set[tuple[int, int]] = set()
         self.closed_utc = ""
         self.block = 1  # current block for new events, trials and reward attempts
         self._pending_reward_blocks: dict[int, int] = {}
@@ -287,8 +287,15 @@ class SessionRecorder:
         with self._lock:
             if self._closed:
                 return
+            index = row.get("trial_index")
+            key = (self.block, index) if isinstance(index, int) else None
+            if key is not None and key in self._trial_keys:
+                raise ValueError(f"duplicate trial {key}")
             self._trials.writerow(payload)
             self._trials_file.flush()
+            self.trials_written += 1
+            if key is not None:
+                self._trial_keys.add(key)
 
     def reward(
         self,
@@ -387,9 +394,18 @@ class SessionRecorder:
         return self.summary_path
 
     def _write_json(self, path: Path, payload: dict[str, Any]) -> None:
-        path.write_text(
-            json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8"
+        # Write alongside the destination so replacement stays on one filesystem.
+        tmp = tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8", dir=path.parent, prefix=path.name, delete=False,
         )
+        try:
+            with tmp:
+                json.dump(payload, tmp, ensure_ascii=False, indent=2, allow_nan=False)
+                tmp.flush()
+                os.fsync(tmp.fileno())
+            os.replace(tmp.name, path)
+        finally:
+            Path(tmp.name).unlink(missing_ok=True)
 
     def close(self) -> None:
         with self._lock:

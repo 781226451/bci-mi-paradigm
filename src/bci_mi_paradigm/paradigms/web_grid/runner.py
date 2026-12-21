@@ -20,7 +20,7 @@ from loguru import logger
 from psychopy import core, event
 
 from ...core.i18n import Strings
-from ...core.monitor import NullMonitor, SessionMonitor
+from ...core.monitor import NullMonitor, RunStatus, SessionMonitor
 from ...presentation.themes import get_theme
 from ...presentation.window import PreparedPresentation, create_window, window_state
 from ...recording.lsl import pylsl
@@ -32,7 +32,7 @@ from .geometry import Cell, Layout
 from .i18n import STRINGS as WEB_GRID_STRINGS
 from .paradigm import PARADIGM, grid_layout
 from .renderer import Renderer
-from .reporting import Reporter
+from .reporting import Reporter, result_metrics
 from .scoring import SessionStats, merge_stats
 from .session import FrameOutcome, Phase, SessionEngine, Target
 from .stimuli import Stimuli
@@ -70,10 +70,10 @@ class WebGridApp:
         monitor: SessionMonitor | None = None,
         *,
         presentation: PreparedPresentation[Layout] | None = None,
+        cursor_stream: LslCursorPublisher | None = None,
     ) -> None:
         self.cfg = config
         self.rec = recorder
-        self.cursor_stream: LslCursorPublisher | None = getattr(recorder, "cursor_stream", None)
         self.monitor = monitor or NullMonitor()
         self.strings = Strings(config.language, WEB_GRID_STRINGS)
         self.theme = get_theme(config.theme)
@@ -130,7 +130,9 @@ class WebGridApp:
                     self.layout,
                     recorder=recorder,
                     monitor=self.monitor,
+                    cursor_stream=cursor_stream,
                 )
+                self.session = self.reporter.session
         except BaseException:
             self.input.close()
             self._close_window()
@@ -152,8 +154,6 @@ class WebGridApp:
         self._done_at = 0.0
         self._exit = False
         self._closed = False
-        self._finalized = False
-        self._summary: dict[str, Any] = {}
 
         self._pending_target_onset = False
         self._fps = 0.0
@@ -191,7 +191,9 @@ class WebGridApp:
                     self.rec.input_failed(
                         now, source=exc.source, reason=exc.reason, error=exc.detail
                     )
-                self._finalize(now, aborted=True, publish_end=False)
+                self._finalize(
+                    now, status="stopped" if isinstance(exc, KeyboardInterrupt) else "failed", failure=exc,
+                )
             except Exception:  # noqa: BLE001  # pragma: no cover - never mask the original error
                 logger.exception("could not write the abort summary")
             raise
@@ -230,7 +232,7 @@ class WebGridApp:
 
     @property
     def summary(self) -> dict[str, Any]:
-        return dict(self._summary)
+        return self.session.summary
 
     # ------------------------------------------------------------------
     # main loop
@@ -265,8 +267,7 @@ class WebGridApp:
                 else:
                     # The cursor stays at the centre until the block starts.
                     xy = self.input.hold_center(now)
-                    if self.cursor_stream:
-                        self.cursor_stream.sample(now, xy)
+                    self.session.cursor(now, xy)
                     self.renderer.draw_countdown(now, xy)
                     self.win.flip()
                     continue
@@ -276,8 +277,7 @@ class WebGridApp:
                     self._next_block(now)
                 else:
                     xy = self.input.poll_cursor(now)
-                    if self.cursor_stream:
-                        self.cursor_stream.sample(now, xy)
+                    self.session.cursor(now, xy)
                     self.renderer.draw_rest()
                     self.win.flip()
                     continue
@@ -296,7 +296,7 @@ class WebGridApp:
         else:
             logger.warning("escape pressed during '{}'; ending session", self.state)
         if self.state in ("run", "countdown", "intro", "rest"):
-            self._finalize(now, aborted=True)
+            self._finalize(now, status="aborted")
         self._exit = True
 
     def _exit_requested(self, now: float, keys: list[str]) -> bool:
@@ -401,11 +401,13 @@ class WebGridApp:
         self.reporter.run_start(now, self.block)
         self.reporter.block_start(now, self.block)
 
-    def _close_block(self, now: float, *, aborted: bool) -> None:
+    def _close_block(self, now: float) -> None:
         """Record the current block's results once."""
         if self._block_closed or self.engine.session_start is None:
             return
         self._block_closed = True
+        # A cursor error can arrive after the engine scored the last trial.
+        aborted = self.engine.phase is not Phase.DONE
         if aborted:
             self.engine.abort(now)
         result = self.engine.summary(now)
@@ -426,9 +428,9 @@ class WebGridApp:
         self.reporter.block_end(now, self.block, result, aborted=aborted)
 
     def _end_block(self, now: float) -> None:
-        self._close_block(now, aborted=False)
+        self._close_block(now)
         if self.block >= self.cfg.blocks:
-            self._finalize(now, aborted=False)
+            self._finalize(now, status="finished")
             return
         self.state = "rest"
         self._rest_until = now + self.cfg.block_rest
@@ -480,9 +482,9 @@ class WebGridApp:
         if not self._pending_target_onset:
             x, y, clicks = self.input.read(now, self.engine.target)
             outcome = self.engine.update(now, x, y, clicks)
-            if self.cursor_stream:
-                self.cursor_stream.frame(now, x, y, outcome.clicks)
-            self._handle_outcome(outcome)
+            self._record_outcome(outcome)
+            self.session.frame(now, x, y, outcome.clicks)
+            self._apply_outcome(outcome)
             if self.engine.phase is Phase.DONE:
                 self._end_block(now)
                 self.win.flip()
@@ -500,7 +502,7 @@ class WebGridApp:
         engine = self.engine
         return engine.phase is Phase.ITI and now >= engine.iti_until
 
-    def _handle_outcome(self, outcome: FrameOutcome) -> None:
+    def _record_outcome(self, outcome: FrameOutcome) -> None:
         for click in outcome.discarded_clicks:
             self.reporter.discarded_click(click, target=self.engine.target)
         for click in outcome.clicks:
@@ -524,9 +526,11 @@ class WebGridApp:
                 next_phase=next_phase,
                 block_elapsed=round(self.engine.elapsed(outcome.trial.offset), 2),
             )
-            self.reporter.reward_trial(
-                outcome.trial.offset, outcome.trial, block=self.block
-            )
+
+    def _apply_outcome(self, outcome: FrameOutcome) -> None:
+        if outcome.trial is not None:
+            in_iti = self.engine.phase is Phase.ITI
+            self.session.reward_trial(outcome.trial.offset, outcome.trial, block=self.block)
             if (
                 self.cfg.iti > 0
                 and in_iti
@@ -548,8 +552,6 @@ class WebGridApp:
         if target is None:
             return
         self.engine.retime_onset(flip_time)
-        if self.cursor_stream:
-            self.cursor_stream.sample(flip_time, self.input.cursor_px)
         self.monitor.update(
             state={
                 'phase': 'run',
@@ -584,6 +586,7 @@ class WebGridApp:
             target=target,
             cursor_px=self.input.cursor_px,
         )
+        self.session.cursor(flip_time, self.input.cursor_px)
 
     # ------------------------------------------------------------------
     # live monitor
@@ -618,58 +621,35 @@ class WebGridApp:
     # ------------------------------------------------------------------
     # finalisation
     # ------------------------------------------------------------------
-    def _finalize(self, now: float, aborted: bool, *, publish_end: bool = True) -> None:
-        if self._finalized:
+    def _finalize(self, now: float, *, status: RunStatus, failure: BaseException | None = None) -> None:
+        if self.session.summary:
             return
-        self._finalized = True
-        # An abort mid-block records the partial block; aborting during the
-        # countdown before a block starts records nothing for it.
-        self._close_block(now, aborted=aborted)
+        self._close_block(now)
         summary = merge_stats(self._block_stats, self.cfg.n_cells)
-        summary.update(
-            {
-                "blocks_planned": self.cfg.blocks,
-                "blocks_completed": sum(
-                    1 for block in self._block_results if not block["aborted"]
-                ),
-                "trials_per_block": self.cfg.trials,
-                "blocks": self._block_results,
-                "paradigm": PARADIGM.name,
-                "subject": self.cfg.subject,
-                "session_id": self.rec.session_id if self.rec else self.cfg.session_id,
-                "data_dir": str(self.rec.dir) if self.rec else "",
-                "software": {
-                    "python": platform.python_version(),
-                    "psychopy": psychopy.__version__,
-                },
-            }
-        )
-        if aborted:
-            summary["aborted"] = True
+        summary.pop("aborted", None)
         if self._lsl_clock_start is not None:
-            summary["lsl_clock_alignment"] = {
-                "start": self._lsl_clock_start,
-                "end": _sample_lsl_clocks(),
-            }
-        if self.cursor_stream and publish_end:
-            summary["lsl_cursor"] = self.cursor_stream.finish()
-        self._summary = summary
+            try:
+                summary["lsl_clock_alignment"] = {
+                    "start": self._lsl_clock_start, "end": _sample_lsl_clocks(),
+                }
+            except Exception as exc:
+                failure = failure or exc
+        summary["trials_per_block"] = self.cfg.trials
+        self.session.finalize(
+            now, summary, status=status, failure=failure,
+            paradigm=PARADIGM.name, blocks=self._block_results,
+            software={"python": platform.python_version(), "psychopy": psychopy.__version__},
+            progress={
+                "block": self.block, "trials_done": self.engine.stats.attempts,
+                "block_elapsed": round(self.engine.elapsed(now), 2) if self.engine.session_start is not None else None,
+            },
+            metrics=result_metrics(summary),
+        )
         self._done_at = now
         self.state = "done"
-        self.reporter.session_end(
-            now,
-            summary,
-            publish_end=publish_end,
-            aborted=aborted,
-            block=self.block,
-            trials_done=self.engine.stats.attempts,
-            block_elapsed=(
-                round(self.engine.elapsed(now), 2) if self.engine.session_start is not None else None
-            ),
-        )
         logger.info(
             "session {}: blocks={}/{} attempts={} hits={} misclicks={} bps={:.3f}",
-            "aborted" if aborted else "finished",
+            summary["status"],
             summary["blocks_completed"],
             self.cfg.blocks,
             summary["attempts"],
@@ -708,9 +688,13 @@ def run_grid_session(
     monitor: SessionMonitor | None = None,
     *,
     presentation: PreparedPresentation[Layout] | None = None,
+    cursor_stream: LslCursorPublisher | None = None,
 ) -> dict[str, Any]:
     """Run one grid session and return its summary."""
-    app = WebGridApp(config, recorder=recorder, monitor=monitor, presentation=presentation)
+    app = WebGridApp(
+        config, recorder=recorder, monitor=monitor, presentation=presentation,
+        cursor_stream=cursor_stream,
+    )
     try:
         app.run()
     finally:

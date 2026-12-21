@@ -56,7 +56,7 @@ def test_input_loss_is_recorded_and_aborts_the_session(app_class) -> None:
     app.rec.input_failed.assert_called_once_with(
         1.5, source="lsl", reason="stale", error="no fresh samples"
     )
-    app._finalize.assert_called_once_with(1.5, aborted=True, publish_end=False)
+    app._finalize.assert_called_once_with(1.5, status="failed", failure=error)
     app._cleanup.assert_called_once_with()
 
 
@@ -88,7 +88,7 @@ def make_startup(monkeypatch, *, ready_after=1, countdown=0.3):
 
     app = object.__new__(runner.WebGridApp)
     app.cfg = WebGridConfig(countdown_seconds=countdown)
-    app.cursor_stream = None
+    app.session = Mock()
     layout = Layout.create(1440, 900, 12, 12)
     device = Mouse()
     source = MouseVelocitySource(context=DeviceContext(layout=layout), device=device)
@@ -176,12 +176,11 @@ def test_the_cursor_does_not_move_before_the_block_starts(monkeypatch):
         return flip()
 
     app.win = SimpleNamespace(flip=flip_and_move)
-    app.cursor_stream = Mock()
     app._loop()
     countdown_frames = [pos for _, pos in rendered]
     assert len(countdown_frames) >= 5
     assert all(pos == (0.0, 0.0) for pos in countdown_frames)
-    samples = app.cursor_stream.sample.call_args_list
+    samples = app.session.cursor.call_args_list
     assert samples and all(call.args[1] == (0.0, 0.0) for call in samples)
     # Block 1 starts from the centre, not where the pointer was pushed.
     assert started[0][1] == (0.0, 0.0)

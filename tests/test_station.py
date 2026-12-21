@@ -838,7 +838,7 @@ def test_stop_request_reaches_the_view(station) -> None:
         for _ in range(500):
             if view.stop_requested:
                 stop_seen.set()
-                return ExperimentResult(aborted=True, duration_s=0.0, metrics={"hits": 0})
+                return ExperimentResult(status="aborted", duration_s=0.0, metrics={"hits": 0})
             time.sleep(0.01)
         return ExperimentResult()
 
@@ -988,18 +988,19 @@ def test_web_grid_publishes_flipped_targets_and_complete_trial_progress(station,
     app.layout = Layout.create(800, 600, app.cfg.rows, app.cfg.cols)
     app._rng = random.Random(app.cfg.seed)
     app.engine = SessionEngine(app.cfg, app.layout, app._rng)
-    app.reporter = Reporter(app.cfg, app.layout, monitor=app.monitor)
+    cursor = Mock()
+    cursor.finish.return_value = {"sent": 8, "enqueued": 8}
+    app.reporter = Reporter(app.cfg, app.layout, monitor=app.monitor, cursor_stream=cursor)
+    app.session = app.reporter.session
     app.renderer = Mock(cursor_flash_until=0.0)
     app.input = Mock(cursor_px=(0.0, 0.0))
     app.win = Mock()
     app.block = 1
     app._block_results = []
     app._block_stats = []
-    app._finalized = False
     app._next_publish = 0.0
     app._fps = 0.0
     app._lsl_clock_start = None
-    app.cursor_stream = Mock()
     observable = ObservableStates(station, run_id)
 
     app._begin_countdown(10.0)
@@ -1019,7 +1020,7 @@ def test_web_grid_publishes_flipped_targets_and_complete_trial_progress(station,
             offset = onset + 0.125
             app.win.flip.return_value = onset
             app._run_frame(onset - 0.025)
-            app.cursor_stream.sample.assert_called_with(onset, app.input.cursor_px)
+            cursor.sample.assert_called_with(onset, app.input.cursor_px)
             active = publisher.snapshot()
             assert active["state"]["phase"] == "run"
             assert active["progress"]["block"] == block and active["progress"]["trials_done"] == index - 1
@@ -1036,7 +1037,7 @@ def test_web_grid_publishes_flipped_targets_and_complete_trial_progress(station,
             assert lsl_target["label"] == panel_target["label"] == target.cell.label
             app.input.read.return_value = (*target.centre_px, [target.required_button])
             app._run_frame(offset)
-            assert app.cursor_stream.frame.call_args.args[:3] == (offset, *target.centre_px)
+            assert cursor.frame.call_args.args[:3] == (offset, *target.centre_px)
 
             finished = (block, index) == (2, 2)
             result = publisher.final if finished else publisher.snapshot()
@@ -1067,7 +1068,7 @@ def test_web_grid_publishes_flipped_targets_and_complete_trial_progress(station,
         for s in observable.samples
     )
     assert publisher.rate == 50.0
-    app.cursor_stream.finish.assert_called_once()
+    cursor.finish.assert_called_once()
     finish_run(station, run_id, "finished")
 
 
@@ -1078,7 +1079,7 @@ def test_done_is_only_ever_in_the_final_sample(station, fake_lsl) -> None:
     observable = ObservableStates(station, run_id)
     view = current_view(station)
     view.update(state={"phase": "run"}, progress={"block": 1, "trials_done": 0})
-    view.complete(state={"phase": "done", "target": None}, aborted=True)
+    view.complete(state={"phase": "done", "target": None}, status="aborted")
     assert [s["state"].get("phase") for s in observable.samples] == ["run"]
     assert publisher.closed and publisher.final["state"]["phase"] == "done"
     assert publisher.final["final"] is True
@@ -1106,23 +1107,19 @@ def test_a_result_published_with_done_is_in_the_final_sample(station, fake_lsl) 
 
 def test_web_grid_publishes_a_held_last_result_when_the_session_aborts() -> None:
     """A failure after the session's last trial still publishes its result."""
-    from types import SimpleNamespace
     from unittest.mock import Mock
 
-    from bci_mi_paradigm.paradigms.web_grid.geometry import Cell
+    from bci_mi_paradigm.paradigms.web_grid.geometry import Cell, Layout
     from bci_mi_paradigm.paradigms.web_grid.reporting import Reporter
     from bci_mi_paradigm.paradigms.web_grid.session import TrialResult
 
-    calls = Mock()  # records the order of calls across the monitor and the reward system
-    reporter = object.__new__(Reporter)
-    reporter.cfg = SimpleNamespace(trials=1)
-    reporter.rec = None
-    reporter.monitor = calls.monitor
-    reporter._held_trial = None
-    reporter._trial_counts = {"attempts": 0, "hits": 0, "timeouts": 0, "misclicks": 0}
-    reporter.reward_system = calls.reward
-    reporter.reward_system.state.return_value.as_dict.return_value = {}
-    reporter._event = Mock()
+    calls = Mock()
+    calls.monitor.resolve_outcome.return_value = "aborted"
+    reporter = Reporter(make_resolved(trials=1, reward="off").config, Layout.create(800, 600, 4, 4),
+                        monitor=calls.monitor)
+    reporter.session.reward_system = calls.reward
+    calls.reward.state.return_value.as_dict.return_value = {}
+    calls.reset_mock()
     trial = TrialResult(
         index=1, cell=Cell(0, 0), required_button=1, onset=2.5, offset=3.0,
         outcome="hit", reason="click", correct=True, rt=0.5, misclicks=0,
@@ -1132,15 +1129,18 @@ def test_web_grid_publishes_a_held_last_result_when_the_session_aborts() -> None
     reporter.monitor.add_trial.assert_not_called()
 
     summary = {"attempts": 1, "hits": 1, "misclicks": 0, "timeouts": 0, "bps": 1.0, "duration_s": 3.0}
-    reporter.session_end(4.0, summary, aborted=True, block=1, trials_done=1, block_elapsed=3.0)
+    reporter.session.finalize(
+        4.0, summary, status="aborted", paradigm="web_grid", blocks=[], software={},
+        progress={"block": 1, "trials_done": 1, "block_elapsed": 3.0}, metrics={"hits": 1},
+    )
     (row,), fields = reporter.monitor.complete.call_args
     assert row["trial"] == 1 and row["offset_s"] == 3.0
-    assert fields["state"]["phase"] == "done" and fields["aborted"] is True
+    assert fields["state"]["phase"] == "done" and fields["status"] == "aborted"
     assert fields["progress"]["trials_done"] == 1 and fields["state"]["target"] is None
     reporter.monitor.update.assert_not_called()
-    # Published before the reward backend is drained.
+    # The final sample must include late reward reports.
     order = [name for name, *_ in calls.mock_calls]
-    assert order.index("monitor.complete") < order.index("reward.close")
+    assert order.index("reward.close") < order.index("monitor.complete")
 
 
 def test_sse_delivers_runs_and_trials(station) -> None:

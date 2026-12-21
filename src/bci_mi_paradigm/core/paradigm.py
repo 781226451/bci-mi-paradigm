@@ -20,12 +20,12 @@ from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
 
 from .config import BaseConfig
-from .monitor import SessionMonitor
+from .monitor import RunStatus, SessionMonitor
 
 
 @dataclass(frozen=True)
 class ExperimentResult:
-    aborted: bool = False
+    status: RunStatus = "finished"
     duration_s: float | None = None
     metrics: Mapping[str, Any] = field(default_factory=dict)
 

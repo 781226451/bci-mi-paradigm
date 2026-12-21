@@ -92,7 +92,7 @@ def test_headless_run_publishes_one_final_sample(tmp_path, monkeypatch, failure,
             first_sample.clear()
             run_id = station.start({"values": {"fullscreen": False, "screen": 1}}, manual=False)["run_id"]
             if failure is None:
-                assert not loop.run_once().aborted
+                assert loop.run_once().status == "finished"
             else:
                 with pytest.raises(type(failure)):
                     loop.run_once()
