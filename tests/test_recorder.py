@@ -76,6 +76,28 @@ def test_recorder_writes_events_trials_and_summary(tmp_path: Path) -> None:
     assert data["config_sha256"] == "abc"
 
 
+def test_duplicate_trial_is_rejected_within_a_block(tmp_path: Path) -> None:
+    with make_recorder(tmp_path) as recorder:
+        recorder.trial({"trial_index": 1})
+        with pytest.raises(ValueError, match="duplicate trial"):
+            recorder.trial({"trial_index": 1})
+        recorder.block = 2
+        recorder.trial({"trial_index": 1})
+        assert recorder.trials_written == 2
+    with recorder.trials_path.open(encoding="utf-8-sig", newline="") as file:
+        assert [row["block"] for row in csv.DictReader(file)] == ["1", "2"]
+
+
+def test_invalid_summary_does_not_replace_the_last_valid_file(tmp_path: Path) -> None:
+    with make_recorder(tmp_path) as recorder:
+        path = recorder.write_summary({"hits": 1})
+        before = path.read_bytes()
+        with pytest.raises(ValueError):
+            recorder.write_summary({"hits": float("nan")})
+        assert path.read_bytes() == before
+        assert list(recorder.dir.glob("summary.json*")) == [path]
+
+
 def test_discarded_click_logs_original_time_and_block_counts(tmp_path: Path) -> None:
     config = make_config(input="lsl", reward="off")
     layout = Layout.create(800, 600, config.rows, config.cols)
