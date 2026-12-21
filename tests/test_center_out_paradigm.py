@@ -378,6 +378,34 @@ def test_example_config_round_trips() -> None:
         assert resolved.config.to_dict()[key] == value
 
 
+def test_center_out_keeps_the_trial_endpoint_after_returning_to_center() -> None:
+    from unittest.mock import Mock
+
+    station = make_station("center_out")
+    try:
+        resolved = make_resolved("center_out", reward="off", lsl_state=True)
+        begin_run(station, resolved)
+        view = current_view(station)
+        assert view.streams_opened(Mock())
+        assert view.enter()
+        config = resolved.config
+        field = Field.create(1280, 800, config.target_count)
+        reporter = Reporter(config, field, monitor=view)
+        try:
+            trial = dataclasses.replace(make_trial(), end_px=(1.125, 238.875))
+            reporter.trial(trial, block=1)
+            view.update(state={"cursor": (0.0, 0.0)})
+            sample = view.lsl_snapshot()
+            assert sample is not None
+            assert sample["state"]["cursor"] == (0.0, 0.0)
+            assert sample["last_trial"]["end_position"] == [1.125, 238.875]
+            assert sample["last_trial"]["offset_s"] == trial.offset
+        finally:
+            reporter.close()
+    finally:
+        station.close()
+
+
 def test_center_out_reports_its_own_target_shape() -> None:
     station = make_station("center_out")
     try:
