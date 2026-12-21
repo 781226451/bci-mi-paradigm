@@ -64,10 +64,11 @@ class CenterOutApp:
         monitor: SessionMonitor | None = None,
         *,
         presentation: PreparedPresentation[Field] | None = None,
+        cursor_stream: LslCursorPublisher | None = None,
     ) -> None:
         self.cfg = config
         self.rec = recorder
-        self.cursor_stream: LslCursorPublisher | None = getattr(recorder, "cursor_stream", None)
+        self.cursor_stream = cursor_stream
         self.monitor = monitor or NullMonitor()
         self.strings = Strings(config.language, CENTER_OUT_STRINGS)
         self.theme = get_theme(config.theme)
@@ -653,9 +654,13 @@ def run_center_out_session(
     monitor: SessionMonitor | None = None,
     *,
     presentation: PreparedPresentation[Field] | None = None,
+    cursor_stream: LslCursorPublisher | None = None,
 ) -> dict[str, Any]:
     """Run one center-out session and return its summary."""
-    app = CenterOutApp(config, recorder=recorder, monitor=monitor, presentation=presentation)
+    app = CenterOutApp(
+        config, recorder=recorder, monitor=monitor, presentation=presentation,
+        cursor_stream=cursor_stream,
+    )
     try:
         app.run()
     finally:

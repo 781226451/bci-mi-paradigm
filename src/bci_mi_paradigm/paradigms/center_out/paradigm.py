@@ -20,6 +20,7 @@ from .geometry import Field
 from .settings import FORM_LAYOUT, TRIAL_FIELDS
 
 if TYPE_CHECKING:
+    from ...recording.lsl_cursor import LslCursorPublisher
     from ...presentation.window import PreparedPresentation
 
 
@@ -78,12 +79,14 @@ class CenterOutParadigm:
         monitor: SessionMonitor,
         *,
         presentation: PreparedPresentation[Field] | None = None,
+        cursor_stream: LslCursorPublisher | None = None,
     ) -> ExperimentResult:
         from .reporting import result_metrics
         from .runner import run_center_out_session
 
         summary = run_center_out_session(
             _center_config(config), recorder, monitor=monitor, presentation=presentation,
+            cursor_stream=cursor_stream,
         )
         return ExperimentResult(
             status="aborted" if summary.get("aborted") else "finished",

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import platform
+import sys
 from collections.abc import Callable
 from contextlib import ExitStack
 from dataclasses import dataclass
@@ -197,6 +198,7 @@ def start_session(
     resources = ExitStack()
     presentation = None
     publisher = None
+    cursor = None
     transferred = False
     result = ExperimentResult(status="aborted")
     try:
@@ -232,19 +234,19 @@ def start_session(
                     publisher.start()
                 if presentation is not None:
                     with startup_stage(recorder, "lsl_cursor"):
-                        recorder.cursor_stream = resources.enter_context(
+                        cursor = resources.enter_context(
                             LslCursorPublisher(metadata, recorder.clock)
                         )
             except Exception as exc:
                 monitor.stream_failed(f"{type(exc).__name__}: {exc}")
                 raise
         with startup_stage(recorder, "lsl_state"):
-            transferred = monitor.streams_opened(publisher, recorder.cursor_stream)
+            transferred = monitor.streams_opened(publisher, cursor)
         if not transferred:
             return _abort_before(locked, STREAMS)
         recorder.event("streams_opened", recorder.now(), detail={
             "state": publisher.stream_name if publisher is not None else None,
-            **({"cursor": recorder.cursor_stream.stream_name} if recorder.cursor_stream else {}),
+            **({"cursor": cursor.stream_name} if cursor else {}),
         })
         if not monitor.wait_step(PARADIGM) or not monitor.enter():
             return _abort_before(locked, PARADIGM)
@@ -252,7 +254,7 @@ def start_session(
         if presentation is not None:
             with startup_stage(recorder, "window"):
                 presentation.show()
-            run_options["presentation"] = presentation
+            run_options.update(presentation=presentation, cursor_stream=cursor)
         recorder.event("paradigm_entered", recorder.now())
         with use_reward_catalog(reward_catalog or get_reward_catalog()):
             result = paradigm.run(config, recorder, **run_options)
@@ -261,13 +263,28 @@ def start_session(
         return result
     except BaseException as exc:
         outcome = "stopped" if isinstance(exc, KeyboardInterrupt) else "failed"
-        monitor.seal(outcome, f"{type(exc).__name__}: {exc}")
+        error = f"{type(exc).__name__}: {exc}"
+        monitor.seal(outcome, error)
+        # Startup can fail before a runner owns the session. Keep any richer
+        # summary written by the runner, even on an exceptional return.
+        if not recorder.summary_path.exists():
+            try:
+                recorder.write_summary({
+                    "status": outcome, "error": error, "paradigm": paradigm.name,
+                    "subject": config.subject, "session_id": locked.session_id,
+                    "data_dir": str(locked.data_dir),
+                    "recording": {"trials_written": recorder.trials_written},
+                })
+            except Exception:
+                logger.exception("could not write the failure summary")
         raise
     finally:
         monitor.seal(result.status)
         try:
             try:
-                resources.close()
+                # Pass the original exception through so an already reported
+                # cursor failure cannot replace it during context teardown.
+                resources.__exit__(*sys.exc_info())
             finally:
                 if publisher is not None:
                     if not transferred:
