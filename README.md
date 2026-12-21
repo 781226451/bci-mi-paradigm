@@ -312,7 +312,10 @@ uv run webgrid --no-dashboard --lsl-state --lsl-state-stream MyRig --lsl-state-r
   },
   "progress": {"block": 1, "trials_done": 2, "block_elapsed": 2.5},
   "metrics": {"hits": 2, "timeouts": 0, "misclicks": 0, "block_bps": 2.37},
-  "last_trial": {"block": 1, "trial": 2, "cell": "r3c2", "outcome": "hit", "rt": 0.135}
+  "last_trial": {
+    "block": 1, "trial": 2, "cell": "r3c2", "outcome": "hit", "rt": 0.135,
+    "offset_s": 6.135, "end_position": [-232.125, 145.25]
+  }
 }
 ```
 
@@ -331,7 +334,9 @@ Web Grid 的字段对应关系：
 
 试次结果与随后的阶段一起出现：命中或超时后，同一条快照里已是 `iti`、`rest` 或 `done`，不会出现目标已有结果但仍标记为 `run` 的快照。
 
-样本的发送时刻使用 LSL 自带的时间戳（`pull_sample()` 返回的第二个值，LabRecorder 也会写进 XDF）。LabRecorder 用流的时钟校正把样本与其他流对齐。Web Grid 的状态可额外携带 `state.target.onset_s`（目标翻帧）和 `last_trial.offset_s`（试次结束）。这两个值与 `events.csv` 的 `monotonic_s` 使用同一个 PsychoPy 时钟，流描述中的 `<event_clock>` 标明时钟来源。
+样本的发送时刻使用 LSL 自带的时间戳（`pull_sample()` 返回的第二个值，LabRecorder 也会写进 XDF）。LabRecorder 用流的时钟校正把样本与其他流对齐。Web Grid 的 `state.target.onset_s` 记录目标翻帧时间。两种范式的 `last_trial.offset_s` 都记录试次结束时间。这些值与 `events.csv` 的 `monotonic_s` 使用同一个 PsychoPy 时钟，流描述中的 `<event_clock>` 标明时钟来源。
+
+两种范式的 `last_trial.end_position` 都以 `[x, y]` 保存试次结束时的光标位置，使用与 `BcimiCursor` 相同的窗口像素坐标和计算精度。点击命中取按下时的位置，驻留命中和超时取判定帧的位置。光标随后移动或回到中心时，已记录的终点保持不变，直到下一个结果替换 `last_trial`。State 定期发送快照，连续两次快照之间结束的多个试次可能只保留最后一个结果。
 
 Web Grid 会话的 `summary.json` 在 `results.lsl_clock_alignment` 保存首尾的 PsychoPy 与 LSL 时钟配对。计算事件到首条快照的延迟时，先用配对将事件时间转到 LSL 时钟。如果分析使用了 XDF 流时钟校正，也给换算后的事件时间应用同一校正。墙上时钟见 `events.csv` 的 `utc` 列。
 
@@ -351,7 +356,7 @@ Web Grid 会话的 `summary.json` 在 `results.lsl_clock_alignment` 保存首尾
 
 光标流使用独立的发送线程，最多缓冲 4096 条。队列满或发送失败会报错并中止运行。结束时先排空队列，再提交最终状态。可用 `summary.json` 中的 `results.lsl_cursor.sent` 与 XDF 的光标样本数对照，检查录制是否完整。发送计数表示已交给本机 LSL 的样本数，接收端仍可能因晚订阅或断开而少录。
 
-原有 `state.cursor` 继续供监控使用，保留一位小数。提交试次结果时同步写入结束位置。连续轨迹分析请使用独立的光标流。
+实时监控使用保留一位小数的 `state.cursor`。读取试次终点请使用 `last_trial.end_position`，即使首次收到结果时光标已经移动，也能取得该试次的终点。连续轨迹分析请使用独立的光标流。
 
 #### 状态流 metadata（`desc`）
 
@@ -404,7 +409,7 @@ Web Grid 会话的 `summary.json` 在 `results.lsl_clock_alignment` 保存首尾
 | `hits` | `metrics.hits` | `metrics.hits` |
 | `timeouts` | `metrics.timeouts` | `metrics.timeouts` |
 | `misclicks` | `metrics.misclicks` | `metrics.misclicks` |
-| `last_trial` | `last_trial`，含 `offset_s` | `last_trial`，含 `angle_deg` 和 `path_efficiency` |
+| `last_trial` | 含 `offset_s`、`end_position` | 含 `offset_s`、`end_position`、`angle_deg` 和 `path_efficiency` |
 | `error` | `error` | `error` |
 | `final` | `final` | `final` |
 | 新字段 | `run_id`、`state.cursor`、`metrics.block_bps` | `run_id`、`state.cursor`、`metrics.mean_rt_s`、`metrics.mean_path_efficiency` |
