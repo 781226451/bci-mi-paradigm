@@ -204,6 +204,16 @@ def test_abort_marks_the_block_aborted() -> None:
     assert engine.aborted and engine.stats.aborted
 
 
+def test_abort_counts_waiting_time_when_the_clock_starts_at_zero() -> None:
+    engine = make_engine()
+    engine.begin(0.0, 300.0, 0.0)
+    engine.abort(0.4)
+    summary = engine.summary(1.0)
+    assert summary["duration_s"] == pytest.approx(0.4)
+    assert summary["wall_duration_s"] == pytest.approx(0.4)
+    assert summary["attempts"] == 0
+
+
 def test_bag_covers_every_target_once_per_cycle() -> None:
     engine = make_engine(target_count=5, trials=5)
     seen: list[int] = []
