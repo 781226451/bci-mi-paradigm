@@ -9,6 +9,7 @@ import pytest
 
 from conftest import make_config
 from bci_mi_paradigm.core.protocols import CursorClick
+from bci_mi_paradigm.paradigms.center_out.config import CenterOutConfig
 from bci_mi_paradigm.paradigms.center_out.geometry import Field
 from bci_mi_paradigm.paradigms.center_out.session import Phase, SessionEngine
 
@@ -25,6 +26,7 @@ def make_engine(**overrides: object) -> SessionEngine:
     }
     values.update(overrides)
     config = make_config("center_out", **values)
+    assert isinstance(config, CenterOutConfig)
     field = Field.create(
         1280,
         800,
@@ -62,14 +64,15 @@ def test_dwell_selects_the_target() -> None:
     assert engine.target is not None
     tx, ty = engine.target.target.centre_px
     engine.update(0.2, tx, ty)
-    outcome = engine.update(0.35, tx, ty)
+    assert engine.update(0.35, tx, ty).trial is None
+    outcome = engine.update(0.42, tx, ty)
     assert outcome.trial is not None
     trial = outcome.trial
     assert trial.correct and trial.outcome == "hit" and trial.dwell
     assert trial.reason == "dwell"
     assert trial.end_px == (tx, ty)
     assert trial.target_label == f"T{trial.target_index + 1}"
-    assert trial.rt == pytest.approx(0.35 - 0.11)
+    assert trial.rt == pytest.approx(0.40 - 0.11)
     assert trial.path_efficiency is not None and 0.0 < trial.path_efficiency <= 1.0
     assert engine.phase is Phase.ITI
     assert engine.stats.hits == 1
@@ -152,15 +155,25 @@ def test_session_limit_ends_the_block() -> None:
     assert engine.phase is Phase.DONE
 
 
+def test_returning_to_center_after_block_expiry_does_not_arm_target() -> None:
+    engine = make_engine(max_seconds=0.5)
+    engine.begin(0.0, 300.0, 0.0)
+    result = engine.update(0.52, 0.0, 0.0)
+    assert not result.armed
+    assert result.trial is not None and result.trial.reason == "session_limit"
+    assert result.trial.offset == engine.session_end == 0.5
+    assert engine.phase is Phase.DONE
+
+
 def test_iti_then_next_target_is_different() -> None:
     engine = armed_engine()
     assert engine.target is not None
     first_index = engine.target.target.index
     tx, ty = engine.target.target.centre_px
     engine.update(0.2, tx, ty)
-    outcome = engine.update(0.35, tx, ty)
+    outcome = engine.update(0.42, tx, ty)
     assert outcome.trial is not None
-    assert engine.advance(0.36, 0.0, 0.0) is None  # still resting
+    assert engine.advance(0.49, 0.0, 0.0) is None  # still resting
     nxt = engine.advance(0.5, 0.0, 0.0)
     assert nxt is not None
     assert engine.phase is Phase.WAIT_CENTER
@@ -172,7 +185,7 @@ def test_summary_reports_behaviour_without_bps() -> None:
     assert engine.target is not None
     tx, ty = engine.target.target.centre_px
     engine.update(0.2, tx, ty)
-    engine.update(0.35, tx, ty)
+    engine.update(0.42, tx, ty)
     summary = engine.summary(0.5)
     assert summary["attempts"] == 1
     assert summary["hits"] == 1
@@ -225,7 +238,8 @@ def test_path_starts_when_the_target_is_armed() -> None:
     assert engine.target is not None
     assert engine._path_px == 0.0  # noqa: SLF001
     tx, ty = engine.target.target.centre_px
-    outcome = engine.update(0.3, tx, ty)
+    assert engine.update(0.3, tx, ty).trial is None
+    outcome = engine.update(0.35, tx, ty)
     assert outcome.trial is not None
     assert outcome.trial.path_px == pytest.approx(
         math.dist((0.0, 0.0), (tx, ty)), rel=1e-6

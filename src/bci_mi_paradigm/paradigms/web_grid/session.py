@@ -16,6 +16,7 @@ from enum import Enum
 
 from ...core.clicks import DiscardedClick, InputClick, classify_click, discard_inactive_clicks
 from ...core.protocols import CursorClick
+from ...core.timing import DwellTimer, resolve_deadline
 from .config import WebGridConfig
 from .geometry import Cell, Layout, TargetBag
 from .scoring import SessionStats
@@ -104,7 +105,7 @@ class SessionEngine:
         self._prev_px: tuple[float, float] | None = None
         self._current_px: tuple[float, float] = (0.0, 0.0)
         self._path_px = 0.0
-        self._dwell_s = 0.0
+        self._dwell = DwellTimer(config.dwell_time)
         self._trial_misclicks = 0
         self._last_update: float | None = None
         self._active_s = 0.0
@@ -148,7 +149,7 @@ class SessionEngine:
         self._prev_px = (x_px, y_px)
         self._current_px = (x_px, y_px)
         self._path_px = 0.0
-        self._dwell_s = 0.0
+        self._dwell.reset()
         self._trial_misclicks = 0
         self._last_update = now
         self.phase = Phase.RUNNING
@@ -173,14 +174,19 @@ class SessionEngine:
         x_px = _clamp(x_px, -self.layout.window_w / 2, self.layout.window_w / 2)
         y_px = _clamp(y_px, -self.layout.window_h / 2, self.layout.window_h / 2)
         onset = self.target.onset
-        deadline = None
-        if self.config.trial_timeout > 0:
-            deadline = onset + self.config.trial_timeout
-        if self.config.max_seconds > 0 and self.session_start is not None:
-            session_deadline = self.session_start + self.config.max_seconds
-            deadline = session_deadline if deadline is None else min(deadline, session_deadline)
-
+        deadline = resolve_deadline(
+            onset, self.config.trial_timeout, self.session_start, self.config.max_seconds,
+        )
         selecting = self.config.selection == "click"
+        eligible_until = deadline.at if deadline is not None else None
+        dwell_at: float | None = None
+        if not selecting:
+            cell = self.layout.cell_at_px(x_px, y_px)
+            on_target = cell == self.target.cell
+            dwell_at = self._dwell.update(now, on_target=on_target, deadline=deadline)
+            if dwell_at is not None:
+                eligible_until = dwell_at
+
         for click in clicks:
             event = CursorClick(now, click, x_px, y_px) if isinstance(click, int) else click
             if event.button != REQUIRED_BUTTON:
@@ -189,7 +195,7 @@ class SessionEngine:
                 event,
                 now,
                 eligible_from=onset if outcome.trial is None else None,
-                eligible_until=deadline if outcome.trial is None else None,
+                eligible_until=eligible_until if outcome.trial is None else None,
             )
             if isinstance(press, DiscardedClick):
                 outcome.discarded_clicks.append(press)
@@ -214,35 +220,25 @@ class SessionEngine:
 
         if outcome.trial is not None:
             return outcome
-        dt = self._track_cursor(now, x_px, y_px)
-        if not selecting:
-            cell = self.layout.cell_at_px(x_px, y_px)
-            self._dwell_s = self._dwell_s + dt if cell == self.target.cell else 0.0
-            if self._dwell_s >= self.config.dwell_time:
-                trial = self._finish(now, "hit", "dwell", button=None, dwell=True)
-                outcome.trial = trial
-                outcome.clicks.append(ClickEvent(now, x_px, y_px, None, True, cell))
-                return outcome
-        if (
-            self.config.trial_timeout > 0
-            and now - self.target.onset >= self.config.trial_timeout
-        ):
+        if dwell_at is not None:
+            self._track_cursor(dwell_at, x_px, y_px)
             outcome.trial = self._finish(
-                now, "timeout", "trial_timeout", button=None, dwell=False
+                dwell_at, "hit", "dwell", button=None, dwell=True, frame_time=now
             )
-            return outcome
-
-        if (
-            self.config.max_seconds > 0
-            and self.session_start is not None
-            and now - self.session_start >= self.config.max_seconds
-        ):
+            outcome.clicks.append(
+                ClickEvent(dwell_at, x_px, y_px, None, True, self.target.cell)
+            )
+        elif deadline is not None and now >= deadline.at:
+            offset = now if selecting else max(onset, deadline.at)
+            self._track_cursor(offset, x_px, y_px)
             outcome.trial = self._finish(
-                now, "timeout", "session_limit", button=None, dwell=False
+                offset, "timeout", deadline.reason, button=None, dwell=False, frame_time=now
             )
+        else:
+            self._track_cursor(now, x_px, y_px)
         return outcome
 
-    def _track_cursor(self, now: float, x_px: float, y_px: float) -> float:
+    def _track_cursor(self, now: float, x_px: float, y_px: float) -> None:
         elapsed = 0.0 if self._last_update is None else now - self._last_update
         self._active_s += max(0.0, elapsed)
         if self._prev_px is not None:
@@ -253,10 +249,10 @@ class SessionEngine:
         self._prev_px = (x_px, y_px)
         self._current_px = (x_px, y_px)
         self._last_update = now
-        return _clamp(elapsed, 0.0, 0.25)
 
     def _finish(
-        self, now: float, outcome: str, reason: str, *, button: int | None, dwell: bool
+        self, now: float, outcome: str, reason: str, *, button: int | None, dwell: bool,
+        frame_time: float | None = None,
     ) -> TrialResult:
         assert self.target is not None
         target = self.target
@@ -287,7 +283,7 @@ class SessionEngine:
         # Finish the trial and go straight to the optional inter-trial
         # interval (zero means the next target starts on the next frame).
         # The last trial ends the block immediately, so no ITI follows it.
-        if self.block_over(now):
+        if self.block_over(now if frame_time is None else frame_time):
             self._end(now)
         else:
             self.phase = Phase.ITI
@@ -325,7 +321,7 @@ class SessionEngine:
         if (
             self.config.max_seconds > 0
             and self.session_start is not None
-            and now - self.session_start >= self.config.max_seconds
+            and now >= self.session_start + self.config.max_seconds
         ):
             return True
         return self.stats.attempts >= self.config.trials
@@ -353,7 +349,7 @@ class SessionEngine:
             or self.config.dwell_time <= 0
         ):
             return 0.0
-        return min(1.0, self._dwell_s / self.config.dwell_time)
+        return self._dwell.progress
 
     def elapsed(self, now: float) -> float:
         if self.session_start is None:

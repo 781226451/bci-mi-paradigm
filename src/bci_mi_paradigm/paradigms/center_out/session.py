@@ -16,6 +16,7 @@ from enum import Enum
 
 from ...core.clicks import DiscardedClick, InputClick, classify_click, discard_inactive_clicks
 from ...core.protocols import CursorClick
+from ...core.timing import DwellTimer, resolve_deadline
 from .config import CenterOutConfig
 from .geometry import Field, RingTarget, TargetBag
 from .scoring import SessionStats
@@ -106,7 +107,7 @@ class SessionEngine:
         self._prev_px: tuple[float, float] | None = None
         self._current_px: tuple[float, float] = (0.0, 0.0)
         self._path_px = 0.0
-        self._dwell_s = 0.0
+        self._dwell = DwellTimer(config.dwell_time)
         self._trial_misclicks = 0
         self._last_update: float | None = None
         self._active_s = 0.0
@@ -151,7 +152,7 @@ class SessionEngine:
         self._prev_px = (x_px, y_px)
         self._current_px = (x_px, y_px)
         self._path_px = 0.0
-        self._dwell_s = 0.0
+        self._dwell.reset()
         self._trial_misclicks = 0
         self._last_update = now
         self.phase = Phase.WAIT_CENTER
@@ -174,42 +175,50 @@ class SessionEngine:
             return outcome
 
         x_px, y_px = self.field.clamp_px(float(x_px), float(y_px))
+        armed = self.target.armed
+        deadline = resolve_deadline(
+            armed, self.config.trial_timeout, self.session_start, self.config.max_seconds,
+        )
         if self.phase is Phase.WAIT_CENTER:
             outcome.discarded_clicks = discard_inactive_clicks(clicks, now)
+            if deadline is not None and now >= deadline.at:
+                offset = max(self.target.onset, deadline.at)
+                self._track_cursor(offset, x_px, y_px)
+                outcome.trial = self._finish(
+                    offset, "timeout", deadline.reason, button=None, dwell=False
+                )
+                return outcome
             self._track_cursor(now, x_px, y_px)
             if self.field.in_start(x_px, y_px):
                 self.phase = Phase.RUNNING
                 self.target.armed = now
                 self.target.start_px = (x_px, y_px)
-                self._dwell_s = 0.0
+                self._dwell.reset()
                 # The reach starts here: the return-to-centre movement is not
                 # part of the movement path, so efficiency measures the reach.
                 self._path_px = 0.0
                 self._prev_px = (x_px, y_px)
                 outcome.armed = True
-            elif self._session_expired(now):
-                outcome.trial = self._finish(
-                    now, "timeout", "session_limit", button=None, dwell=False
-                )
             return outcome
 
-        armed = self.target.armed
         start = self.target.onset if armed is None else armed
-        deadline = None
-        if self.config.trial_timeout > 0 and armed is not None:
-            deadline = armed + self.config.trial_timeout
-        if self.config.max_seconds > 0 and self.session_start is not None:
-            session_deadline = self.session_start + self.config.max_seconds
-            deadline = session_deadline if deadline is None else min(deadline, session_deadline)
-
         selecting = self.config.selection == "click"
+        eligible_until = deadline.at if deadline is not None else None
+        dwell_at: float | None = None
+        if not selecting:
+            hit_target = self.field.target_at(x_px, y_px)
+            on_target = hit_target is not None and hit_target.index == self.target.target.index
+            dwell_at = self._dwell.update(now, on_target=on_target, deadline=deadline)
+            if dwell_at is not None:
+                eligible_until = dwell_at
+
         for click in clicks:
             event = CursorClick(now, click, x_px, y_px) if isinstance(click, int) else click
             press = classify_click(
                 event,
                 now,
                 eligible_from=start if outcome.trial is None else None,
-                eligible_until=deadline if outcome.trial is None else None,
+                eligible_until=eligible_until if outcome.trial is None else None,
             )
             if isinstance(press, DiscardedClick):
                 outcome.discarded_clicks.append(press)
@@ -237,36 +246,25 @@ class SessionEngine:
 
         if outcome.trial is not None:
             return outcome
-        dt = self._track_cursor(now, x_px, y_px)
-        if not selecting:
-            hit_target = self.field.target_at(x_px, y_px)
-            on_target = hit_target is not None and hit_target.index == self.target.target.index
-            self._dwell_s = self._dwell_s + dt if on_target else 0.0
-            if self._dwell_s >= self.config.dwell_time:
-                outcome.trial = self._finish(now, "hit", "dwell", button=None, dwell=True)
-                outcome.clicks.append(
-                    ClickEvent(
-                        now, x_px, y_px, None, True, self.target.target.index
-                    )
-                )
-                return outcome
-
-        if (
-            self.config.trial_timeout > 0
-            and self.target.armed is not None
-            and now - self.target.armed >= self.config.trial_timeout
-        ):
+        if dwell_at is not None:
+            self._track_cursor(dwell_at, x_px, y_px)
             outcome.trial = self._finish(
-                now, "timeout", "trial_timeout", button=None, dwell=False
+                dwell_at, "hit", "dwell", button=None, dwell=True, frame_time=now
             )
-            return outcome
-        if self._session_expired(now):
+            outcome.clicks.append(
+                ClickEvent(dwell_at, x_px, y_px, None, True, self.target.target.index)
+            )
+        elif deadline is not None and now >= deadline.at:
+            offset = now if selecting else max(start, deadline.at)
+            self._track_cursor(offset, x_px, y_px)
             outcome.trial = self._finish(
-                now, "timeout", "session_limit", button=None, dwell=False
+                offset, "timeout", deadline.reason, button=None, dwell=False, frame_time=now
             )
+        else:
+            self._track_cursor(now, x_px, y_px)
         return outcome
 
-    def _track_cursor(self, now: float, x_px: float, y_px: float) -> float:
+    def _track_cursor(self, now: float, x_px: float, y_px: float) -> None:
         elapsed = 0.0 if self._last_update is None else now - self._last_update
         self._active_s += max(0.0, elapsed)
         if self._prev_px is not None:
@@ -277,17 +275,17 @@ class SessionEngine:
         self._prev_px = (x_px, y_px)
         self._current_px = (x_px, y_px)
         self._last_update = now
-        return _clamp(elapsed, 0.0, 0.25)
 
     def _session_expired(self, now: float) -> bool:
         return (
             self.config.max_seconds > 0
             and self.session_start is not None
-            and now - self.session_start >= self.config.max_seconds
+            and now >= self.session_start + self.config.max_seconds
         )
 
     def _finish(
-        self, now: float, outcome: str, reason: str, *, button: int | None, dwell: bool
+        self, now: float, outcome: str, reason: str, *, button: int | None, dwell: bool,
+        frame_time: float | None = None,
     ) -> TrialResult:
         assert self.target is not None
         target = self.target
@@ -321,7 +319,7 @@ class SessionEngine:
             end_px=self._current_px,
         )
         self.stats.add_trial(hit=trial.correct, rt=rt, efficiency=efficiency)
-        if self.block_over(now):
+        if self.block_over(now if frame_time is None else frame_time):
             self._end(now)
         else:
             self.phase = Phase.ITI
@@ -382,7 +380,7 @@ class SessionEngine:
             or self.config.dwell_time <= 0
         ):
             return 0.0
-        return min(1.0, self._dwell_s / self.config.dwell_time)
+        return self._dwell.progress
 
     def elapsed(self, now: float) -> float:
         if self.session_start is None:
@@ -396,7 +394,3 @@ class SessionEngine:
         data["session_end"] = self.session_end if self.session_end is not None else now
         data["wall_duration_s"] = self.elapsed(now)
         return data
-
-
-def _clamp(value: float, low: float, high: float) -> float:
-    return max(low, min(value, high))
