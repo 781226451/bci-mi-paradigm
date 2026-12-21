@@ -141,7 +141,7 @@ class LslStatePublisher:
                         time.sleep(self._final_linger)
                 except Exception as exc:  # noqa: BLE001 - closing anyway
                     self.error = f"{type(exc).__name__}: {exc}"
-                    logger.debug("final LSL state push failed: {}", exc)
+                    logger.error("final LSL state push failed: {}", exc)
         finally:
             try:
                 outlet.close()

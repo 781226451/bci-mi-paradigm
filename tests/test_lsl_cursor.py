@@ -64,7 +64,8 @@ def test_cursor_preserves_subframe_presses_and_drains_final_point(monkeypatch):
         stream.frame(5.04, 2, -4, [ClickEvent(5.04, 2, -4, None, True, None)])
         stream.frame(5.06, 4, -5, [])
         assert stream.finish() == {
-            "source_id": "bcimi-cursor-test-run", "sent": 5, "psychopy_to_lsl_offset_s": 100,
+            "source_id": "bcimi-cursor-test-run", "sent": 5, "enqueued": 5, "error": None,
+            "psychopy_to_lsl_offset_s": 100,
         }
     assert calls == [
         (105, 0, 0), (105.01, 1.125, -3.25), (105.02, 2, -4),
