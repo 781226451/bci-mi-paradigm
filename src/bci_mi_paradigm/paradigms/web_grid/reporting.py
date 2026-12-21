@@ -281,6 +281,7 @@ class Reporter:
             "reason": trial.reason,
             "rt": round(trial.rt, 4),
             "offset_s": trial.offset,
+            "end_position": list(trial.end_px) if trial.end_px is not None else None,
             "misclicks": trial.misclicks,
             "path_efficiency": (
                 round(trial.path_efficiency, 4)

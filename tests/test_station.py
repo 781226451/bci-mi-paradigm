@@ -1045,9 +1045,17 @@ def test_web_grid_publishes_flipped_targets_and_complete_trial_progress(station,
             assert result["progress"]["trials_done"] == result["last_trial"]["trial"] == index
             assert result["progress"]["block"] == result["last_trial"]["block"] == block
             assert result["last_trial"]["offset_s"] == offset
+            assert result["last_trial"]["end_position"] == list(target.centre_px)
             assert result["state"]["cursor"] == lsl_target["position"]
             assert result["metrics"]["hits"] == (block - 1) * 2 + index
             assert result["state"]["target"] == (active["state"]["target"] if index == 1 else None)
+            if index == 1:
+                # A panel refresh may precede the next periodic LSL snapshot.
+                app.monitor.update(state={"cursor": (12.5, -7.5)})
+                later = publisher.snapshot()
+                assert later["state"]["cursor"] == (12.5, -7.5)
+                assert later["last_trial"]["end_position"] == list(target.centre_px)
+                assert later["last_trial"]["offset_s"] == offset
 
     # No moment a periodic sample could be taken shows contradicting fields,
     # including between a block's last result and its rest/done; the last
