@@ -16,6 +16,7 @@ from .lsl_state import FINAL_LINGER_S, OPEN_TIMEOUT_S
 
 
 class CursorEvent(Protocol):
+    button: int | None
     time: float
     x_px: float
     y_px: float
@@ -93,10 +94,11 @@ class LslCursorPublisher:
         self._last = point
 
     def frame(self, now: float, x: float, y: float, clicks: Iterable[CursorEvent]) -> None:
-        # Both engines produce accepted presses in event order. Dwell and
-        # timeout end at the frame time. A click can precede the frame end.
+        # Only physical presses have an independently sampled position. A dwell
+        # threshold can fall between frames and must not fabricate a cursor sample.
         for click in clicks:
-            self.sample(click.time, (click.x_px, click.y_px))
+            if click.button is not None:
+                self.sample(click.time, (click.x_px, click.y_px))
         self.sample(now, (x, y))
 
     def _stop(self) -> None:

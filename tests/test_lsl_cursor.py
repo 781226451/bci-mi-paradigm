@@ -60,8 +60,8 @@ def test_cursor_preserves_subframe_presses_and_drains_final_point(monkeypatch):
         # A sub-frame press and the later end-of-frame position are distinct.
         press = ClickEvent(5.01, 1.125, -3.25, 1, True, None)
         stream.frame(5.02, 2, -4, [press])
-        # Keep stationary frames but coalesce a dwell event on the same frame.
-        stream.frame(5.04, 2, -4, [ClickEvent(5.04, 2, -4, None, True, None)])
+        # A dwell timestamp is calculated between frames, without a new position sample.
+        stream.frame(5.04, 2, -4, [ClickEvent(5.03, 2, -4, None, True, None)])
         stream.frame(5.06, 4, -5, [])
         assert stream.finish() == {
             "source_id": "bcimi-cursor-test-run", "sent": 5, "enqueued": 5, "error": None,
@@ -91,8 +91,9 @@ def test_cursor_tracks_subscribers_before_the_first_frame():
     outlet.consumers.side_effect = consumers
     with publisher(outlet) as stream:
         assert refreshed.wait(2)
-        assert stream.consumers == 1
+        before_close = stream.consumers
         assert stream.sent == 0
+    assert before_close == 1
     assert stream.consumers == 0
 
 

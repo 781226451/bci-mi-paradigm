@@ -31,8 +31,10 @@ def make_engine(**overrides: object) -> SessionEngine:
 
 
 def centre(engine: SessionEngine, cell: Cell | None = None) -> tuple[float, float]:
-    target_cell = cell or engine.target.cell  # type: ignore[union-attr]
-    return engine.layout.centre_px(target_cell)
+    if cell is None:
+        assert engine.target is not None
+        cell = engine.target.cell
+    return engine.layout.centre_px(cell)
 
 
 def test_hit_finishes_trial_and_scores() -> None:
@@ -85,10 +87,8 @@ def test_click_after_deadline_does_not_select_the_target() -> None:
 
 def test_misclick_does_not_end_the_trial() -> None:
     engine = make_engine()
-    engine.begin(0.0)
-    wrong = next(
-        cell for cell in engine.layout.iter_cells() if cell != engine.target.cell
-    )
+    target = engine.begin(0.0)
+    wrong = next(cell for cell in engine.layout.iter_cells() if cell != target.cell)
     x, y = centre(engine, wrong)
     outcome = engine.update(0.3, x, y, [1])
 
@@ -140,6 +140,7 @@ def test_dwell_selection() -> None:
     engine.begin(0.0)
     x, y = centre(engine)
 
+    engine.update(0.0, x, y, [])
     first = engine.update(0.2, x, y, [])
     assert first.trial is None
     assert engine.dwell_progress == pytest.approx(0.4)
@@ -157,18 +158,19 @@ def test_dwell_selection() -> None:
 
 def test_dwell_resets_when_cursor_leaves_target() -> None:
     engine = make_engine(selection="dwell", dwell_time=0.5, trial_timeout=5.0)
-    engine.begin(0.0)
+    target = engine.begin(0.0)
     x, y = centre(engine)
-    wrong = next(
-        cell for cell in engine.layout.iter_cells() if cell != engine.target.cell
-    )
+    wrong = next(cell for cell in engine.layout.iter_cells() if cell != target.cell)
     wx, wy = centre(engine, wrong)
 
+    engine.update(0.0, x, y, [])
     engine.update(0.2, x, y, [])
     assert engine.dwell_progress == pytest.approx(0.4)
     engine.update(0.3, wx, wy, [])
     assert engine.dwell_progress == 0.0
     engine.update(0.4, x, y, [])
+    assert engine.dwell_progress == 0.0
+    engine.update(0.5, x, y, [])
     assert engine.dwell_progress == pytest.approx(0.2)
 
 
@@ -223,15 +225,14 @@ def test_iti_is_not_part_of_bps_duration() -> None:
 
 def test_advance_starts_next_target() -> None:
     engine = make_engine(trials=3)
-    engine.begin(0.0)
-    x, y = centre(engine)
-    first_cell = engine.target.cell
+    first = engine.begin(0.0)
+    x, y = first.centre_px
     engine.update(0.2, x, y, [1])
     next_target = engine.advance(0.4)
     assert next_target is not None
     assert engine.phase is Phase.RUNNING
     assert next_target.index == 2
-    assert next_target.cell != first_cell
+    assert next_target.cell != first.cell
 
 
 def test_advance_uses_current_pointer_position() -> None:

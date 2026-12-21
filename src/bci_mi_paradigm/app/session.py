@@ -1,15 +1,15 @@
 """Lock a session, open its state stream and run its paradigm."""
 
-from __future__ import annotations
-
 import platform
 import sys
 from collections.abc import Callable
-from contextlib import ExitStack
+from contextlib import AbstractContextManager, ExitStack
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from importlib.metadata import PackageNotFoundError
+from importlib.metadata import version as package_version
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from loguru import logger
 
@@ -23,8 +23,15 @@ from ..recording.recorder import SessionRecorder, startup_stage
 from ..reward.sink import RewardCatalog, get_reward_catalog, use_reward_catalog
 from ..velocity_inputs import input_summary
 from .log import add_session_log
-from .run_state import SessionView, validate_value
 from .provenance import collect_code_version, format_code_version, write_code_version
+from .run_state import SessionView, validate_value
+
+if TYPE_CHECKING:
+    from ..presentation.window import PreparedPresentation, PresentationGeometry
+
+    _PreparePresentation = Callable[
+        [BaseConfig], AbstractContextManager[PreparedPresentation[PresentationGeometry]]
+    ]
 
 _MAX_SUFFIX = 1000
 
@@ -59,10 +66,8 @@ def session_metadata(
     kind: str = SESSION_KIND,
 ) -> dict[str, Any]:
     try:
-        import psychopy
-
-        psychopy_version: str | None = psychopy.__version__
-    except Exception:  # noqa: BLE001 - metadata only
+        psychopy_version = package_version("psychopy")
+    except (PackageNotFoundError, OSError):
         psychopy_version = None
     return {
         "kind": kind,
@@ -136,9 +141,9 @@ def lock_session(resolved: ResolvedConfig) -> LockedSession:
     )
     config_sha256 = write_session_config(data_dir / SESSION_CONFIG_NAME, resolved, meta)
     write_code_version(data_dir, code_version)
-    sink_id = add_session_log(data_dir)
-    recorder: SessionRecorder | None = None
-    try:
+    with ExitStack() as rollback:
+        sink_id = add_session_log(data_dir)
+        rollback.callback(logger.remove, sink_id)
         recorder = SessionRecorder(
             config,
             directory=data_dir,
@@ -148,19 +153,13 @@ def lock_session(resolved: ResolvedConfig) -> LockedSession:
             config_file=SESSION_CONFIG_NAME,
             config_sha256=config_sha256,
         )
+        rollback.callback(recorder.close)
         # Every event shares the stimulus clock, including those written
         # before the paradigm opens its window (the startup steps).
         recorder.clock = stimulus_clock()
-    except BaseException:
-        # Close the CSV files the recorder opened (e.g. PsychoPy failed to
-        # import): on Windows an open file keeps the session folder locked.
-        try:
-            if recorder is not None:
-                recorder.close()
-        finally:
-            logger.remove(sink_id)
-        raise
-    return LockedSession(resolved, session_id, data_dir, recorder, code_version, sink_id)
+        locked = LockedSession(resolved, session_id, data_dir, recorder, code_version, sink_id)
+        rollback.pop_all()  # LockedSession now owns the files and log sink.
+        return locked
 
 
 def _abort_before(locked: LockedSession, step: str) -> ExperimentResult:
@@ -215,7 +214,7 @@ def start_session(
             from ..recording.stream_meta import state_metadata, state_source_id
 
             try:
-                prepare = getattr(paradigm, "prepare_presentation", None)
+                prepare: _PreparePresentation | None = getattr(paradigm, "prepare_presentation", None)
                 if callable(prepare):
                     with startup_stage(recorder, "window"):
                         presentation = resources.enter_context(prepare(config))
@@ -267,16 +266,14 @@ def start_session(
         monitor.seal(outcome, error)
         # Startup can fail before a runner owns the session. Keep any richer
         # summary written by the runner, even on an exceptional return.
-        if not recorder.summary_path.exists():
-            try:
+        with logger.catch(message="could not write the failure summary"):
+            if not recorder.summary_path.exists():
                 recorder.write_summary({
                     "status": outcome, "error": error, "paradigm": paradigm.name,
                     "subject": config.subject, "session_id": locked.session_id,
                     "data_dir": str(locked.data_dir),
                     "recording": {"trials_written": recorder.trials_written},
                 })
-            except Exception:
-                logger.exception("could not write the failure summary")
         raise
     finally:
         monitor.seal(result.status)

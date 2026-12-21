@@ -242,10 +242,11 @@ uv run webgrid --input lsl --input-lsl-stream BcimiVelocity
 最小的发送端（Python，需要 `pylsl`）：
 
 ```python
-from pylsl import StreamInfo, StreamOutlet
 import time
 
-info = StreamInfo("BcimiVelocity", "Control", 3, 100, "float32", "demo")
+from pylsl import StreamInfo, StreamOutlet, cf_float32
+
+info = StreamInfo("BcimiVelocity", "Control", 3, 100, cf_float32, "demo")
 outlet = StreamOutlet(info)
 while True:
     outlet.push_sample([0.0, 0.5, 0.0])  # [timestamp, control_x, control_y]
@@ -338,6 +339,8 @@ Web Grid 的字段对应关系：
 
 两种范式的 `last_trial.end_position` 都以 `[x, y]` 保存试次结束时的光标位置，使用与 `BcimiCursor` 相同的窗口像素坐标和计算精度。点击命中取按下时的位置，驻留命中和超时取判定帧的位置。光标随后移动或回到中心时，已记录的终点保持不变，直到下一个结果替换 `last_trial`。State 定期发送快照，连续两次快照之间结束的多个试次可能只保留最后一个结果。
 
+两种范式的驻留计时从首次观测到光标在目标内的帧开始，离开后清零。相邻帧间隔最多计入 250 ms。试次限时从 Web Grid 的目标显示或 Center Out 的目标激活时刻开始，Block 限时从该组开始时计算。两者取较早的截止时间，设为 0 的限制不参与比较。驻留在截止时刻或之前达标即算命中，稍后才达标算超时。即使下一帧稍晚才确认命中，试次结束时间和 RT 也按驻留达标时刻计算。
+
 Web Grid 会话的 `summary.json` 在 `results.lsl_clock_alignment` 保存首尾的 PsychoPy 与 LSL 时钟配对。计算事件到首条快照的延迟时，先用配对将事件时间转到 LSL 时钟。如果分析使用了 XDF 流时钟校正，也给换算后的事件时间应用同一校正。墙上时钟见 `events.csv` 的 `utc` 列。
 
 ### 光标轨迹流 BcimiCursor
@@ -350,7 +353,7 @@ Web Grid 会话的 `summary.json` 在 `results.lsl_clock_alignment` 保存首尾
 | 坐标 | 窗口中心为原点，向右、向上为正，单位为窗口像素，保留计算精度 |
 | 时间 | 实验帧或事件的 PsychoPy 时间加上流头 `desc/psychopy_to_lsl_offset_s`，单位为秒 |
 
-倒计时、运动、试次间隔和休息阶段在更新光标时记录样本。相同位置在不同时间仍会记录。目标首次显示、Center-Out 目标激活时也记录对应翻帧样本。一次有效点击可能在帧内发生，这时先记录点击位置，再记录帧末位置。驻留命中和超时使用判定帧的样本。同一时刻、同一坐标只写一次。
+倒计时、运动、试次间隔和休息阶段在更新光标时记录样本。相同位置在不同时间仍会记录。目标首次显示、Center-Out 目标激活时也记录对应翻帧样本。一次有效点击可能在帧内发生，这时先记录点击位置，再记录帧末位置。驻留命中和超时使用判定帧的样本。若达标时刻落在两帧之间，光标流保留实测帧，不额外插入推算的光标样本。同一时刻、同一坐标只写一次。
 
 离线切段时，在原始 XDF 时间轴上用 `t_lsl = t_psychopy + psychopy_to_lsl_offset_s` 换算试次边界。偏移量在每次开流时测一次，适用于本机原始时间戳。若读取器已进行跨设备时钟校正，边界和样本需要应用一致的校正。该时间表示实验处理的位置或事件时刻，不代表输入设备硬件的采样时刻。
 
@@ -421,7 +424,11 @@ Web Grid 会话的 `summary.json` 在 `results.lsl_clock_alignment` 保存首尾
 客户端示例（Python / pylsl）：
 
 ```python
-import json, pylsl
+import json
+
+import pylsl
+from pylsl.util import LostError
+
 streams = pylsl.resolve_byprop("name", "BcimiState", timeout=10)  # 步骤 ②“开启 LSL”之后
 inlet = pylsl.StreamInlet(streams[0], recover=False)
 inlet.open_stream()  # 流结束时抛 LostError
@@ -432,7 +439,7 @@ print(session.child_value("subject"), condition.child_value("selection"))
 while True:
     try:
         sample, ts = inlet.pull_sample(timeout=5)
-    except pylsl.LostError:  # 流已结束（这次运行结束）
+    except LostError:  # 流已结束（这次运行结束）
         break
     if sample is None:      # 5 s 内没有数据（状态流至少每 2 s 推送一次）：连接出了问题
         break

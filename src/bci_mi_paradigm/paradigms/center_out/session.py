@@ -12,22 +12,14 @@ import math
 import random
 from collections.abc import Sequence
 from dataclasses import dataclass, field
-from enum import Enum
 
 from ...core.clicks import DiscardedClick, InputClick, classify_click, discard_inactive_clicks
 from ...core.protocols import CursorClick
+from ...core.target_block import Phase, TargetBlock
+from ...core.timing import resolve_deadline
 from .config import CenterOutConfig
 from .geometry import Field, RingTarget, TargetBag
 from .scoring import SessionStats
-
-
-class Phase(str, Enum):
-    READY = "ready"
-    WAIT_CENTER = "wait_center"  # target shown dim: cursor must return to centre
-    RUNNING = "running"  # target active: move to it and select
-    ITI = "iti"  # inter-trial interval: nothing active
-    DONE = "done"
-
 
 @dataclass(slots=True)
 class Target:
@@ -80,8 +72,10 @@ class FrameOutcome:
     discarded_clicks: list[DiscardedClick] = field(default_factory=list)
 
 
-class SessionEngine:
+class SessionEngine(TargetBlock[Target, SessionStats]):
     """Drives one block of center-out reaches."""
+
+    _initial_phase = Phase.WAIT_CENTER
 
     def __init__(
         self,
@@ -91,39 +85,24 @@ class SessionEngine:
         *,
         avoid_first: int | None = None,
     ) -> None:
+        super().__init__(
+            SessionStats(),
+            window_size=(field_geometry.window_w, field_geometry.window_h),
+            trials=config.trials,
+            max_seconds=config.max_seconds,
+            iti=config.iti,
+            dwell_time=config.dwell_time,
+        )
         self.config = config
         self.field = field_geometry
-        self.stats = SessionStats()
-        self.phase = Phase.READY
-        self.target: Target | None = None
-        self.session_start: float | None = None
-        self.session_end: float | None = None
-        self.iti_until = 0.0
-        self.aborted = False
-
         self._rng = rng or random.Random()
         self._bag = TargetBag(config.target_count, self._rng)
-        self._prev_px: tuple[float, float] | None = None
-        self._current_px: tuple[float, float] = (0.0, 0.0)
-        self._path_px = 0.0
-        self._dwell_s = 0.0
-        self._trial_misclicks = 0
-        self._last_update: float | None = None
-        self._active_s = 0.0
         # A new block must not open on the target the previous block ended on.
         self._last_target: int | None = avoid_first
 
     # ------------------------------------------------------------------
     # lifecycle
     # ------------------------------------------------------------------
-    def begin(self, now: float, x_px: float = 0.0, y_px: float = 0.0) -> Target:
-        if self.phase is not Phase.READY:
-            raise RuntimeError("session already started")
-        self.session_start = now
-        self._active_s = 0.0
-        self.phase = Phase.WAIT_CENTER
-        return self._start_target(now, x_px, y_px)
-
     def retime_onset(self, now: float) -> None:
         """Set the cue onset to the flip that actually showed the target."""
         if self.target is not None and self.phase in (
@@ -139,23 +118,15 @@ class SessionEngine:
             self.target.armed = now
             self._last_update = now
 
-    def _start_target(self, now: float, x_px: float, y_px: float) -> Target:
+    def _make_target(self, now: float, start_px: tuple[float, float]) -> Target:
         index = self._bag.next(avoid=self._last_target)
         self._last_target = index
-        self.target = Target(
+        return Target(
             index=self.stats.attempts + 1,
             target=self.field.target(index),
             onset=now,
-            start_px=(x_px, y_px),
+            start_px=start_px,
         )
-        self._prev_px = (x_px, y_px)
-        self._current_px = (x_px, y_px)
-        self._path_px = 0.0
-        self._dwell_s = 0.0
-        self._trial_misclicks = 0
-        self._last_update = now
-        self.phase = Phase.WAIT_CENTER
-        return self.target
 
     # ------------------------------------------------------------------
     # per-frame update
@@ -174,42 +145,49 @@ class SessionEngine:
             return outcome
 
         x_px, y_px = self.field.clamp_px(float(x_px), float(y_px))
+        armed = self.target.armed
+        deadline = resolve_deadline(
+            armed, self.config.trial_timeout, self.session_start, self.config.max_seconds,
+        )
         if self.phase is Phase.WAIT_CENTER:
             outcome.discarded_clicks = discard_inactive_clicks(clicks, now)
+            if deadline is not None and now >= deadline.at:
+                offset = max(self.target.onset, deadline.at)
+                self._track_cursor(offset, x_px, y_px)
+                outcome.trial = self._finish(
+                    offset, "timeout", deadline.reason, button=None, dwell=False
+                )
+                return outcome
             self._track_cursor(now, x_px, y_px)
             if self.field.in_start(x_px, y_px):
                 self.phase = Phase.RUNNING
                 self.target.armed = now
                 self.target.start_px = (x_px, y_px)
-                self._dwell_s = 0.0
+                self._dwell.reset()
                 # The reach starts here: the return-to-centre movement is not
                 # part of the movement path, so efficiency measures the reach.
                 self._path_px = 0.0
-                self._prev_px = (x_px, y_px)
                 outcome.armed = True
-            elif self._session_expired(now):
-                outcome.trial = self._finish(
-                    now, "timeout", "session_limit", button=None, dwell=False
-                )
             return outcome
 
-        armed = self.target.armed
         start = self.target.onset if armed is None else armed
-        deadline = None
-        if self.config.trial_timeout > 0 and armed is not None:
-            deadline = armed + self.config.trial_timeout
-        if self.config.max_seconds > 0 and self.session_start is not None:
-            session_deadline = self.session_start + self.config.max_seconds
-            deadline = session_deadline if deadline is None else min(deadline, session_deadline)
-
         selecting = self.config.selection == "click"
+        eligible_until = deadline.at if deadline is not None else None
+        dwell_at: float | None = None
+        if not selecting:
+            hit_target = self.field.target_at(x_px, y_px)
+            on_target = hit_target is not None and hit_target.index == self.target.target.index
+            dwell_at = self._dwell.update(now, on_target=on_target, deadline=deadline)
+            if dwell_at is not None:
+                eligible_until = dwell_at
+
         for click in clicks:
             event = CursorClick(now, click, x_px, y_px) if isinstance(click, int) else click
             press = classify_click(
                 event,
                 now,
                 eligible_from=start if outcome.trial is None else None,
-                eligible_until=deadline if outcome.trial is None else None,
+                eligible_until=eligible_until if outcome.trial is None else None,
             )
             if isinstance(press, DiscardedClick):
                 outcome.discarded_clicks.append(press)
@@ -237,57 +215,27 @@ class SessionEngine:
 
         if outcome.trial is not None:
             return outcome
-        dt = self._track_cursor(now, x_px, y_px)
-        if not selecting:
-            hit_target = self.field.target_at(x_px, y_px)
-            on_target = hit_target is not None and hit_target.index == self.target.target.index
-            self._dwell_s = self._dwell_s + dt if on_target else 0.0
-            if self._dwell_s >= self.config.dwell_time:
-                outcome.trial = self._finish(now, "hit", "dwell", button=None, dwell=True)
-                outcome.clicks.append(
-                    ClickEvent(
-                        now, x_px, y_px, None, True, self.target.target.index
-                    )
-                )
-                return outcome
-
-        if (
-            self.config.trial_timeout > 0
-            and self.target.armed is not None
-            and now - self.target.armed >= self.config.trial_timeout
-        ):
+        if dwell_at is not None:
+            self._track_cursor(dwell_at, x_px, y_px)
             outcome.trial = self._finish(
-                now, "timeout", "trial_timeout", button=None, dwell=False
+                dwell_at, "hit", "dwell", button=None, dwell=True, frame_time=now
             )
-            return outcome
-        if self._session_expired(now):
+            outcome.clicks.append(
+                ClickEvent(dwell_at, x_px, y_px, None, True, self.target.target.index)
+            )
+        elif deadline is not None and now >= deadline.at:
+            offset = now if selecting else max(start, deadline.at)
+            self._track_cursor(offset, x_px, y_px)
             outcome.trial = self._finish(
-                now, "timeout", "session_limit", button=None, dwell=False
+                offset, "timeout", deadline.reason, button=None, dwell=False, frame_time=now
             )
+        else:
+            self._track_cursor(now, x_px, y_px)
         return outcome
 
-    def _track_cursor(self, now: float, x_px: float, y_px: float) -> float:
-        elapsed = 0.0 if self._last_update is None else now - self._last_update
-        self._active_s += max(0.0, elapsed)
-        if self._prev_px is not None:
-            step = math.dist((x_px, y_px), self._prev_px)
-            # Ignore implausible teleports (for example a device reset).
-            if step <= 0.5 * math.hypot(self.field.window_w, self.field.window_h):
-                self._path_px += step
-        self._prev_px = (x_px, y_px)
-        self._current_px = (x_px, y_px)
-        self._last_update = now
-        return _clamp(elapsed, 0.0, 0.25)
-
-    def _session_expired(self, now: float) -> bool:
-        return (
-            self.config.max_seconds > 0
-            and self.session_start is not None
-            and now - self.session_start >= self.config.max_seconds
-        )
-
     def _finish(
-        self, now: float, outcome: str, reason: str, *, button: int | None, dwell: bool
+        self, now: float, outcome: str, reason: str, *, button: int | None, dwell: bool,
+        frame_time: float | None = None,
     ) -> TrialResult:
         assert self.target is not None
         target = self.target
@@ -321,74 +269,12 @@ class SessionEngine:
             end_px=self._current_px,
         )
         self.stats.add_trial(hit=trial.correct, rt=rt, efficiency=efficiency)
-        if self.block_over(now):
-            self._end(now)
-        else:
-            self.phase = Phase.ITI
-            self.iti_until = now + self.config.iti
+        self._after_trial(now, frame_time)
         return trial
 
-    # ------------------------------------------------------------------
-    # between trials
-    # ------------------------------------------------------------------
-    def advance(
-        self,
-        now: float,
-        x_px: float | None = None,
-        y_px: float | None = None,
-    ) -> Target | None:
-        """Wait out the ITI, then start the next trial."""
-        if self.target is None or self.phase is not Phase.ITI:
-            return None
-        if now < self.iti_until:
-            return None
-        if self.block_over(now):
-            self._end(now)
-            return None
-        if x_px is not None and y_px is not None:
-            self._current_px = (float(x_px), float(y_px))
-        return self._start_target(now, *self._current_px)
-
-    def block_over(self, now: float) -> bool:
-        """True when the block has reached its trial count or time limit."""
-        if self._session_expired(now):
-            return True
-        return self.stats.attempts >= self.config.trials
-
-    def _end(self, now: float) -> None:
-        self.phase = Phase.DONE
-        self.session_end = now
-
-    def abort(self, now: float) -> None:
-        if self.phase in (Phase.WAIT_CENTER, Phase.RUNNING) and self._last_update:
-            self._active_s += max(0.0, now - self._last_update)
-        self.aborted = True
-        self.stats.aborted = True
-        self.session_end = now
-        self.phase = Phase.DONE
-
-    # ------------------------------------------------------------------
-    # read-only helpers for the renderer
-    # ------------------------------------------------------------------
     @property
     def waiting_for_center(self) -> bool:
         return self.phase is Phase.WAIT_CENTER
-
-    @property
-    def dwell_progress(self) -> float:
-        if (
-            self.phase is not Phase.RUNNING
-            or self.config.selection != "dwell"
-            or self.config.dwell_time <= 0
-        ):
-            return 0.0
-        return min(1.0, self._dwell_s / self.config.dwell_time)
-
-    def elapsed(self, now: float) -> float:
-        if self.session_start is None:
-            return 0.0
-        end = self.session_end if self.session_end is not None else now
-        return max(0.0, end - self.session_start)
 
     def summary(self, now: float) -> dict:
         data = self.stats.summary(self._active_s)
@@ -396,7 +282,3 @@ class SessionEngine:
         data["session_end"] = self.session_end if self.session_end is not None else now
         data["wall_duration_s"] = self.elapsed(now)
         return data
-
-
-def _clamp(value: float, low: float, high: float) -> float:
-    return max(low, min(value, high))
