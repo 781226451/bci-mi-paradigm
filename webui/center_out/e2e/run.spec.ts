@@ -113,9 +113,15 @@ test("the LSL state stream opens on 开启 LSL, before the paradigm, and an abor
   // locked configuration, so the card offers no switch.
   await open.click();
   await expect(page.getByRole("button", { name: "进入范式" })).toBeVisible();
-  await expect(page.locator("[data-lsl=status]")).toContainText("发布中 E2EState");
+  const state = page.locator("[data-lsl=status]");
+  const cursor = page.locator("[data-lsl=cursor]");
+  await expect(state).toContainText("E2EState");
+  await expect(state).toContainText("发布中");
+  await expect(cursor).toContainText("BcimiCursor");
+  await expect(cursor).toContainText("发布中");
+  await expect(cursor).toContainText("已推送 0 条");
   await expect(page.locator(".n-tag", { hasText: "LSL 已就绪" })).toBeVisible();
-  const card = page.locator(".n-card", { hasText: "LSL 状态流（供其他 LSL 客户端读取）" });
+  const card = page.locator(".n-card", { hasText: "LSL 数据流" });
   await expect(card.getByRole("button")).toHaveCount(0);
 
   // Aborting at the gate ends the run without opening the paradigm window.
@@ -123,7 +129,8 @@ test("the LSL state stream opens on 开启 LSL, before the paradigm, and an abor
   await expect(page.getByRole("button", { name: "启动实验" })).toBeEnabled({ timeout: 20_000 });
   const history = page.locator(".n-card", { hasText: "历史运行" });
   await expect(history.locator("table tbody tr").first()).toContainText("中止");
-  await expect(page.locator("[data-lsl=status]")).toContainText("空闲");
+  await expect(state).toContainText("下次运行时打开");
+  await expect(cursor).toContainText("下次运行时打开");
 });
 
 for (const gapMs of [5, 150]) {
