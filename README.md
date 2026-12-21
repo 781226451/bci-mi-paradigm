@@ -226,10 +226,11 @@ uv run webgrid --input lsl --input-lsl-stream BcimiVelocity
 ```
 
 - `control_x/control_y`：无量纲控制量，范围 [-1, 1]，`+x` 向右、`+y` 向上；超出范围会被截断，非有限值按无效样本丢弃。速度按 BCI2000 CursorTask 的约定换算：`控制量 / feedback_duration`，即满控制量时光标在 `--input-lsl-feedback-duration`（默认 2 s）内从中心移到窗口边缘，X/Y 两个方向相同；
-- `timestamp`：信息字段，实际按接收时刻打时间戳；
+- 数组中的 `timestamp` 仅供参考。程序使用 LSL 样本时间戳计算控制样本的时间间隔。
 - `button`（可选第 4 通道）：0 = 松开，1/2/3 = 点击，只在上升沿产生一次选择；
-- 最近一次的控制量在每个渲染帧都生效，直到收到新样本（解码器的发送频率低于刷新率时光标也连续移动）；
-- 流中断超过 `--input-lsl-stale-after`（默认 1 s）后状态标 stale，但光标**不会**自动停下，仍按最后的控制量移动。解码器停止时应先发送 `[t, 0, 0]`。
+- 两个有效样本之间，光标沿用上一次的控制量。要让光标保持静止并继续实验，请持续发送零控制量样本（如 `[t, 0, 0]`）。
+- **断流会中止实验。** 如果超过 `--input-lsl-stale-after`（默认 1 秒）没有新的有效控制样本，程序会停止光标运动，将实验标记为 `failed`。启用本地记录时，`events.csv` 会记录 `input_failed` 事件，原因为 `stale`。
+- 如果尚未收到首个有效样本，程序从开始试次评分时起计算等待时间，使用同一超时阈值。读取 LSL 流时报错会立即中止实验，原因为 `read_error`。
 
 | 参数 | 默认 | 说明 |
 | --- | --- | --- |
@@ -237,7 +238,7 @@ uv run webgrid --input lsl --input-lsl-stream BcimiVelocity
 | `--input-lsl-type` | `Control` | 必须匹配的流类型 |
 | `--input-lsl-feedback-duration` | 2.0 | 满控制量时中心到边缘的时间（秒） |
 | `--input-lsl-timeout` | 5 | 名称+类型匹配的总超时（秒） |
-| `--input-lsl-stale-after` | 1.0 | 多久没有样本算 stale |
+| `--input-lsl-stale-after` | 1.0 | 等待首个或下一个有效控制样本的最长时间（秒），超时中止实验 |
 
 最小的发送端（Python，需要 `pylsl`）：
 
@@ -840,7 +841,7 @@ uv run webgrid export --from <快照> --to exported/
 | `--input-lsl-type` | `Control` | 必须匹配的流类型 |
 | `--input-lsl-feedback-duration` | 2.0 | 满控制量时中心到边缘的时间（秒） |
 | `--input-lsl-timeout` | 5 | LSL 名称+类型匹配的总超时（秒） |
-| `--input-lsl-stale-after` | 1.0 | 无样本超时（秒） |
+| `--input-lsl-stale-after` | 1.0 | 有效控制样本超时（秒），超时中止实验 |
 | `--fullscreen` | 开 | 全屏（默认） |
 | `--no-fullscreen` | 关 | 强制窗口模式（调试） |
 | `--window-width/height` | 1280/800 | 窗口尺寸（`--no-fullscreen` 时生效） |
