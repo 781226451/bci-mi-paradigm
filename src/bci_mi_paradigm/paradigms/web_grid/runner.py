@@ -482,8 +482,9 @@ class WebGridApp:
         if not self._pending_target_onset:
             x, y, clicks = self.input.read(now, self.engine.target)
             outcome = self.engine.update(now, x, y, clicks)
+            self._record_outcome(outcome)
             self.session.frame(now, x, y, outcome.clicks)
-            self._handle_outcome(outcome)
+            self._apply_outcome(outcome)
             if self.engine.phase is Phase.DONE:
                 self._end_block(now)
                 self.win.flip()
@@ -501,7 +502,7 @@ class WebGridApp:
         engine = self.engine
         return engine.phase is Phase.ITI and now >= engine.iti_until
 
-    def _handle_outcome(self, outcome: FrameOutcome) -> None:
+    def _record_outcome(self, outcome: FrameOutcome) -> None:
         for click in outcome.discarded_clicks:
             self.reporter.discarded_click(click, target=self.engine.target)
         for click in outcome.clicks:
@@ -525,9 +526,11 @@ class WebGridApp:
                 next_phase=next_phase,
                 block_elapsed=round(self.engine.elapsed(outcome.trial.offset), 2),
             )
-            self.session.reward_trial(
-                outcome.trial.offset, outcome.trial, block=self.block
-            )
+
+    def _apply_outcome(self, outcome: FrameOutcome) -> None:
+        if outcome.trial is not None:
+            in_iti = self.engine.phase is Phase.ITI
+            self.session.reward_trial(outcome.trial.offset, outcome.trial, block=self.block)
             if (
                 self.cfg.iti > 0
                 and in_iti
@@ -549,7 +552,6 @@ class WebGridApp:
         if target is None:
             return
         self.engine.retime_onset(flip_time)
-        self.session.cursor(flip_time, self.input.cursor_px)
         self.monitor.update(
             state={
                 'phase': 'run',
@@ -584,6 +586,7 @@ class WebGridApp:
             target=target,
             cursor_px=self.input.cursor_px,
         )
+        self.session.cursor(flip_time, self.input.cursor_px)
 
     # ------------------------------------------------------------------
     # live monitor

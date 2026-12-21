@@ -354,7 +354,9 @@ Web Grid 会话的 `summary.json` 在 `results.lsl_clock_alignment` 保存首尾
 
 离线切段时，在原始 XDF 时间轴上用 `t_lsl = t_psychopy + psychopy_to_lsl_offset_s` 换算试次边界。偏移量在每次开流时测一次，适用于本机原始时间戳。若读取器已进行跨设备时钟校正，边界和样本需要应用一致的校正。该时间表示实验处理的位置或事件时刻，不代表输入设备硬件的采样时刻。
 
-光标流使用独立的发送线程，最多缓冲 4096 条。队列满或发送失败会报错并中止运行。结束时先排空队列，再提交最终状态。可用 `summary.json` 中的 `results.lsl_cursor.sent` 与 XDF 的光标样本数对照，检查录制是否完整。发送计数表示已交给本机 LSL 的样本数，接收端仍可能因晚订阅或断开而少录。
+光标流使用独立的发送线程，最多缓冲 4096 条。每帧先把已判定的试次和事件写到本地，再提交光标样本。队列满、发送失败或排空超时时，运行以 `failed` 结束，`events.csv` 记录 `lsl_cursor_failed` 和 `run_failed`，本地保留已完成的试次及摘要。
+
+`summary.json` 的 `results.lsl_cursor` 包含入队数 `enqueued`、已交给本机 LSL 的样本数 `sent` 和错误 `error`。可将 `sent` 与 XDF 的光标样本数对照。接收端晚订阅或断开时仍可能少录。
 
 实时监控使用保留一位小数的 `state.cursor`。读取试次终点请使用 `last_trial.end_position`，即使首次收到结果时光标已经移动，也能取得该试次的终点。连续轨迹分析请使用独立的光标流。
 
@@ -733,7 +735,8 @@ data/
 - 多 block：`events.csv` 与 `trials.csv` 都有 `block` 列，`trial_index` 在每个 block 内从 1 开始；`summary.json` 的 `results.blocks` 为每个 block 的结果，顶层为全部 block 合计（web-grid 的 NTPM/BPS 按 block 内时长计算，不含休息；center-out 不计算 BPS）。
 - 流程：开始页 → 倒计时 → block 1 → 空白休息 → 倒计时 → block 2 → …；各 block 目标序列不同但由 `seed` 决定、可复现。
 - 一个 block 内：目标 → 选中/超时 → trial 间休息（`--iti`，空网格）→ 下一个目标；没有额外停留，最后一个 trial 之后不再休息，直接结束 block。`events.csv` 记录 `iti_start`；反应时从目标真正出现（flip）开始计时，不含休息时间。
-- 按 Esc 中止时仍会写出已产生的数据，`summary.json` 中 `aborted` 为 `true`。
+- `summary.json` 的 `results.status` 表示正常结束（`finished`）、按 Esc 或面板中止（`aborted`）、运行失败（`failed`）或键盘中断（`stopped`）。失败原因见 `results.error`。各 block 仍保留 `aborted`。
+- 内置范式在收尾时核对 `results.recording.trials_written` 与 `results.attempts`。`trials_complete` 只表示已写入的试次数与已判定的试次数相符，中止的实验也可能为 `true`。
 - 同一秒内重复启动（或会话标签重复）会自动加 `-2`、`-3` 后缀，会话 ID 同步加后缀，与目录名一致，不覆盖已有数据。
 - `events.csv` 还记录启动过程：`window_opened`（实际窗口尺寸与屏幕）、`startup_failed`（打不开的组件：`window` / `input` / `reward`，以及步骤 ② 的状态流 `lsl_state` 和光标流 `lsl_cursor`）。
 
@@ -921,7 +924,10 @@ src/bci_mi_paradigm/
 │   ├── router.py        # 选策略 + 积分 + 目标注入
 │   └── ...              # base/registry/integrator/mouse/demo/joystick/hall_protocol/lsl
 ├── recording/           # 数据与事件输出（与范式解耦）
+│   ├── coordinator.py   # 两个范式共用的试次发布、奖励记录和会话收尾
 │   ├── recorder.py      # CSV/JSON 写入与启动事件，试次列由范式提供
+│   ├── lsl_cursor.py    # 光标样本队列、发送线程与计数
+│   ├── lsl_state.py     # 周期状态和最终快照
 │   └── lsl.py           # LSL 状态流出口：建 StreamInfo、写 desc（validate_desc/create_desc）、显式关闭 outlet
 ├── reward/              # 奖励子系统：三个角色，互不越界
 │   ├── policy.py        # 何时给：per_hit / ratio / none（返回 RewardDecision）

@@ -73,10 +73,10 @@ def scoring_frame(name, resolved, view, recorder, cursor, backend):
 
 
 @pytest.mark.parametrize("name", ["web_grid", "center_out"])
-@pytest.mark.parametrize("fault", ["drain", "stop", "summary", "none"])
+@pytest.mark.parametrize("fault", ["queue", "mid_block", "drain", "stop", "summary", "none"])
 def test_scored_trial_survives_session_failures(tmp_path, name, fault, request, monkeypatch):
     resolved = make_resolved(
-        name, trials=1, blocks=1, selection="click", seed=7,
+        name, trials=2 if fault == "mid_block" else 1, blocks=1, selection="click", seed=7,
         lsl_state=True, reward="test", reward_magnitude=50.0,
     )
     station = make_station(base=resolved)
@@ -87,7 +87,9 @@ def test_scored_trial_survives_session_failures(tmp_path, name, fault, request, 
     cursor = Mock(stream_name="BcimiCursor", sent=0, consumers=0, error=None)
     cursor.finish.return_value = {"sent": 1, "enqueued": 1}
     cursor.statistics.return_value = {"sent": 0, "enqueued": 1}
-    if fault == "drain":
+    if fault in ("queue", "mid_block"):
+        cursor.frame.side_effect = BufferError("queue full")
+    elif fault == "drain":
         cursor.finish.side_effect = TimeoutError("drain timeout")
     elif fault == "stop":
         cursor.finish.side_effect = lambda: station.stop(run_id) and {"sent": 1}
@@ -106,8 +108,8 @@ def test_scored_trial_survives_session_failures(tmp_path, name, fault, request, 
             with pytest.raises(OSError, match="disk full"):
                 app.run()
             rec.write_summary.assert_called_once()
-        elif fault == "drain":
-            with pytest.raises(TimeoutError, match="drain timeout"):
+        elif fault in ("queue", "mid_block", "drain"):
+            with pytest.raises((BufferError, TimeoutError), match="queue full|drain timeout"):
                 app.run()
         else:
             app.run()
@@ -122,14 +124,15 @@ def test_scored_trial_survives_session_failures(tmp_path, name, fault, request, 
     )["results"]
     assert summary["hits"] == summary["attempts"] == len(rows)
     assert summary["recording"] == {"trials_written": 1, "trials_complete": True}
-    assert summary["blocks_completed"] == 1
-    assert summary["blocks"][0]["session_end"] == pytest.approx(1.2)
+    assert summary["blocks_completed"] == int(fault != "mid_block")
+    if fault != "mid_block":
+        assert summary["blocks"][0]["session_end"] == pytest.approx(1.2)
     status = {"none": "finished", "stop": "aborted"}.get(fault, "failed")
     state.close.assert_called_once()
     final = state.close.call_args.args[0]
     assert summary["status"] == final["status"] == station.snapshot()["outcome"] == status
     assert final["last_trial"]["trial"] == 1 and final["state"]["phase"] == "done"
-    assert backend.requests == 1
+    assert backend.requests == (0 if fault in ("queue", "mid_block") else 1)
     assert final["metrics"]["reward_dispatched"] == summary["reward"]["dispatched"] == backend.requests
     if status == "failed":
         assert summary["error"] == final["error"]

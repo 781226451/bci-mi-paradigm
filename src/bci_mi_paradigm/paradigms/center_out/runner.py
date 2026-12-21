@@ -422,8 +422,9 @@ class CenterOutApp:
             goal = None if self.engine.phase is Phase.ITI else self._goal()
             x, y, clicks = self.input.read(now, goal)
             outcome = self.engine.update(now, x, y, clicks)
+            self._record_outcome(outcome)
             self.session.frame(now, x, y, outcome.clicks)
-            self._handle_outcome(outcome)
+            self._apply_outcome(outcome)
             if self.engine.phase is Phase.DONE:
                 self._end_block(now)
                 self.win.flip()
@@ -433,14 +434,15 @@ class CenterOutApp:
         flipped = self.win.flip()
         flip_time = float(flipped) if flipped is not None else float(core.getTime())
 
-        if self._pending_cue or self._pending_armed:
-            self.session.cursor(flip_time, self.input.cursor_px)
+        record_flip = self._pending_cue or self._pending_armed
         if self._pending_cue:
             self._mark_cue(flip_time)
             self._pending_cue = False
         if self._pending_armed:
             self._mark_armed(flip_time)
             self._pending_armed = False
+        if record_flip:
+            self.session.cursor(flip_time, self.input.cursor_px)
 
     def _goal(self) -> CursorGoal:
         assert self.engine.target is not None
@@ -452,7 +454,7 @@ class CenterOutApp:
         engine = self.engine
         return engine.phase is Phase.ITI and now >= engine.iti_until
 
-    def _handle_outcome(self, outcome: FrameOutcome) -> None:
+    def _record_outcome(self, outcome: FrameOutcome) -> None:
         for click in outcome.discarded_clicks:
             self.reporter.discarded_click(click, target=self.engine.target)
         for click in outcome.clicks:
@@ -466,10 +468,11 @@ class CenterOutApp:
             if self.engine.phase is Phase.DONE:
                 next_phase = "done" if self.block >= self.cfg.blocks else "rest"
             self.reporter.trial(outcome.trial, block=self.block, next_phase=next_phase)
+
+    def _apply_outcome(self, outcome: FrameOutcome) -> None:
+        if outcome.trial is not None:
             self._maybe_recenter(outcome.trial)
-            self.session.reward_trial(
-                outcome.trial.offset, outcome.trial, block=self.block
-            )
+            self.session.reward_trial(outcome.trial.offset, outcome.trial, block=self.block)
             if (
                 self.cfg.iti > 0
                 and self.engine.phase is Phase.ITI
