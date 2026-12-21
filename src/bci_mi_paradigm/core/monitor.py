@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import Any, Protocol
+from typing import Any, Literal, Protocol
+
+RunStatus = Literal["finished", "aborted", "failed", "stopped"]
 
 STREAMS = "streams"
 PARADIGM = "paradigm"
@@ -52,10 +54,12 @@ class SessionMonitor(Protocol):
 
     def set_blocks(self, blocks: list[dict[str, Any]]) -> None: ...
 
+    def resolve_outcome(self, requested: RunStatus) -> RunStatus: ...
+
     def complete(
         self, row: Mapping[str, Any] | None = None, *,
         state: Mapping[str, Any] | None = None, progress: Mapping[str, Any] | None = None,
-        metrics: Mapping[str, Any] | None = None, aborted: bool = False,
+        metrics: Mapping[str, Any] | None = None, status: RunStatus = "finished", error: str | None = None,
     ) -> None: ...
 
 
@@ -72,6 +76,9 @@ class NullMonitor:
 
     def set_blocks(self, blocks: list[dict[str, Any]]) -> None:
         pass
+
+    def resolve_outcome(self, requested: RunStatus) -> RunStatus:
+        return requested
 
     def complete(self, row: Mapping[str, Any] | None = None, **fields: Any) -> None:
         pass

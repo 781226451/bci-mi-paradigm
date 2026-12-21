@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from ..core.config_resolve import ResolvedConfig
-from ..core.monitor import CursorStreamStatus, StateStream
+from ..core.monitor import CursorStreamStatus, RunStatus, StateStream
 from ..recording.stream_meta import STATE_SCHEMA
 from .startup_gate import StartupGate
 
@@ -59,6 +59,7 @@ class RunState:
     blocks: list[dict[str, Any]] = field(default_factory=list)
     publisher: StateStream | None = None
     cursor_status: CursorStreamStatus | None = None
+    pending_outcome: RunStatus | None = None
     outcome: str | None = None
     error: str | None = None
     lsl_error: str | None = None
@@ -132,14 +133,17 @@ class SessionView:
     def set_blocks(self, blocks: list[dict[str, Any]]) -> None:
         self._controller.report(self.run_id, blocks=blocks)
 
+    def resolve_outcome(self, requested: RunStatus) -> RunStatus:
+        return self._controller.resolve_outcome(self.run_id, requested)
+
     def complete(
         self, row: Mapping[str, Any] | None = None, *, state: Mapping[str, Any] | None = None,
         progress: Mapping[str, Any] | None = None, metrics: Mapping[str, Any] | None = None,
-        aborted: bool = False,
+        status: RunStatus = "finished", error: str | None = None,
     ) -> None:
         self._controller.report(
             self.run_id, row=row, state=state, progress=progress, metrics=metrics,
-            outcome="aborted" if aborted else "finished",
+            outcome=status, error=error,
         )
 
     def seal(self, outcome: str, error: str | None = None) -> None:

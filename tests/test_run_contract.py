@@ -79,7 +79,7 @@ class MinimalParadigm:
         self.entered.set()
         assert self.release.wait(5)
         if monitor.stop_requested:
-            return ExperimentResult(aborted=True)
+            return ExperimentResult(status="aborted")
         if self.name == "timed":
             monitor.update(state={"phase": "holding"}, progress={"elapsed_s": 1, "remaining_s": 2})
             monitor.complete(state={"phase": "resting"})
@@ -115,7 +115,7 @@ def test_minimal_paradigm_collects_its_own_metrics(tmp_path, name, state_outlets
     station = Station(base=resolved, families=families)
     try:
         run_id = station.start({}, manual=False)["run_id"]
-        assert not execute(station).aborted
+        assert execute(station).status == "finished"
         snapshot = station.snapshot()
         assert snapshot["run_id"] == run_id
         assert snapshot["status"] == "idle"
@@ -159,7 +159,7 @@ def test_builtin_demo_passes_strict_monitor(tmp_path, monkeypatch, name, state_o
         station.start({}, manual=False)
         result = execute(station)
         snapshot = station.snapshot()
-        assert not result.aborted
+        assert result.status == "finished"
         assert len(snapshot["trials"]) == 1
         assert snapshot["trials"][0]["outcome"] == "hit"
         assert snapshot["metrics"]["hits"] == 1
@@ -224,7 +224,7 @@ def test_duration_only_paradigm_can_be_stopped(tmp_path):
         operator = threading.Thread(target=stop_when_running)
         operator.start()
         try:
-            assert execute(station).aborted
+            assert execute(station).status == "aborted"
             state = station.snapshot()
             assert state["trials"] == state["blocks"] == []
             assert state["runs"][0]["status"] == "aborted"

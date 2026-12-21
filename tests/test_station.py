@@ -838,7 +838,7 @@ def test_stop_request_reaches_the_view(station) -> None:
         for _ in range(500):
             if view.stop_requested:
                 stop_seen.set()
-                return ExperimentResult(aborted=True, duration_s=0.0, metrics={"hits": 0})
+                return ExperimentResult(status="aborted", duration_s=0.0, metrics={"hits": 0})
             time.sleep(0.01)
         return ExperimentResult()
 
@@ -1078,7 +1078,7 @@ def test_done_is_only_ever_in_the_final_sample(station, fake_lsl) -> None:
     observable = ObservableStates(station, run_id)
     view = current_view(station)
     view.update(state={"phase": "run"}, progress={"block": 1, "trials_done": 0})
-    view.complete(state={"phase": "done", "target": None}, aborted=True)
+    view.complete(state={"phase": "done", "target": None}, status="aborted")
     assert [s["state"].get("phase") for s in observable.samples] == ["run"]
     assert publisher.closed and publisher.final["state"]["phase"] == "done"
     assert publisher.final["final"] is True
@@ -1135,7 +1135,7 @@ def test_web_grid_publishes_a_held_last_result_when_the_session_aborts() -> None
     reporter.session_end(4.0, summary, aborted=True, block=1, trials_done=1, block_elapsed=3.0)
     (row,), fields = reporter.monitor.complete.call_args
     assert row["trial"] == 1 and row["offset_s"] == 3.0
-    assert fields["state"]["phase"] == "done" and fields["aborted"] is True
+    assert fields["state"]["phase"] == "done" and fields["status"] == "aborted"
     assert fields["progress"]["trials_done"] == 1 and fields["state"]["target"] is None
     reporter.monitor.update.assert_not_called()
     # Published before the reward backend is drained.

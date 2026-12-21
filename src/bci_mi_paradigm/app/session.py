@@ -168,7 +168,7 @@ def _abort_before(locked: LockedSession, step: str) -> ExperimentResult:
     logger.warning("session aborted before the {} step", step)
     recorder.event("aborted_before_paradigm", recorder.now(), detail={"step": step})
     summary: dict[str, Any] = {
-        "aborted": True,
+        "status": "aborted",
         "aborted_before": step,
         "paradigm": locked.resolved.paradigm.name,
         "subject": locked.config.subject,
@@ -176,7 +176,7 @@ def _abort_before(locked: LockedSession, step: str) -> ExperimentResult:
         "data_dir": str(locked.data_dir),
     }
     recorder.write_summary(summary)
-    return ExperimentResult(aborted=True)
+    return ExperimentResult(status="aborted")
 
 
 def start_session(
@@ -188,7 +188,7 @@ def start_session(
 ) -> ExperimentResult:
     """Run the locked configuration using the handle acquired for this run."""
     if monitor.stop_requested:
-        return ExperimentResult(aborted=True)
+        return ExperimentResult(status="aborted")
     config = resolved.config
     paradigm = resolved.paradigm
 
@@ -198,7 +198,7 @@ def start_session(
     presentation = None
     publisher = None
     transferred = False
-    result = ExperimentResult(aborted=True)
+    result = ExperimentResult(status="aborted")
     try:
         _log_start(resolved, locked.session_id, locked.data_dir, locked.code_version)
         recorder.event("session_locked", recorder.now(), detail={"session_id": locked.session_id})
@@ -257,14 +257,14 @@ def start_session(
         with use_reward_catalog(reward_catalog or get_reward_catalog()):
             result = paradigm.run(config, recorder, **run_options)
         validate_value((dict(result.metrics), result.duration_s))
-        monitor.complete(metrics=result.metrics, aborted=result.aborted)
+        monitor.complete(metrics=result.metrics, status=result.status)
         return result
     except BaseException as exc:
         outcome = "stopped" if isinstance(exc, KeyboardInterrupt) else "failed"
         monitor.seal(outcome, f"{type(exc).__name__}: {exc}")
         raise
     finally:
-        monitor.seal("aborted" if monitor.stop_requested or result.aborted else "finished")
+        monitor.seal(result.status)
         try:
             try:
                 resources.close()

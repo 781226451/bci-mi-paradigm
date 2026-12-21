@@ -86,7 +86,8 @@ class CenterOutParadigm:
             _center_config(config), recorder, monitor=monitor, presentation=presentation,
         )
         return ExperimentResult(
-            aborted=bool(summary.get("aborted", False)), duration_s=summary["duration_s"],
+            status="aborted" if summary.get("aborted") else "finished",
+            duration_s=summary["duration_s"],
             metrics=result_metrics(summary),
         )
 

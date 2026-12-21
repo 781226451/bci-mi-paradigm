@@ -427,7 +427,7 @@ class Reporter:
         if publish_end:
             self.monitor.complete(
                 held, state=state or {"phase": "done", "target": None, "dwell_progress": 0.0},
-                progress=progress, metrics=metrics, aborted=aborted,
+                progress=progress, metrics=metrics, status="aborted" if aborted else "finished",
             )
         elif held is not None:
             self.monitor.add_trial(held, state=state, progress=progress, metrics=metrics)

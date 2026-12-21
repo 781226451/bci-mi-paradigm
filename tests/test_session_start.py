@@ -223,7 +223,7 @@ def test_an_abort_at_a_wait_closes_the_session_without_running(
     paradigm = RecordingParadigm()
     monitor = Monitor(refuse=step)
     summary = run_session(resolved_for(paradigm, tmp_path), monitor)
-    assert summary.aborted is True
+    assert summary.status == "aborted"
     assert "run" not in monitor.steps
     assert ("streams" in monitor.steps) is (step == "paradigm")
     directory = tmp_path / "sub-01" / "ses-S1"
@@ -402,7 +402,7 @@ def test_stream_has_measured_geometry_before_entering_paradigm(tmp_path, monkeyp
         with pytest.raises(RuntimeError, match="窗口尺寸"):
             run_session(resolved, monitor)
     else:
-        assert run_session(resolved, monitor).aborted is (action == "stop")
+        assert run_session(resolved, monitor).status == ("aborted" if action == "stop" else "finished")
     expected = ["open", "hide", "publish", "cursor"]
     if action != "stop":
         expected.append("show")
