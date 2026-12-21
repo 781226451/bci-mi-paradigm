@@ -28,7 +28,7 @@ def stream(
         lines, newest = logs.since(log_seq)
         lsl = snapshot["lsl"]
         sent = lsl["sent"] // max(1, int(lsl["rate"])) if lsl["live"] else lsl["sent"]
-        lsl_key = (sent, lsl["consumers"], lsl["error"])
+        lsl_key = (sent, lsl["consumers"], lsl["error"], lsl.get("cursor"))
         observed = snapshot["version"]
         if version != observed or newest != log_seq or lsl_key != last_lsl:
             log_seq, last_lsl = newest, lsl_key

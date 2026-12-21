@@ -73,6 +73,28 @@ def test_cursor_preserves_subframe_presses_and_drains_final_point(monkeypatch):
     outlet.close.assert_called_once()
 
 
+def test_cursor_tracks_subscribers_before_the_first_frame():
+    outlet = Mock()
+    connected = threading.Event()
+    refreshed = threading.Event()
+    owner = threading.get_ident()
+
+    def consumers():
+        assert threading.get_ident() != owner
+        if not connected.is_set():
+            connected.set()
+            return 1
+        refreshed.set()
+        return 1
+
+    outlet.consumers.side_effect = consumers
+    with publisher(outlet) as stream:
+        assert refreshed.wait(2)
+        assert stream.consumers == 1
+        assert stream.sent == 0
+    assert stream.consumers == 0
+
+
 def test_cursor_full_queue_is_reported_without_overwriting_pending_data():
     started, release = threading.Event(), threading.Event()
     outlet = Mock()

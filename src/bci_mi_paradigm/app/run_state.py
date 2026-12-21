@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from ..core.config_resolve import ResolvedConfig
-from ..core.monitor import StateStream
+from ..core.monitor import CursorStreamStatus, StateStream
 from ..recording.stream_meta import STATE_SCHEMA
 from .startup_gate import StartupGate
 
@@ -58,6 +58,7 @@ class RunState:
     trials: list[dict[str, Any]] = field(default_factory=list)
     blocks: list[dict[str, Any]] = field(default_factory=list)
     publisher: StateStream | None = None
+    cursor_status: CursorStreamStatus | None = None
     outcome: str | None = None
     error: str | None = None
     lsl_error: str | None = None
@@ -105,8 +106,10 @@ class SessionView:
     def enter(self) -> bool:
         return self._controller.enter(self.run_id)
 
-    def streams_opened(self, publisher: StateStream | None) -> bool:
-        return self._controller.streams_opened(self.run_id, publisher)
+    def streams_opened(
+        self, publisher: StateStream | None, cursor: CursorStreamStatus | None = None,
+    ) -> bool:
+        return self._controller.streams_opened(self.run_id, publisher, cursor)
 
     def stream_failed(self, error: str) -> None:
         self._controller.stream_failed(self.run_id, error)

@@ -239,7 +239,7 @@ def start_session(
                 monitor.stream_failed(f"{type(exc).__name__}: {exc}")
                 raise
         with startup_stage(recorder, "lsl_state"):
-            transferred = monitor.streams_opened(publisher)
+            transferred = monitor.streams_opened(publisher, recorder.cursor_stream)
         if not transferred:
             return _abort_before(locked, STREAMS)
         recorder.event("streams_opened", recorder.now(), detail={

@@ -73,7 +73,7 @@ class Monitor:
         self.steps.append(f"wait:{step}")
         return step != self.refuse
 
-    def streams_opened(self, publisher):
+    def streams_opened(self, publisher, cursor=None):
         self.steps.append("streams")
         return True
 
@@ -350,7 +350,8 @@ def test_stream_has_measured_geometry_before_entering_paradigm(tmp_path, monkeyp
             steps.append("cursor closed")
 
     class StartupMonitor(Monitor):
-        def streams_opened(self, publisher):
+        def streams_opened(self, publisher, cursor=None):
+            assert isinstance(cursor, CursorPublisher)
             metadata = publisher.metadata
             assert steps == ["open", "hide", "publish", "cursor"]
             assert metadata["screen_resolution"] == {"width_px": 2880, "height_px": 1800}

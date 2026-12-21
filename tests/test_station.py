@@ -197,12 +197,12 @@ def _post(station, path: str, payload: dict | None = None) -> tuple[int, dict]:
     return status, json.loads(body)
 
 
-def open_test_stream(station, view, resolved=None):
+def open_test_stream(station, view, resolved=None, *, cursor=None):
     config = (resolved or station.draft).config
     publisher = FakePublisher(view.lsl_snapshot, config.lsl_state_stream, config.lsl_state_rate) if config.lsl_state else None
     if publisher is not None:
         publisher.start()
-    assert view.streams_opened(publisher)
+    assert view.streams_opened(publisher, cursor)
     return publisher
 
 
@@ -1494,12 +1494,15 @@ def test_no_opening_state_without_a_state_stream(station) -> None:
 # ---------------------------------------------------------------------------
 def test_the_page_sees_a_recorder_connect_while_step_3_waits(station, fake_lsl) -> None:
     """Nothing else changes at the step-3 gate; the card must still update."""
+    from types import SimpleNamespace
+
     run_id, view = _locked_run(station, lsl_state=True)
     waiter = _Waiter(view, "streams")
     _wait_for(lambda: station.snapshot()["startup"]["await"] == "streams")
     _post(station, "/api/run/streams", {"run_id": station.snapshot()["run_id"]})
     assert waiter.join() is True
-    open_test_stream(station, view)
+    cursor = SimpleNamespace(stream_name="BcimiCursor", sent=0, consumers=0, error=None)
+    open_test_stream(station, view, cursor=cursor)
     waiter = _Waiter(view, "paradigm")
     _wait_for(lambda: station.snapshot()["startup"]["await"] == "paradigm")
     publisher = fake_lsl.instances[0]
@@ -1515,8 +1518,17 @@ def test_the_page_sees_a_recorder_connect_while_step_3_waits(station, fake_lsl) 
 
     _wait_for(lambda: lsl_seen())
     assert lsl_seen()[-1]["consumers"] == 0
+    assert lsl_seen()[-1]["cursor"] == {
+        "stream": "BcimiCursor", "live": True, "sent": 0, "consumers": 0, "error": None,
+    }
+    cursor.consumers = 1
+    _wait_for(lambda: lsl_seen()[-1]["cursor"]["consumers"] == 1, timeout=2)
+    assert lsl_seen()[-1]["consumers"] == 0
     publisher.consumers = 1  # LabRecorder connects; no state change, no log line
     _wait_for(lambda: lsl_seen()[-1]["consumers"] == 1, timeout=2)
+    cursor.consumers = 0
+    _wait_for(lambda: lsl_seen()[-1]["cursor"]["consumers"] == 0, timeout=2)
+    assert lsl_seen()[-1]["consumers"] == 1
     publisher.sent = 25  # 2.5 s of samples at 10 Hz
     _wait_for(lambda: lsl_seen()[-1]["sent"] == 25, timeout=2)
     count = len(messages)

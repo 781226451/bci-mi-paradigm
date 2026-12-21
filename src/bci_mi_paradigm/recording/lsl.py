@@ -158,7 +158,10 @@ class LslCursorOutlet:
         self._outlet.push_sample([x, y], timestamp=timestamp)
 
     def consumers(self) -> int:
-        return int(self._outlet.have_consumers())
+        try:
+            return int(self._outlet.have_consumers())
+        except Exception:  # A failed status query must not interrupt cursor recording.
+            return 0
 
     def close(self) -> None:
         outlet, self._outlet = self._outlet, None

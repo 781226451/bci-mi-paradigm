@@ -10,8 +10,8 @@ PARADIGM = "paradigm"
 STEPS = (STREAMS, PARADIGM)
 
 
-class StateStream(Protocol):
-    """Status and non-blocking close operation handed off to the run controller."""
+class StreamStatus(Protocol):
+    """Read the counters cached by the thread that owns the outlet."""
 
     @property
     def sent(self) -> int: ...
@@ -21,6 +21,15 @@ class StateStream(Protocol):
 
     @property
     def error(self) -> str | None: ...
+
+
+class CursorStreamStatus(StreamStatus, Protocol):
+    @property
+    def stream_name(self) -> str: ...
+
+
+class StateStream(StreamStatus, Protocol):
+    """The run controller also requests the final state snapshot."""
 
     def close(self, final: Mapping[str, Any] | None = None) -> None: ...
 

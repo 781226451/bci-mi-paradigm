@@ -47,6 +47,13 @@ class LslCursorPublisher:
         self._last: tuple[float, float, float] | None = None
         self._worker = threading.Thread(target=self._run, name="bcimi-lsl-cursor", daemon=True)
         self.sent = 0
+        self.consumers = 0
+
+    @property
+    def error(self) -> str | None:
+        if self._failure is None:
+            return None
+        return f"{type(self._failure).__name__}: {self._failure}"
 
     def __enter__(self) -> Self:
         self._worker.start()
@@ -118,9 +125,18 @@ class LslCursorPublisher:
         try:
             outlet = self._factory(self._metadata, self.offset_s, self.source_id)
             self._opened.set()
+            # LabRecorder can subscribe at the startup gate, before the first frame.
+            next_poll = 0.0
             while True:
+                now = time.monotonic()
+                if now >= next_poll:
+                    self.consumers = outlet.consumers()
+                    next_poll = now + 0.25
                 with self._condition:
-                    self._condition.wait_for(lambda: self._queue or self._closing)
+                    if not self._condition.wait_for(
+                        lambda: self._queue or self._closing, timeout=next_poll - now,
+                    ):
+                        continue
                     if not self._queue:
                         break
                     point = self._queue.popleft()
@@ -133,6 +149,7 @@ class LslCursorPublisher:
             self._failure = exc
             logger.exception("BcimiCursor failed after {} samples", self.sent)
         finally:
+            self.consumers = 0
             self._opened.set()
             self._drained.set()
             if outlet is not None:

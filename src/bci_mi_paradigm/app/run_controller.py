@@ -13,7 +13,7 @@ from loguru import logger
 
 from ..core.config_resolve import ResolvedConfig
 from ..core.control import TrialCursor
-from ..core.monitor import STREAMS, STEPS, StateStream
+from ..core.monitor import STREAMS, STEPS, CursorStreamStatus, StateStream
 from ..core.params import plain
 from .draft import ConfigDraft
 from .startup_gate import StartupGate
@@ -174,7 +174,9 @@ class RunController:
             run.gate.confirm(step)
             self._bump()
 
-    def streams_opened(self, run_id: str, publisher: StateStream | None) -> bool:
+    def streams_opened(
+        self, run_id: str, publisher: StateStream | None, cursor: CursorStreamStatus | None = None,
+    ) -> bool:
         with self._cond:
             run = self._active(run_id)
             if not self._can_start(run):
@@ -183,6 +185,7 @@ class RunController:
             if run.gate.streams_open:
                 return False
             run.publisher = publisher
+            run.cursor_status = cursor
             run.gate.streams_open = True
             run.gate.phase = "ready"
             self._bump()
@@ -323,6 +326,7 @@ class RunController:
             startup = run.gate.snapshot() if run else StartupGate(phase="idle").snapshot()
             live = bool(run and run.publisher and active and self._status != "finishing")
             publisher = run.publisher if run else None
+            cursor = run.cursor_status if run else None
             lsl_error = run.lsl_error if run else None
             reward_error = self._reward_error
             snapshot = {
@@ -346,6 +350,13 @@ class RunController:
             "sent": publisher.sent if publisher else 0,
             "consumers": publisher.consumers if publisher and live else 0,
             "error": lsl_error or (publisher.error if publisher else None),
+            "cursor": {
+                "stream": cursor.stream_name,
+                "live": live and cursor.error is None,
+                "sent": cursor.sent,
+                "consumers": cursor.consumers if live and cursor.error is None else 0,
+                "error": cursor.error,
+            } if cursor is not None else None,
         }
         snapshot["reward_device"] = {
             "kind": config.reward, "params": plain(config.device("reward")), "error": reward_error,
