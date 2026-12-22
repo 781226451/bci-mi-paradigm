@@ -2,11 +2,12 @@
 
 import csv
 import json
+import os
 from unittest.mock import Mock
 
 import pytest
 
-from conftest import begin_run, current_view, make_resolved, make_station
+from conftest import begin_run, current_view, finish_run, make_resolved, make_station
 from bci_mi_paradigm.core.monitor import NullMonitor
 from bci_mi_paradigm.paradigms.center_out import runner as center
 from bci_mi_paradigm.paradigms.web_grid import runner as grid
@@ -73,8 +74,8 @@ def scoring_frame(name, resolved, view, recorder, cursor, backend):
 
 
 @pytest.mark.parametrize("name", ["web_grid", "center_out"])
-@pytest.mark.parametrize("fault", ["queue", "mid_block", "drain", "stop", "summary", "none"])
-def test_scored_trial_survives_session_failures(tmp_path, name, fault, request, monkeypatch):
+@pytest.mark.parametrize("fault", ["queue", "mid_block", "drain", "stop", "none"])
+def test_scored_trial_survives_session_failures(tmp_path, name, fault, request):
     resolved = make_resolved(
         name, trials=2 if fault == "mid_block" else 1, blocks=1, selection="click", seed=7,
         lsl_state=True, reward="test", reward_magnitude=50.0,
@@ -103,12 +104,7 @@ def test_scored_trial_survives_session_failures(tmp_path, name, fault, request, 
         trial_fields=resolved.paradigm.trial_fields,
     ) as rec:
         app = scoring_frame(name, resolved, view, rec, cursor, backend)
-        if fault == "summary":
-            monkeypatch.setattr(rec, "write_summary", Mock(side_effect=OSError("disk full")))
-            with pytest.raises(OSError, match="disk full"):
-                app.run()
-            rec.write_summary.assert_called_once()
-        elif fault in ("queue", "mid_block", "drain"):
+        if fault in ("queue", "mid_block", "drain"):
             with pytest.raises((BufferError, TimeoutError), match="queue full|drain timeout"):
                 app.run()
         else:
@@ -119,9 +115,7 @@ def test_scored_trial_survives_session_failures(tmp_path, name, fault, request, 
     with rec.trials_path.open(encoding="utf-8-sig", newline="") as file:
         rows = list(csv.DictReader(file))
     assert len(rows) == 1
-    summary = app.summary if fault == "summary" else json.loads(
-        rec.summary_path.read_text(encoding="utf-8")
-    )["results"]
+    summary = json.loads(rec.summary_path.read_text(encoding="utf-8"))["results"]
     assert summary["hits"] == summary["attempts"] == len(rows)
     assert summary["recording"] == {"trials_written": 1, "trials_complete": True}
     assert summary["blocks_completed"] == int(fault != "mid_block")
@@ -136,10 +130,7 @@ def test_scored_trial_survives_session_failures(tmp_path, name, fault, request, 
     assert final["metrics"]["reward_dispatched"] == summary["reward"]["dispatched"] == backend.requests
     if status == "failed":
         assert summary["error"] == final["error"]
-        if fault == "summary":
-            assert "disk full" in final["error"] and not rec.summary_path.exists()
-        else:
-            assert summary["lsl_cursor"]["error"]
+        assert summary["lsl_cursor"]["error"]
     with rec.events_path.open(encoding="utf-8-sig", newline="") as file:
         rows = list(csv.DictReader(file))
     events = [row["event"] for row in rows]
@@ -151,6 +142,104 @@ def test_scored_trial_survives_session_failures(tmp_path, name, fault, request, 
         assert events.count("hit") == 1
         assert events.count("run_failed") == int(status == "failed")
         assert events[-1] == {"finished": "run_end", "aborted": "abort", "failed": "run_failed"}[status]
+
+
+@pytest.mark.parametrize("name", ["web_grid", "center_out"])
+@pytest.mark.parametrize("fault", [
+    "summary", "before_row", "partial_row", "after_row", "publish", "publish_always", "both",
+])
+def test_result_publication_failure(tmp_path, name, fault, monkeypatch, request):
+    resolved = make_resolved(
+        name, trials=1, blocks=1, selection="click", seed=7, reward="off", lsl_state=True,
+    )
+    station = make_station(base=resolved)
+    request.addfinalizer(station.close)
+    run_id = begin_run(station, resolved)
+    view = current_view(station)
+    state = Mock(sent=0, consumers=0, error=None)
+    cursor = Mock(stream_name="BcimiCursor", sent=0, consumers=0, error=None)
+    cursor.finish.return_value = {"sent": 1, "enqueued": 1}
+    view.session_locked("test", str(tmp_path))
+    assert view.streams_opened(state, cursor) and view.enter()
+    failure = OSError(f"{fault} injection")
+    replace = os.replace
+    writerow = csv.DictWriter.writerow
+    dump = json.dump
+    attempts = []
+
+    def write_event(writer, row):
+        if row.get("event") == "run_end" or (row.get("event") == "session_end" and row["status"] == "finished"):
+            if fault == "before_row":
+                raise failure
+            if fault == "partial_row":
+                # Simulate a short write leaving an unterminated CSV row.
+                with next(tmp_path.glob(".result-*/events.csv")).open("ab") as file:
+                    file.write(b'partial,"run_end')
+                raise failure
+            if fault in ("after_row", "both"):
+                writerow(writer, row)
+                raise failure
+        return writerow(writer, row)
+
+    def write_summary(payload, handle, **kwargs):
+        attempts.append(payload["results"]["status"])
+        if fault == "summary" and len(attempts) == 1:
+            raise failure
+        return dump(payload, handle, **kwargs)
+
+    def publish(source, target):
+        assert not target.exists()
+        if fault == "publish_always" or (fault == "publish" and len(attempts) == 1):
+            raise failure
+        if fault == "both":
+            raise PermissionError("secondary failure")
+        return replace(source, target)
+
+    with SessionRecorder(
+        resolved.config, directory=tmp_path, session_id="test",
+        trial_fields=resolved.paradigm.trial_fields,
+    ) as rec:
+        app = scoring_frame(name, resolved, view, rec, cursor, None)
+        with monkeypatch.context() as patch:
+            patch.setattr(csv.DictWriter, "writerow", write_event)
+            patch.setattr(json, "dump", write_summary)
+            patch.setattr(os, "replace", publish)
+            with pytest.raises(OSError) as raised:
+                app.run()
+        assert raised.value is failure
+        app.close()
+    assert attempts == ["finished", "failed"]
+    error = f"OSError: {failure}"
+    finish_run(station, run_id, "failed", error=error)
+    history = station.snapshot()["runs"][-1]
+    state.close.assert_called_once()
+    cursor.finish.assert_called_once()
+    final = state.close.call_args.args[0]
+    assert history["status"] == final["status"] == app.summary["status"] == "failed"
+    assert history["error"] == final["error"] == app.summary["error"] == error
+    assert final["last_trial"]["trial"] == 1
+    assert app.summary["recording"] == {"trials_written": 1, "trials_complete": True}
+    with rec.trials_path.open(encoding="utf-8-sig", newline="") as file:
+        trial, = csv.DictReader(file)
+        assert trial["outcome"] == "hit"
+
+    assert not list(tmp_path.glob(".result-*"))
+    with rec.events_path.open(encoding="utf-8-sig", newline="") as file:
+        rows = list(csv.DictReader(file))
+    events = [row["event"] for row in rows]
+    assert events.count("trial_end" if name == "web_grid" else "hit") == 1 and "run_end" not in events
+    if fault in ("publish_always", "both"):
+        assert not rec.result_dir.exists()
+        assert rec.events_path == tmp_path / "events.inprogress.csv"
+        assert events[-1] == "block_end"
+    else:
+        terminal = "session_end" if name == "web_grid" else "run_failed"
+        assert events[-1] == terminal and events.count(terminal) == 1
+        if name == "web_grid":
+            assert rows[-1]["status"] == "failed" and json.loads(rows[-1]["detail"])["error"] == error
+        result = json.loads(rec.summary_path.read_text(encoding="utf-8"))["results"]
+        assert result["status"] == "failed" and result["error"] == error
+        assert result["hits"] == result["attempts"] == 1
 
 
 @pytest.mark.parametrize("name", ["web_grid", "center_out"])

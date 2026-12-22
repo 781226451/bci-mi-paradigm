@@ -126,10 +126,10 @@ const statusText = computed(() => {
   if (awaiting.value === "streams") {
     return form.control ? "配置已锁定：确认后点“开启 LSL”" : "配置已锁定：等待操作员开启 LSL";
   }
-  if (station.lsl?.opening) return "正在创建 LSL 状态流和光标流…";
+  if (station.lsl?.opening) return "正在创建 LSL 行为流…";
   if (awaiting.value === "paradigm") {
     if (!form.control) return "等待操作员进入范式";
-    if (station.lsl?.live) return "LSL 已就绪，请确认两条流的录制状态后点“进入范式”";
+    if (station.lsl?.live) return "LSL 已就绪，请确认行为流的录制状态后点“进入范式”";
     // Without the state stream, step 2 was skipped: nothing to check first.
     // (A stream that cannot be created fails the run, so it never waits here.)
     return "配置已锁定：点“进入范式”开始实验";
@@ -269,13 +269,13 @@ onMounted(() => {
           preset="dialog"
           type="warning"
           :mask-closable="false"
-          title="暂无客户端连接状态流"
+          title="暂无客户端连接行为流"
           positive-text="仍要进入"
           negative-text="取消"
           data-confirm="enter"
           @positive-click="enterAnyway"
         >
-          还没有任何 LSL 客户端（如 LabRecorder）连接本次的状态流。仍要进入范式吗？
+          还没有任何 LSL 客户端（如 LabRecorder）连接本次的行为流。仍要进入范式吗？
         </n-modal>
         <span v-if="waitedText" class="waited" data-step="waited">{{ waitedText }}</span>
       </div>

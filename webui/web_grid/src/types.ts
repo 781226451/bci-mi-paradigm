@@ -38,7 +38,6 @@ export interface ExperimentConfigView {
   reward_devices?: Record<string, Record<string, unknown>>;
   lsl_state?: boolean;
   lsl_state_stream?: string;
-  lsl_state_rate?: number;
   [key: string]: unknown;
 }
 

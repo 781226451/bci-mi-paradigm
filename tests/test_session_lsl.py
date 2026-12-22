@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import csv
+import json
 from functools import partial
+from pathlib import Path
 import threading
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 from loguru import logger
 import pytest
@@ -51,13 +54,77 @@ def make_app(tmp_path, paradigm):
     resolved = resolve(
         paradigm, families,
         [Layer("cli", {
-            "dashboard": False, "lsl_state": True, "lsl_state_rate": 50,
+            "dashboard": False, "lsl_state": True,
             "output_dir": str(tmp_path), "session": "same-label",
         }, "test")],
     )
     station = Station(base=resolved, families=families)
     loop = RunLoop(station.controller, lambda run, view: session.start_session(run, view, families=families))
     return station, loop
+
+
+@pytest.mark.parametrize("action", ["cancel_opening", "cancel", "show_failure", "return"])
+def test_web_grid_exits_before_first_flip(tmp_path, monkeypatch, action):
+    paradigm = WebGridParadigm()
+    station, loop = make_app(tmp_path, paradigm)
+    win = Mock(size=(1280, 720))
+    win.winHandle.fullscreen = False
+    monkeypatch.setattr(window, "create_window", lambda config: win)
+    monkeypatch.setattr(window, "screen_resolution", lambda screen: (1280, 720))
+    outlet = Mock(obj=None)
+    outlet.have_consumers.return_value = False
+    def open_outlet(info):
+        if action == "cancel_opening":
+            station.close()
+        return outlet
+
+    monkeypatch.setattr("pylsl.StreamOutlet", open_outlet)
+    wait_step = station.controller.wait_step
+
+    def wait(run_id, step):
+        if step == "paradigm" and action == "cancel":
+            station.stop(run_id)
+        return wait_step(run_id, step)
+
+    monkeypatch.setattr(station.controller, "wait_step", wait)
+
+    def return_result(config, recorder, *, monitor, **kwargs):
+        monitor.complete(metrics={"attempts": 0})
+        return ExperimentResult(metrics={"attempts": 0})
+
+    try:
+        station.start({}, manual=False)
+        if action.startswith("cancel"):
+            assert loop.run_once().status == "aborted"
+        elif action == "return":
+            monkeypatch.setattr(paradigm, "run", return_result)
+            assert loop.run_once().status == "finished"
+        else:
+            win.winHandle.dispatch_events.side_effect = OSError("window unavailable")
+            with pytest.raises(OSError, match="window unavailable"):
+                loop.run_once()
+        samples = [json.loads(call.args[0][0]) for call in outlet.push_sample.call_args_list]
+        expected = ["session_end"] if action.startswith("cancel") else ["session_start", "session_end"]
+        assert [sample["kind"] for sample in samples] == expected
+        end = samples[-1]
+        assert end["final"] and end["frame_count"] == 0
+        assert end["status"] == {"return": "finished", "show_failure": "failed"}.get(action, "aborted")
+        assert end["status"] == station.snapshot()["runs"][-1]["status"]
+        result = Path(station.snapshot()["data_dir"]) / "result"
+        stats = json.loads((result / "summary.json").read_text(encoding="utf-8"))["results"]["lsl_frame"]
+        assert stats["session_start_sent"] is ("session_start" in expected)
+        assert stats["session_end_status"] == "sent" and stats["error"] is None
+        assert stats["enqueued"] == stats["sent"] == len(expected)
+        assert stats["frame_count"] == 0
+        with (result / "events.csv").open(encoding="utf-8-sig", newline="") as file:
+            local = [row for row in csv.DictReader(file) if row["event"] in ("session_start", "session_end")]
+        assert [row["event"] for row in local] == expected
+        for row, sample in zip(local, samples, strict=True):
+            assert row["status"] == sample["status"]
+            assert float(row["time_s"]) == sample["events"][-1]["time_s"]
+        win.flip.assert_not_called()
+    finally:
+        station.close()
 
 
 @pytest.mark.parametrize(
@@ -151,7 +218,7 @@ def test_close_during_outlet_creation_rejects_handoff(tmp_path, monkeypatch):
         assert not paradigm.entered
         snapshot = station.snapshot()
         assert snapshot["run_id"] == run_id and snapshot["runs"][0]["status"] == "aborted"
-        with open(f'{snapshot["data_dir"]}/events.csv', encoding="utf-8-sig", newline="") as handle:
+        with open(f'{snapshot["data_dir"]}/result/events.csv', encoding="utf-8-sig", newline="") as handle:
             assert [row["event"] for row in csv.DictReader(handle)] == [
                 "session_locked", "aborted_before_paradigm", "session_end",
             ]

@@ -215,7 +215,7 @@ sequenceDiagram
     Run->>Run: 打开窗口 / 输入 / 奖励
     Run->>Rec: window_opened，失败时 startup_failed(stage)
     Run->>Rec: 试次与事件
-    Run->>Rec: summary.json（引用快照文件名与 sha256）
+    Run->>Rec: 一次发布 result/events.csv 和 result/summary.json（引用会话根目录的快照）
 ```
 
 ## 6. 面板草稿的生命周期

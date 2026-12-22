@@ -6,6 +6,7 @@ from copy import deepcopy
 import csv
 from dataclasses import dataclass
 import json
+import os
 from pathlib import Path
 import threading
 
@@ -115,13 +116,20 @@ def test_minimal_paradigm_collects_its_own_metrics(tmp_path, name, state_outlets
     station = Station(base=resolved, families=families)
     try:
         run_id = station.start({}, manual=False)["run_id"]
-        assert execute(station).status == "finished"
+        result = execute(station)
+        assert result.status == "finished"
         snapshot = station.snapshot()
         assert snapshot["run_id"] == run_id
         assert snapshot["status"] == "idle"
         assert snapshot["plan"] == snapshot["runs"][0]["plan"] == {}
         assert snapshot["blocks"] == []
         assert snapshot["metrics"] == snapshot["runs"][0]["metrics"]
+        directory = Path(snapshot["data_dir"]) / "result"
+        summary = json.loads((directory / "summary.json").read_text(encoding="utf-8"))["results"]
+        assert summary["status"] == "finished" and summary["metrics"] == result.metrics
+        with (directory / "events.csv").open(encoding="utf-8-sig", newline="") as file:
+            terminal = list(csv.DictReader(file))[-1]
+            assert terminal["event"] == "session_end" and terminal["status"] == "finished"
         outlet, = state_outlets
         assert outlet.closed.is_set()
         final = outlet.samples[-1]
@@ -145,14 +153,67 @@ def test_minimal_paradigm_collects_its_own_metrics(tmp_path, name, state_outlets
         station.close()
 
 
+def test_early_completion_waits_for_local_result(tmp_path, state_outlets, monkeypatch):
+    release = threading.Event()
+    release.set()
+    paradigm = MinimalParadigm("score", threading.Event(), release)
+    families = build_device_families()
+    resolved = resolve(paradigm, families, [
+        Layer("cli", {"output_dir": str(tmp_path), "lsl_state": True}, "test"),
+    ])
+    station = Station(base=resolved, families=families)
+    replace = os.replace
+    attempts = []
+
+    def fail_first_result(source, target):
+        if Path(target).name == "result":
+            assert station.snapshot()["outcome"] is None
+            assert not state_outlets[0].closed.is_set()
+            attempts.append(Path(target))
+            if len(attempts) == 1:
+                raise PermissionError("result unavailable")
+        return replace(source, target)
+
+    try:
+        monkeypatch.setattr(os, "replace", fail_first_result)
+        station.start({}, manual=False)
+        with pytest.raises(PermissionError, match="result unavailable"):
+            execute(station)
+        assert len(attempts) == 2
+        result = json.loads((attempts[-1] / "summary.json").read_text(encoding="utf-8"))["results"]
+        final = state_outlets[0].samples[-1]
+        assert final["final"] and final["last_trial"]["trial_index"] == 1
+        assert final["status"] == station.snapshot()["runs"][-1]["status"] == result["status"] == "failed"
+    finally:
+        station.close()
+
+
 @pytest.mark.parametrize("name", ["web_grid", "center_out"])
 def test_builtin_demo_passes_strict_monitor(tmp_path, monkeypatch, name, state_outlets):
+    from functools import partial
+
+    from bci_mi_paradigm.recording import lsl_frame
+    from conftest import RecordingStateOutlet
+
+    class FrameOutlet(RecordingStateOutlet):
+        def push(self, timestamp, sample):
+            when = sample["flip_s"] if sample["kind"] == "frame" else sample["events"][-1]["time_s"]
+            assert timestamp == when + self.offset_s
+            super().push(sample)
+
+    def create_frame(metadata, offset_s, source_id, *, stream_name):
+        outlet = FrameOutlet(stream_name, metadata, source_id=source_id)
+        outlet.offset_s = offset_s
+        state_outlets.append(outlet)
+        return outlet
+
+    monkeypatch.setattr(lsl_frame, "LslFramePublisher", partial(lsl_frame.LslFramePublisher, outlet_factory=create_frame))
     original = InputReader.start_requested
     monkeypatch.setattr(InputReader, "start_requested", lambda self, now, keys: original(self, now, ["space"]))
     resolved = make_resolved(
         name, input="demo", reward="off", fullscreen=False, trials=1, blocks=1,
         countdown_seconds=0, iti=0, auto_exit=True, output_dir=str(tmp_path),
-        lsl_state=True, lsl_state_rate=50,
+        lsl_state=True,
     )
     station = Station(base=resolved, families=build_device_families())
     try:
@@ -167,19 +228,55 @@ def test_builtin_demo_passes_strict_monitor(tmp_path, monkeypatch, name, state_o
         outlet, = state_outlets
         assert outlet.closed.is_set()
         *periodic, final = outlet.samples
-        assert all(not sample["final"] and sample["state"].get("phase") != "done" for sample in periodic)
+        assert all(not sample["final"] for sample in periodic)
         targets = [sample["state"]["target"] for sample in periodic if sample["state"].get("target")]
         assert targets and all(type(target["index"]) is int for target in targets)
-        assert final["schema"] == "bcimi.state/3" and final["final"]
+        assert final["final"]
+        if name == "web_grid":
+            assert final["schema"] == "bcimi.frame/2"
+            assert periodic[0]["kind"] == "session_start"
+            assert periodic[-1]["state"]["phase"] == "done"
+            assert final["kind"] == "session_end" and final["status"] == "finished"
+            assert final["frame_count"] == len(periodic) - 1
+            summary = Path(snapshot["data_dir"]) / "result" / "summary.json"
+            stats = json.loads(summary.read_text(encoding="utf-8"))["results"]["lsl_frame"]
+            assert stats["enqueued"] == stats["sent"] == len(outlet.samples)
+            assert stats["session_start_sent"] and stats["session_end_status"] == "sent"
+            events = [event for frame in outlet.samples for event in frame["events"]]
+            assert [event["event"] for event in events] == [
+                "session_start", "block_start", "trial_start", "trial_end", "block_end", "session_end",
+            ]
+            assert final["events"] == events[-2:]
+            last = {key: events[3][key] for key in (
+                "block", "trial", "cell", "outcome", "reason", "rt", "end_position", "misclicks", "path_efficiency",
+                "time_s",
+            )}
+            last["offset_s"] = last.pop("time_s")
+            with (Path(snapshot["data_dir"]) / "result" / "events.csv").open(
+                encoding="utf-8-sig", newline="",
+            ) as file:
+                names = {event["event"] for event in events}
+                local = [row for row in csv.DictReader(file) if row["event"] in names]
+            assert [row["event"] for row in local] == [event["event"] for event in events]
+            for row, event in zip(local, events, strict=True):
+                assert float(row["time_s"]) == event["time_s"]
+                for key in ("trial", "block", "cell", "outcome", "status", "reason", "misclicks"):
+                    assert row[key] == str(event.get(key, ""))
+                if "end_position" in event:
+                    assert json.loads(row["end_position"]) == event["end_position"]
+        else:
+            assert all(sample["state"].get("phase") != "done" for sample in periodic)
+            assert final["schema"] == "bcimi.state/3"
+            last = final["last_trial"]
         assert final["state"]["phase"] == "done"
-        assert final["progress"]["trials_done"] == final["last_trial"]["trial"] == 1
+        assert final["progress"]["trials_done"] == last["trial"] == 1
         assert type(final["metrics"]["hits"]) is int and final["metrics"]["hits"] == 1
-        assert final["last_trial"] == snapshot["trials"][0]
+        assert last == snapshot["trials"][0]
         directory = Path(snapshot["data_dir"])
         with (directory / "trials.csv").open(encoding="utf-8-sig", newline="") as file:
             trial, = csv.DictReader(file)
-        assert trial["outcome"] == final["last_trial"]["outcome"]
-        summary = json.loads((directory / "summary.json").read_text(encoding="utf-8"))["results"]
+        assert trial["outcome"] == last["outcome"]
+        summary = json.loads((directory / "result" / "summary.json").read_text(encoding="utf-8"))["results"]
         assert summary["hits"] == final["metrics"]["hits"]
         if name == "center_out":
             assert all(type(target["angle_deg"]) is float for target in targets)

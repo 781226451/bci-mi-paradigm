@@ -67,11 +67,11 @@ button, path_px, straight_px, path_efficiency, dwell
 - `onset_s`：目标出现时间；`armed_s`：光标进入中心、目标激活时间；`rt_s` 从 `armed_s` 起算。
 - `path_px`：从目标激活（`armed_s`，光标进入中心区）到命中的光标路径长度；`straight_px`：从激活点到目标的直线距离；`path_efficiency` 为两者比值（≤1）。回中阶段的移动不计入路径。
 - `target_index` 是环上的目标序号（0 起）；`target_label` 是显示名（`T1` 起）。
-- `events.csv` 记录 `target_onset`、`target_armed`、`click`/`dwell_select`、`recenter`、`hit/timeout`、`iti_start` 等。
+- `result/events.csv` 记录 `target_onset`、`target_armed`、`click`/`dwell_select`、`recenter`、`hit/timeout`、`iti_start` 等。
 
 ## 指标（不计算 BPS）
 
-center-out 是到达任务，不计算信息传输率（BPS）或每目标比特数；`summary.json` 报告：
+Center Out 是到达任务，不计算信息传输率（BPS）或每目标比特数。`result/summary.json` 包含以下指标。
 
 - `attempts` / `hits` / `misclicks` / `timeouts` / `net_targets`
 - `hit_rate`（命中率）、`mean_rt_s` / `median_rt_s`（目标激活到命中的反应时）

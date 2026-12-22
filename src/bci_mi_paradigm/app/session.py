@@ -2,9 +2,9 @@
 
 import platform
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from contextlib import AbstractContextManager, ExitStack
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from importlib.metadata import PackageNotFoundError
 from importlib.metadata import version as package_version
@@ -17,7 +17,7 @@ from ..core.config import BaseConfig
 from ..core.config_io import SESSION_CONFIG_NAME, SESSION_KIND, write_session_config
 from ..core.config_resolve import ResolvedConfig
 from ..core.devices import DeviceFamilies
-from ..core.monitor import PARADIGM, STREAMS
+from ..core.monitor import PARADIGM, STREAMS, RunStatus
 from ..core.paradigm import ExperimentResult
 from ..recording.recorder import SessionRecorder, startup_stage
 from ..reward.sink import RewardCatalog, get_reward_catalog, use_reward_catalog
@@ -28,6 +28,7 @@ from .run_state import SessionView, validate_value
 
 if TYPE_CHECKING:
     from ..presentation.window import PreparedPresentation, PresentationGeometry
+    from ..recording.lsl_frame import LslFramePublisher
 
     _PreparePresentation = Callable[
         [BaseConfig], AbstractContextManager[PreparedPresentation[PresentationGeometry]]
@@ -162,7 +163,7 @@ def lock_session(resolved: ResolvedConfig) -> LockedSession:
         return locked
 
 
-def _abort_before(locked: LockedSession, step: str) -> ExperimentResult:
+def _abort_before(locked: LockedSession, step: str, monitor: "_ParadigmMonitor") -> ExperimentResult:
     """Close a session that was aborted at a startup wait."""
     recorder = locked.recorder
     logger.warning("session aborted before the {} step", step)
@@ -175,9 +176,58 @@ def _abort_before(locked: LockedSession, step: str) -> ExperimentResult:
         "session_id": locked.session_id,
         "data_dir": str(locked.data_dir),
     }
-    recorder.write_summary(summary)
-    recorder.session_end("aborted", metrics={"aborted_before": step})
+    monitor.publish_result(summary, metrics={"aborted_before": step})
     return ExperimentResult(status="aborted")
+
+
+class _ParadigmMonitor:
+    """Coordinate the final monitor update with stream and journal closure."""
+
+    def __init__(self, view: SessionView, recorder: SessionRecorder) -> None:
+        self._view = view
+        self._recorder = recorder
+        self.frames: LslFramePublisher | None = None
+        self.pending: dict[str, Any] = {}
+        self.completed = False
+        self._resolved = False
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._view, name)
+
+    def resolve_outcome(self, requested: RunStatus) -> RunStatus:
+        outcome = self._view.resolve_outcome(requested)
+        self._resolved = True
+        return outcome
+
+    def complete(self, row=None, **fields: Any) -> None:
+        if self.completed:
+            return
+        if not self._recorder.finalized and not (self.frames is not None and self._resolved):
+            # Simple paradigms can finish before returning their ExperimentResult.
+            self.pending = {"row": row, **fields}
+            return
+        # Web Grid queues session_end here, before publishing the local result.
+        self._view.complete(row, **fields)
+        self.completed = True
+
+    def release(self, **fields: Any) -> None:
+        if not self.completed:
+            self._view.complete(**{**self.pending, **fields})
+            self.completed = True
+
+    def publish_result(
+        self, summary: dict[str, Any], *, now: float | None = None,
+        metrics: Mapping[str, Any] | None = None,
+    ) -> None:
+        """Finish runs that exit before or without a SessionCoordinator."""
+        if self.frames is not None:
+            if self._resolved or self.pending:
+                self.release(status=summary["status"], error=summary.get("error"), metrics=metrics)
+            else:
+                # The controller also accepts seal at a startup gate.
+                self._view.seal(summary["status"], summary.get("error"))
+            summary["lsl_frame"] = self.frames.finish_session()
+        self._recorder.publish_result(summary, now=now, metrics=metrics)
 
 
 def start_session(
@@ -195,6 +245,7 @@ def start_session(
 
     locked = lock_session(resolved)
     recorder = locked.recorder
+    run_monitor = _ParadigmMonitor(monitor, recorder)
     resources = ExitStack()
     presentation = None
     publisher = None
@@ -207,10 +258,11 @@ def start_session(
         monitor.session_locked(locked.session_id, str(locked.data_dir))
 
         if not monitor.wait_step(STREAMS):
-            return _abort_before(locked, STREAMS)
+            return _abort_before(locked, STREAMS, run_monitor)
         if config.lsl_state:
             from ..presentation.window import screen_resolution
             from ..recording.lsl_cursor import LslCursorPublisher
+            from ..recording.lsl_frame import LslFramePublisher
             from ..recording.lsl_state import LslStatePublisher
             from ..recording.stream_meta import state_metadata, state_source_id
 
@@ -227,12 +279,19 @@ def start_session(
                         window=presentation.state if presentation is not None else None,
                         layout=presentation.geometry.stream_geometry() if presentation is not None else None,
                     )
-                    publisher = LslStatePublisher(
-                        monitor.lsl_snapshot, config.lsl_state_stream, config.lsl_state_rate,
-                        metadata=metadata, source_id=state_source_id(monitor.run_id),
-                    )
-                    publisher.start()
-                if presentation is not None:
+                    if presentation is not None and paradigm.name == "web_grid":
+                        cursor = resources.enter_context(LslFramePublisher(
+                            metadata, recorder.clock, snapshot=monitor.lsl_snapshot,
+                            stream_name=config.lsl_state_stream, boundaries=recorder.boundaries,
+                        ))
+                        run_monitor.frames = cursor
+                    else:
+                        publisher = LslStatePublisher(
+                            monitor.lsl_snapshot, config.lsl_state_stream, config.lsl_state_rate or BaseConfig.lsl_state_rate,
+                            metadata=metadata, source_id=state_source_id(monitor.run_id),
+                        )
+                        publisher.start()
+                if presentation is not None and publisher is not None:
                     with startup_stage(recorder, "lsl_cursor"):
                         cursor = resources.enter_context(
                             LslCursorPublisher(metadata, recorder.clock)
@@ -243,16 +302,16 @@ def start_session(
         with startup_stage(recorder, "lsl_state"):
             transferred = monitor.streams_opened(publisher, cursor)
         if not transferred:
-            return _abort_before(locked, STREAMS)
+            return _abort_before(locked, STREAMS, run_monitor)
         recorder.event("streams_opened", recorder.now(), detail={
             "state": publisher.stream_name if publisher is not None else None,
-            **({"cursor": cursor.stream_name} if cursor else {}),
+            **({cursor.kind: cursor.stream_name} if cursor else {}),
         })
         if not monitor.wait_step(PARADIGM) or not monitor.enter():
-            return _abort_before(locked, PARADIGM)
+            return _abort_before(locked, PARADIGM, run_monitor)
         if config.structured_events:
             recorder.behavior_event({**recorder.boundaries.event(final=False), "status": "running"})
-        run_options: dict[str, Any] = {"monitor": monitor}
+        run_options: dict[str, Any] = {"monitor": run_monitor}
         if presentation is not None:
             with startup_stage(recorder, "window"):
                 presentation.show()
@@ -261,24 +320,32 @@ def start_session(
         with use_reward_catalog(reward_catalog or get_reward_catalog()):
             result = paradigm.run(config, recorder, **run_options)
         validate_value((dict(result.metrics), result.duration_s))
-        recorder.session_end(result.status, metrics=result.metrics)
-        monitor.complete(metrics=result.metrics, status=result.status)
+        if not recorder.finalized:
+            # A paradigm without a SessionCoordinator can just return its result.
+            result = replace(result, status=run_monitor.resolve_outcome(result.status))
+            run_monitor.publish_result({
+                "status": result.status, "duration_s": result.duration_s,
+                "paradigm": paradigm.name, "metrics": dict(result.metrics),
+                "recording": {"trials_written": recorder.trials_written},
+            }, now=recorder.now(), metrics=result.metrics)
+        run_monitor.release(metrics=result.metrics, status=result.status)
         return result
     except BaseException as exc:
         outcome = "stopped" if isinstance(exc, KeyboardInterrupt) else "failed"
         error = f"{type(exc).__name__}: {exc}"
-        monitor.seal(outcome, error)
-        # Startup can fail before a runner owns the session. Keep any richer
-        # summary written by the runner, even on an exceptional return.
+        # Never replace the runner's result or retry its failed publication.
         with logger.catch(message="could not write the failure summary"):
-            recorder.session_end(outcome, error)
-            if not recorder.summary_path.exists():
-                recorder.write_summary({
+            if not recorder.finalized:
+                run_monitor.publish_result({
                     "status": outcome, "error": error, "paradigm": paradigm.name,
                     "subject": config.subject, "session_id": locked.session_id,
                     "data_dir": str(locked.data_dir),
                     "recording": {"trials_written": recorder.trials_written},
                 })
+        if run_monitor.pending:
+            run_monitor.release(status=outcome, error=error)
+        else:
+            monitor.seal(outcome, error)
         raise
     finally:
         monitor.seal(result.status)

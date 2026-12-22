@@ -3,14 +3,22 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import ClassVar
 
 from ...core.config import BaseConfig
-from ...core.params import CONDITION, EXPERIMENT, Form, param
+from ...core.params import CONDITION, DEVICE, EXPERIMENT, HOST, NON_BLANK, Form, param
 
 
 @dataclass(frozen=True)
 class WebGridConfig(BaseConfig):
     """Grid geometry, trial count and selection rule of the web-grid task."""
+
+    lsl_state_stream: str = param(
+        "BcimiFrame", scope=DEVICE, replay=HOST, pattern=NON_BLANK,
+        form=Form("逐帧行为流名称", "LSL 状态流"), help="LSL frame stream name",
+    )
+    # Flip-driven streams have no configurable polling interval.
+    lsl_state_rate: ClassVar[float] = 0.0
 
     rows: int = param(
         12, scope=EXPERIMENT, replay=CONDITION, min=2, max=40,

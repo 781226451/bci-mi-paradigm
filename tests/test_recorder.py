@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import csv
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -56,7 +57,8 @@ def test_recorder_writes_events_trials_and_summary(tmp_path: Path) -> None:
             dwell=False,
         )
         recorder.trial(trial_row(trial))
-        recorder.write_summary({"hits": 1, "bps": 2.0})
+        recorder.clock = lambda: 3.125
+        recorder.publish_result({"status": "finished", "hits": 1, "bps": 2.0}, now=3.0)
         summary_path = recorder.summary_path
 
     events = _events(recorder)
@@ -64,6 +66,8 @@ def test_recorder_writes_events_trials_and_summary(tmp_path: Path) -> None:
     assert events[0]["trial"] == "1" and float(events[0]["time_s"]) == 1.0
     assert events[0]["cell"] == "r2c3"
     assert events[0]["session_id"] == "test"
+    assert events[-1]["event"] == "session_end" and events[-1]["status"] == "finished"
+    assert float(events[-1]["time_s"]) == 3.125
     with (recorder.dir / "trials.csv").open(encoding="utf-8-sig", newline="") as handle:
         trials = list(csv.DictReader(handle))
     assert trials[0]["outcome"] == "hit"
@@ -89,14 +93,89 @@ def test_duplicate_trial_is_rejected_within_a_block(tmp_path: Path) -> None:
         assert [row["block"] for row in csv.DictReader(file)] == ["1", "2"]
 
 
-def test_invalid_summary_does_not_replace_the_last_valid_file(tmp_path: Path) -> None:
+def test_published_result_is_immutable(tmp_path: Path) -> None:
     with make_recorder(tmp_path) as recorder:
-        path = recorder.write_summary({"hits": 1})
-        before = path.read_bytes()
+        recorder.publish_result({"status": "finished", "hits": 1}, now=2.0)
+        before = recorder.summary_path.read_bytes(), recorder.events_path.read_bytes()
+        recorder.event("late", 3.0)
+        with pytest.raises(RuntimeError, match="closed"):
+            recorder.publish_result({"status": "failed"}, now=3.0)
+        with pytest.raises(FileExistsError):
+            make_recorder(tmp_path)
+        assert (recorder.summary_path.read_bytes(), recorder.events_path.read_bytes()) == before
+
+
+def test_invalid_summary_keeps_journal_without_publishing_success(tmp_path: Path) -> None:
+    with make_recorder(tmp_path) as recorder:
+        recorder.behavior_event({"event": "trial_end", "time_s": 1., "outcome": "hit"})
+        before = recorder.events_path.read_bytes()
         with pytest.raises(ValueError):
-            recorder.write_summary({"hits": float("nan")})
-        assert path.read_bytes() == before
-        assert list(recorder.dir.glob("summary.json*")) == [path]
+            recorder.publish_result({"status": "finished", "hits": float("nan")}, now=2.0)
+        assert not recorder.result_dir.exists()
+        assert recorder.events_path.read_bytes() == before
+        assert not list(recorder.dir.glob(".result-*"))
+
+
+def test_result_files_become_visible_together(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    with make_recorder(tmp_path) as recorder:
+        recorder.event("trial_end", 1.0, detail='中文, "quoted"\nnext line')
+        recorder.trial({"trial_index": 1, "outcome": "hit"})
+        journal = recorder.events_path
+        prefix = journal.read_bytes()
+        trials = recorder.trials_path.read_bytes()
+        replace = os.replace
+        publications = []
+
+        def check_publication(source, target):
+            assert target == recorder.result_dir and not target.exists()
+            assert source.parent == target.parent == recorder.dir
+            assert journal.read_bytes() == prefix
+            assert (source / "events.csv").read_bytes().startswith(prefix)
+            assert {p.name for p in source.iterdir()} == {"summary.json", "events.csv"}
+            publications.append(target)
+            replace(source, target)
+
+        monkeypatch.setattr(os, "replace", check_publication)
+        recorder.publish_result({"status": "finished"}, now=2.0)
+        assert publications == [recorder.dir / "result"]
+        assert not journal.exists()
+        assert recorder.trials_path.read_bytes() == trials
+        assert [row["event"] for row in _events(recorder)] == ["trial_end", "session_end"]
+        assert not list(recorder.dir.glob(".result-*"))
+
+
+@pytest.mark.parametrize("fault", ["rename_report", "cleanup", "external_append"])
+def test_completed_publication_is_final(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str) -> None:
+    with make_recorder(tmp_path) as recorder:
+        recorder.behavior_event({"event": "trial_end", "time_s": 1., "outcome": "hit"})
+        journal = recorder.events_path
+        replace = os.replace
+        unlink = Path.unlink
+
+        def after_replace(source, target):
+            replace(source, target)
+            if fault == "rename_report":
+                raise OSError("rename already performed")
+            if fault == "external_append":
+                with journal.open("ab") as stream:
+                    stream.write(b"external data")
+
+        def fail_cleanup(path, *args, **kwargs):
+            if path == journal and fault == "cleanup":
+                raise PermissionError("journal is open in another program")
+            return unlink(path, *args, **kwargs)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(os, "replace", after_replace)
+            patch.setattr(Path, "unlink", fail_cleanup)
+            recorder.publish_result({"status": "finished"}, now=2.0)
+
+        assert [row["event"] for row in _events(recorder)] == ["trial_end", "session_end"]
+        summary = json.loads(recorder.summary_path.read_text(encoding="utf-8"))["results"]
+        assert summary["status"] == "finished"
+        assert journal.exists() == (fault != "rename_report")
+        if fault == "external_append":
+            assert journal.read_bytes().endswith(b"external data")
 
 
 def test_discarded_click_logs_original_time_and_block_counts(tmp_path: Path) -> None:

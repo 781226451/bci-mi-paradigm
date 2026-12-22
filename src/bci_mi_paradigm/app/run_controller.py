@@ -179,10 +179,13 @@ class RunController:
     ) -> bool:
         with self._cond:
             run = self._active(run_id)
-            if not self._can_start(run):
+            if run is None or run.gate.streams_open:
                 return False
-            assert run is not None
-            if run.gate.streams_open:
+            if not self._can_start(run):
+                # A stop may race with outlet creation. Keep the new Web Grid
+                # outlet reachable for session_end without releasing the gate.
+                if self._status == "stopping" and getattr(cursor, "kind", None) == "frame":
+                    run.cursor_status = cursor
                 return False
             run.publisher = publisher
             run.cursor_status = cursor
@@ -206,6 +209,10 @@ class RunController:
             assert run is not None
             run.gate.clear()
             self._status = "running"
+            # The recorder can subscribe during the startup gate. Announce
+            # entry only once it is released, before any presentation flips.
+            if (frames := run.frame_stream) is not None:
+                frames.session_event(run.sample(self._status, final=False))
             self._bump()
             return True
 
@@ -275,6 +282,14 @@ class RunController:
         self._status = "finishing"
         if run.publisher is not None:
             run.publisher.close(run.sample(outcome, final=True))
+        elif (frames := run.frame_stream) is not None:
+            # This also covers aborts at the startup gate and exceptions
+            # before a runner exists. Never replace an already sealed result.
+            try:
+                frames.session_event(run.sample(outcome, final=True))
+            except Exception as exc:
+                run.lsl_error = f"{type(exc).__name__}: {exc}"
+                logger.exception("could not queue the LSL session_end event")
 
     def seal(self, run_id: str, outcome: str, error: str | None) -> None:
         with self._cond:
@@ -286,7 +301,7 @@ class RunController:
     def lsl_snapshot(self, run_id: str) -> dict[str, Any] | None:
         with self._cond:
             run = self._unsealed(run_id)
-            if run is None or run.publisher is None:
+            if run is None or (run.publisher is None and run.cursor_status is None):
                 return None
             return run.sample(self._status, final=False)
 
@@ -339,9 +354,11 @@ class RunController:
                 offset = min(max(0, trials_from[1]), len(run.trials))
             status = self._status
             startup = run.gate.snapshot() if run else StartupGate(phase="idle").snapshot()
-            live = bool(run and run.publisher and active and self._status != "finishing")
             publisher = run.publisher if run else None
             cursor = run.cursor_status if run else None
+            frame = cursor if publisher is None else None
+            primary = publisher or frame
+            live = bool(primary and active and self._status != "finishing")
             lsl_error = run.lsl_error if run else None
             reward_error = self._reward_error
             snapshot = {
@@ -361,17 +378,18 @@ class RunController:
             "enabled": config.lsl_state, "live": live, "running": active,
             "streams_open": active and startup["streams_open"],
             "opening": active and startup["phase"] == "opening" and status == "starting",
-            "stream": config.lsl_state_stream, "rate": config.lsl_state_rate,
-            "sent": publisher.sent if publisher else 0,
-            "consumers": publisher.consumers if publisher and live else 0,
-            "error": lsl_error or (publisher.error if publisher else None),
+            "stream": frame.stream_name if frame else config.lsl_state_stream,
+            "rate": 0 if frame else config.lsl_state_rate,
+            "sent": primary.sent if primary else 0,
+            "consumers": primary.consumers if primary and live else 0,
+            "error": lsl_error or (primary.error if primary else None),
             "cursor": {
                 "stream": cursor.stream_name,
                 "live": live and cursor.error is None,
                 "sent": cursor.sent,
                 "consumers": cursor.consumers if live and cursor.error is None else 0,
                 "error": cursor.error,
-            } if cursor is not None else None,
+            } if cursor is not None and frame is None else None,
         }
         snapshot["reward_device"] = {
             "kind": config.reward, "params": plain(config.device("reward")), "error": reward_error,

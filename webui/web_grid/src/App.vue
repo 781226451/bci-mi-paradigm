@@ -113,12 +113,11 @@ const info = computed(() => {
     ["Trial 间休息", `${fmt(config.iti)} s`],
     ["Block 间休息", `${fmt(config.block_rest, 1)} s`],
     [
-      "LSL 状态流",
+      "LSL 行为流",
       config.lsl_state
-        ? `${String(config.lsl_state_stream ?? "")} @ ${String(config.lsl_state_rate ?? "")} Hz`
+        ? `${String(config.lsl_state_stream)} · 逐帧`
         : "关闭",
     ],
-    ["LSL 光标流", config.lsl_state ? "BcimiCursor · 逐帧及点击" : "关闭"],
     ["奖励", sessionDevice("reward")],
     ["数据目录", String(station.dataDir ?? "–")],
     ["错误", String(station.runError ?? "–")],

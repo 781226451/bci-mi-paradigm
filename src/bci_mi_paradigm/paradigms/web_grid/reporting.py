@@ -206,7 +206,7 @@ class Reporter:
     ) -> None:
         """Log a finished trial and publish it with the phase that follows.
 
-        ``next_phase`` is ``iti`` (the target stays shown), ``rest`` (the block
+        ``next_phase`` is ``iti`` (the target is hidden), ``rest`` (the block
         is over) or ``done`` (the session is over: the result is held for
         the coordinator to publish with the final sample).
         """

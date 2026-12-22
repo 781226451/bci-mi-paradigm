@@ -66,7 +66,7 @@ test.describe("control panel shell", () => {
     await expect(page.locator(`[data-field=${PARADIGM.intField.name}] input`)).toHaveValue(
       String(PARADIGM.intField.value),
     );
-    for (const name of ["lsl_state", "lsl_state_stream", "lsl_state_rate"]) {
+    for (const name of ["lsl_state", "lsl_state_stream"]) {
       await expect(page.locator(`[data-group="LSL 状态流"] [data-field=${name}]`)).toBeVisible();
     }
 
@@ -490,20 +490,17 @@ test.describe("control panel shell", () => {
     await page.goto("/");
 
     await expect(page.locator("[data-field=lsl_state_stream] input")).toHaveValue("E2EState");
-    await expect(page.locator("[data-field=lsl_state_rate] input")).toHaveValue("25.00");
+    await expect(page.locator("[data-field=lsl_state_rate]")).toHaveCount(0);
     const status = page.locator("[data-lsl=status]");
     const cursor = page.locator("[data-lsl=cursor]");
     await expect(status).toContainText("未启用");
-    await expect(cursor).toContainText("BcimiCursor");
-    await expect(cursor).toContainText("未启用");
-    await expect(page.getByText("空闲时由“LSL 状态流”组", { exact: false })).toBeVisible();
+    await expect(cursor).toHaveCount(0);
+    await expect(page.getByText("Web Grid 每帧发送", { exact: false })).toBeVisible();
 
     await toggle(page, "lsl_state", true);
     await expect(status).toContainText("下次运行时打开");
     await expect(status).toContainText("E2EState");
-    await expect(status).toContainText("25 Hz");
-    await expect(cursor).toContainText("下次运行时打开");
-    await expect(cursor).toContainText("逐帧及点击");
+    await expect(status).toContainText("逐帧");
   });
 
   test("shows the monitoring and hardware cards", async ({ page }) => {

@@ -50,7 +50,7 @@ class RecordingParadigm(WebGridParadigm):
         if self.fail is not None:
             recorder.startup_failed("reward", self.fail)
             raise self.fail
-        recorder.write_summary({"hits": 1})
+        recorder.publish_result({"status": "finished", "hits": 1}, now=recorder.now())
         return ExperimentResult(metrics={"hits": 1})
 
 
@@ -78,6 +78,7 @@ class Monitor:
         return True
 
     def update(self, **fields): ...
+    def resolve_outcome(self, requested): return requested
     def complete(self, row=None, **fields): ...
     def seal(self, outcome, error=None): ...
     def stream_failed(self, error): ...
@@ -151,7 +152,7 @@ def test_snapshot_is_written_before_the_paradigm_runs(tmp_path: Path) -> None:
     assert "dashboard" not in document["config"]
     assert "sources" not in document
     assert not (directory / "config.json").exists()
-    summary_file = json.loads((directory / "summary.json").read_text(encoding="utf-8"))
+    summary_file = json.loads((directory / "result" / "summary.json").read_text(encoding="utf-8"))
     assert summary_file["config_file"] == "session-config.toml"
     assert summary_file["config_sha256"] == read_session_config(
         directory / "session-config.toml"
@@ -188,8 +189,7 @@ def test_a_failed_start_keeps_the_snapshot_and_the_stage(tmp_path: Path) -> None
         run_session(resolved_for(paradigm, tmp_path))
     directory = paradigm.seen["dir"]
     assert (directory / "session-config.toml").exists()
-    with (directory / "events.csv").open(encoding="utf-8-sig", newline="") as handle:
-        events = list(csv.DictReader(handle))
+    events = _events(directory)
     assert events[-2]["event"] == "startup_failed"
     assert json.loads(events[-2]["detail"])["stage"] == "reward"
     assert events[-1]["event"] == "session_end" and events[-1]["status"] == "failed"
@@ -201,7 +201,7 @@ def test_allocation_is_deterministic(tmp_path: Path) -> None:
 
 
 def _events(directory: Path) -> list[dict[str, str]]:
-    with (directory / "events.csv").open(encoding="utf-8-sig", newline="") as handle:
+    with (directory / "result" / "events.csv").open(encoding="utf-8-sig", newline="") as handle:
         return list(csv.DictReader(handle))
 
 
@@ -230,7 +230,7 @@ def test_an_abort_at_a_wait_closes_the_session_without_running(
     assert ("streams" in monitor.steps) is (step == "paradigm")
     directory = tmp_path / "sub-01" / "ses-S1"
     assert (directory / "session-config.toml").exists()
-    results = json.loads((directory / "summary.json").read_text(encoding="utf-8"))["results"]
+    results = json.loads((directory / "result" / "summary.json").read_text(encoding="utf-8"))["results"]
     assert results["aborted_before"] == step
     names = [row["event"] for row in _events(directory)]
     assert names[0] == "session_locked"
@@ -301,7 +301,7 @@ def test_a_state_stream_that_cannot_be_created_fails_the_run(tmp_path: Path, mon
     detail = json.loads(events[-2]["detail"])
     assert detail["stage"] == "lsl_state" and "no network interface" in detail["error"]
     assert "streams_opened" not in [row["event"] for row in events]
-    summary = json.loads((directory / "summary.json").read_text(encoding="utf-8"))["results"]
+    summary = json.loads((directory / "result" / "summary.json").read_text(encoding="utf-8"))["results"]
     assert summary["status"] == "failed" and "no network interface" in summary["error"]
     assert summary["recording"]["trials_written"] == 0
 
@@ -341,8 +341,10 @@ def test_stream_has_measured_geometry_before_entering_paradigm(tmp_path, monkeyp
 
     class CursorPublisher:
         stream_name = "BcimiCursor"
+        kind = "cursor"
 
         def __init__(self, metadata, clock):
+            self.metadata = metadata
             assert metadata["session"]["run_id"] == monitor.run_id
             assert callable(clock)
 
@@ -355,11 +357,25 @@ def test_stream_has_measured_geometry_before_entering_paradigm(tmp_path, monkeyp
         def __exit__(self, *_):
             steps.append("cursor closed")
 
+    class FramePublisher(CursorPublisher):
+        kind = "frame"
+
+        def finish_session(self):
+            return {"session_end_status": "sent", "error": None}
+
+        def __init__(self, metadata, clock, *, snapshot, stream_name, boundaries):
+            super().__init__(metadata, clock)
+            assert callable(snapshot) and stream_name == "BcimiFrame"
+            self.stream_name = stream_name
+
+    opened = ["open", "hide", "cursor"] if name == "web_grid" else ["open", "hide", "publish", "cursor"]
+
     class StartupMonitor(Monitor):
         def streams_opened(self, publisher, cursor=None):
             assert isinstance(cursor, CursorPublisher)
-            metadata = publisher.metadata
-            assert steps == ["open", "hide", "publish", "cursor"]
+            assert (publisher is None) == isinstance(cursor, FramePublisher) == (name == "web_grid")
+            metadata = cursor.metadata
+            assert steps == opened
             assert metadata["screen_resolution"] == {"width_px": 2880, "height_px": 1800}
             assert metadata["window"] == {
                 "width_px": 1440, "height_px": 900, "screen": 0, "fullscreen": True,
@@ -370,7 +386,7 @@ def test_stream_has_measured_geometry_before_entering_paradigm(tmp_path, monkeyp
 
         def wait_step(self, step):
             if step == "paradigm":
-                assert steps == ["open", "hide", "publish", "cursor"]
+                assert steps == opened
                 return action != "stop"
             return True
 
@@ -397,14 +413,16 @@ def test_stream_has_measured_geometry_before_entering_paradigm(tmp_path, monkeyp
     monkeypatch.setattr(window, "screen_resolution", lambda screen: (2880, 1800))
     monkeypatch.setattr("bci_mi_paradigm.recording.lsl_state.LslStatePublisher", Publisher)
     monkeypatch.setattr("bci_mi_paradigm.recording.lsl_cursor.LslCursorPublisher", CursorPublisher)
+    monkeypatch.setattr("bci_mi_paradigm.recording.lsl_frame.LslFramePublisher", FramePublisher)
     monkeypatch.setattr(paradigm, "run", run)
     resolved = resolved_for(paradigm, tmp_path, lsl_state=True)
 
     if action == "cursor_failure":
         with pytest.raises(RuntimeError, match="cursor unavailable"):
             run_session(resolved, monitor)
-        assert steps == ["open", "hide", "publish", "close", "publisher closed"]
-        path = next((tmp_path / "sub-01").glob("*/summary.json"))
+        assert steps == (["open", "hide", "close"] if name == "web_grid" else
+                         ["open", "hide", "publish", "close", "publisher closed"])
+        path = next((tmp_path / "sub-01").glob("*/result/summary.json"))
         summary = json.loads(path.read_text(encoding="utf-8"))["results"]
         assert summary["status"] == "failed" and "cursor unavailable" in summary["error"]
         return
@@ -413,7 +431,7 @@ def test_stream_has_measured_geometry_before_entering_paradigm(tmp_path, monkeyp
             run_session(resolved, monitor)
     else:
         assert run_session(resolved, monitor).status == ("aborted" if action == "stop" else "finished")
-    expected = ["open", "hide", "publish", "cursor"]
+    expected = opened.copy()
     if action != "stop":
         expected.append("show")
     if action == "start":

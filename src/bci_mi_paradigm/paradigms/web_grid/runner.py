@@ -34,7 +34,7 @@ from .paradigm import PARADIGM, grid_layout
 from .renderer import Renderer
 from .reporting import Reporter, result_metrics
 from .scoring import SessionStats, merge_stats
-from .session import FrameOutcome, Phase, SessionEngine, Target
+from .session import FrameOutcome, Phase, SessionEngine, Target, TrialResult
 from .stimuli import Stimuli
 
 if TYPE_CHECKING:
@@ -62,6 +62,7 @@ class WebGridApp:
     """Owns the window, stimuli, input devices and the block/trial flow."""
 
     PUBLISH_INTERVAL = 1 / 30  # live-monitor updates sent at most 30 Hz
+    _publish_frames = False
 
     def __init__(
         self,
@@ -73,6 +74,7 @@ class WebGridApp:
         cursor_stream: LslCursorPublisher | None = None,
     ) -> None:
         self.cfg = config
+        self._publish_frames = getattr(cursor_stream, "kind", None) == "frame"
         self.rec = recorder
         self.monitor = monitor or NullMonitor()
         self.strings = Strings(config.language, WEB_GRID_STRINGS)
@@ -255,7 +257,7 @@ class WebGridApp:
                     self._begin_countdown(now)
                 else:
                     self.renderer.draw_intro()
-                    self.win.flip()
+                    self._flip()
                     continue
 
             if self.state == "countdown":
@@ -269,7 +271,7 @@ class WebGridApp:
                     xy = self.input.hold_center(now)
                     self.session.cursor(now, xy)
                     self.renderer.draw_countdown(now, xy)
-                    self.win.flip()
+                    self._flip()
                     continue
 
             if self.state == "rest":
@@ -279,7 +281,7 @@ class WebGridApp:
                     xy = self.input.poll_cursor(now)
                     self.session.cursor(now, xy)
                     self.renderer.draw_rest()
-                    self.win.flip()
+                    self._flip()
                     continue
 
             if self.state == "run":
@@ -353,8 +355,7 @@ class WebGridApp:
         blocks take the same path, so a block never starts off-centre.
         """
         self.renderer.draw_countdown(now, (0.0, 0.0))
-        flipped = self.win.flip()
-        flip_time = float(flipped) if flipped is not None else None
+        flip_time = self._flip(cursor=(0.0, 0.0))
         if self.input.center_cursor(core.getTime()):
             self._cursor_centered = True
             self._start_countdown(flip_time)
@@ -464,38 +465,58 @@ class WebGridApp:
     # frames
     # ------------------------------------------------------------------
     def _run_frame(self, now: float) -> None:
-        if self.engine.phase is Phase.DONE:
-            self._end_block(now)
-            self.win.flip()
-            return
-
         if self._trial_boundary_reached(now):
             target = self.engine.advance(now, *self.input.cursor_px)
-            if self.engine.phase is Phase.DONE:
-                self._end_block(now)
-                self.win.flip()
-                return
             if target is not None:
                 self._pending_target_onset = True
 
-        if not self._pending_target_onset:
+        trial = None
+        if self.engine.phase is not Phase.DONE and not self._pending_target_onset:
             x, y, clicks = self.input.read(now, self.engine.target)
             outcome = self.engine.update(now, x, y, clicks)
             self._record_outcome(outcome)
             self.session.frame(now, x, y, outcome.clicks)
-            self._apply_outcome(outcome)
-            if self.engine.phase is Phase.DONE:
-                self._end_block(now)
-                self.win.flip()
-                return
+            trial = outcome.trial
 
-        self.renderer.draw_run(now, self.engine, self.input.cursor_px)
+        # Without a frame stream, preserve the original immediate reward timing.
+        if trial is not None and not self._publish_frames:
+            self._reward_trial(trial)
+
+        block_done = self.engine.phase is Phase.DONE
+        if block_done:
+            # The blank transition carries the last trial_end before finalization.
+            if self._publish_frames:
+                self._flip(phase="done" if self.block >= self.cfg.blocks else "rest")
+            else:
+                self.win.flip()
+        else:
+            self.renderer.draw_run(now, self.engine, self.input.cursor_px)
+            self._flip(onset=self._pending_target_onset)
+
+        if trial is not None and self._publish_frames:
+            self._reward_trial(trial)
+        if block_done:
+            self._end_block(now)
+
+    def _flip(
+        self, *, phase: str | None = None, cursor: tuple[float, float] | None = None,
+        onset: bool = False,
+    ) -> float:
         flipped = self.win.flip()
         flip_time = float(flipped) if flipped is not None else float(core.getTime())
-
-        if self._pending_target_onset:
+        if onset:
             self._mark_target_onset(flip_time)
             self._pending_target_onset = False
+        if self._publish_frames:
+            if phase is None:
+                phase = "iti" if self.state == "run" and self.engine.phase is Phase.ITI else self.state
+            self.session.flipped(
+                flip_time, block=self.block, phase=phase, onset=onset,
+                cursor=self.input.cursor_px if cursor is None else cursor,
+                dwell_progress=self.engine.dwell_progress if phase == "run" else 0.0,
+                trials_done=self.engine.stats.attempts,
+            )
+        return flip_time
 
     def _trial_boundary_reached(self, now: float) -> bool:
         engine = self.engine
@@ -526,16 +547,10 @@ class WebGridApp:
                 block_elapsed=round(self.engine.elapsed(outcome.trial.offset), 2),
             )
 
-    def _apply_outcome(self, outcome: FrameOutcome) -> None:
-        if outcome.trial is not None:
-            in_iti = self.engine.phase is Phase.ITI
-            self.session.reward_trial(outcome.trial.offset, outcome.trial, block=self.block)
-            if (
-                self.cfg.iti > 0
-                and in_iti
-                and not self.engine.block_over(outcome.trial.offset)
-            ):
-                self._log_iti_start(outcome.trial.offset)
+    def _reward_trial(self, trial: TrialResult) -> None:
+        self.session.reward_trial(trial.offset, trial, block=self.block)
+        if self.cfg.iti > 0 and self.engine.phase is Phase.ITI and not self.engine.block_over(trial.offset):
+            self._log_iti_start(trial.offset)
 
     def _log_iti_start(self, now: float) -> None:
         logger.debug(

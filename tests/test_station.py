@@ -260,7 +260,7 @@ def test_form_schema_matches_config_fields() -> None:
         assert field["group"]
     for required in (
         "blocks", "trials", "rows", "cols", "iti",
-        "lsl_state", "lsl_state_stream", "lsl_state_rate",
+        "lsl_state", "lsl_state_stream",
     ):
         assert required in names
     titles = [group["title"] for group in schema["groups"]]
@@ -948,12 +948,12 @@ def test_lsl_state_rejects_bad_rate(station) -> None:
 
 
 def test_lsl_state_defaults_come_from_config() -> None:
-    board = make_station(base=make_resolved(lsl_state_stream="MyState", lsl_state_rate=5.0))
+    board = make_station(base=make_resolved(lsl_state_stream="MyFrame"))
     try:
         status = board.snapshot()["lsl"]
         assert status["enabled"] is False and status["live"] is False
-        assert status["stream"] == "MyState"
-        assert status["rate"] == 5.0
+        assert status["stream"] == "MyFrame"
+        assert status["rate"] == 0.0
     finally:
         board.close()
 
@@ -977,7 +977,7 @@ def test_web_grid_publishes_flipped_targets_and_complete_trial_progress(station,
 
     resolved = make_resolved(
         blocks=2, trials=2, countdown_seconds=0.0, iti=0.0,
-        selection="click", reward="off", lsl_state=True, lsl_state_rate=50.0,
+        selection="click", reward="off", lsl_state=True,
     )
     run_id = _fake_run(station, resolved)
     publisher = fake_lsl.instances[-1]
@@ -1067,7 +1067,7 @@ def test_web_grid_publishes_flipped_targets_and_complete_trial_progress(station,
         (s.get("last_trial") or {}).get("block") == 2 and (s.get("last_trial") or {}).get("trial") == 2
         for s in observable.samples
     )
-    assert publisher.rate == 50.0
+    assert publisher.rate == 0.0
     cursor.finish.assert_called_once()
     finish_run(station, run_id, "finished")
 
@@ -1492,10 +1492,13 @@ def test_no_opening_state_without_a_state_stream(station) -> None:
 # ---------------------------------------------------------------------------
 # the page follows the publisher's counts while a startup step waits
 # ---------------------------------------------------------------------------
-def test_the_page_sees_a_recorder_connect_while_step_3_waits(station, fake_lsl) -> None:
+def test_the_page_sees_a_recorder_connect_while_step_3_waits(request, fake_lsl) -> None:
     """Nothing else changes at the step-3 gate; the card must still update."""
     from types import SimpleNamespace
 
+    # Center Out publishes a periodic state stream and an independent cursor.
+    station = make_station("center_out")
+    request.addfinalizer(station.close)
     run_id, view = _locked_run(station, lsl_state=True)
     waiter = _Waiter(view, "streams")
     _wait_for(lambda: station.snapshot()["startup"]["await"] == "streams")

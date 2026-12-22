@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterable
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 from loguru import logger
 
@@ -15,6 +15,7 @@ from .recorder import SessionRecorder
 
 if TYPE_CHECKING:
     from .lsl_cursor import CursorEvent, LslCursorPublisher
+    from .lsl_frame import LslFramePublisher
 
 
 def _describe(exc: BaseException) -> str:
@@ -32,6 +33,10 @@ class SessionCoordinator:
         self.rec = recorder
         self.monitor = monitor
         self._cursor = cursor_stream
+        self._frames = (
+            cast("LslFramePublisher", cursor_stream) if getattr(cursor_stream, "kind", None) == "frame" else None
+        )
+        self._stream_key = "lsl_frame" if self._frames is not None else "lsl_cursor"
         self._cursor_error: str | None = None
         self._held_trial: dict[str, Any] | None = None
         self._final_state: dict[str, Any] = {"phase": "done", "target": None, "dwell_progress": 0.0}
@@ -58,15 +63,19 @@ class SessionCoordinator:
             raise
 
     def publish_event(self, event: dict[str, Any]) -> None:
-        """Record an already timestamped behavioral event exactly once."""
+        """Use the same timestamped event for the journal and the next LSL sample."""
         if self.rec is not None:
             self.rec.behavior_event(event)
+        if self._frames is not None:
+            self._frames.add_event(event)
 
     def publish_trial(
         self, row: dict[str, Any], *, state: dict[str, Any],
         progress: dict[str, Any], metrics: dict[str, Any],
     ) -> None:
         """The reporter has already written the trial and its event locally."""
+        if self._frames is not None:
+            self._frames.update_counts(metrics)
         if state["phase"] == "done":
             # Include the last trial atomically with the final snapshot, even on failure.
             self._held_trial, self._final_state = row, state
@@ -85,6 +94,14 @@ class SessionCoordinator:
         if self._cursor is not None:
             try:
                 self._cursor.frame(now, x, y, clicks)
+            except Exception as exc:
+                self._cursor_error = _describe(exc)
+                raise
+
+    def flipped(self, when: float, **fields: Any) -> None:
+        if self._frames is not None:
+            try:
+                self._frames.flipped(when, **fields)
             except Exception as exc:
                 self._cursor_error = _describe(exc)
                 raise
@@ -168,12 +185,15 @@ class SessionCoordinator:
         error = failure
         if self._cursor is not None:
             try:
-                stats = self._cursor.finish()
+                # Earlier frame failures still affect the experiment outcome.
+                # Keep the outlet open for session_end until rewards settle.
+                stats = self._frames.flush() if self._frames is not None else self._cursor.finish()
             except Exception as exc:
                 self._cursor_error = self._cursor_error or _describe(exc)
                 error = error or exc
                 stats = self._cursor.statistics()
-            summary["lsl_cursor"] = {**stats, "error": self._cursor_error}
+            if self._frames is None:
+                summary[self._stream_key] = {**stats, "error": self._cursor_error}
 
         # Close before taking the final metrics so pending deliveries are included.
         try:
@@ -190,40 +210,47 @@ class SessionCoordinator:
             summary["recording"] = {"trials_written": written, "trials_complete": complete}
             if not complete:
                 error = error or RuntimeError(f"recorded {written} of {summary['attempts']} trials")
+            if self._cursor_error:
+                try:
+                    self.rec.event(f"{self._stream_key}_failed", now, detail={"error": self._cursor_error})
+                except Exception as exc:
+                    logger.exception("could not record the cursor failure")
+                    error = error or exc
 
         if error is not None:
             status = "stopped" if isinstance(error, KeyboardInterrupt) else "failed"
         status = self.monitor.resolve_outcome(status)
         summary["status"] = status
         summary["error"] = _describe(error) if error else None
-        if self.rec is not None:
-            try:
-                self.rec.write_summary(summary)
-            except Exception as exc:
-                logger.exception("could not save the session summary")
-                error = error or exc
-                status = "failed"
-                summary.update(status=status, error=_describe(error))
 
-        # Do not repeat drains or duplicate the terminal event if cleanup fails.
+        def complete() -> None:
+            self.monitor.complete(
+                self._held_trial, state=self._final_state, progress=progress,
+                metrics={**metrics, "duration_s": summary["duration_s"]}, status=status, error=summary["error"],
+            )
+
+        if self._frames is not None:
+            # Complete commits the last trial and queues session_end under
+            # the controller lock. Wait for the worker only after it returns.
+            complete()
+            stats = self._frames.finish_session()
+            summary["lsl_frame"] = {**stats, "error": stats["error"] or self._cursor_error}
+
         self._summary = summary
         if self.rec is not None:
             try:
-                if self._cursor_error:
-                    self.rec.event("lsl_cursor_failed", now, detail={"error": self._cursor_error})
-                if self.config.structured_events:
-                    self.rec.session_end(status, summary["error"], metrics)
-                else:
-                    event = {"finished": "run_end", "failed": "run_failed"}.get(status, "abort")
-                    self.rec.event(event, now, detail={**metrics, "status": status, "error": summary["error"]})
+                self.rec.publish_result(summary, now=now, metrics=metrics)
             except Exception as exc:
-                logger.exception("could not record the terminal event")
+                logger.exception("could not publish the requested session result")
                 error = error or exc
+                if self._frames is not None:
+                    summary["publication_error"] = _describe(exc)
+                else:
+                    status = "failed"
+                    summary.update(status=status, error=_describe(error))
 
-        self.monitor.complete(
-            self._held_trial, state=self._final_state, progress=progress,
-            metrics={**metrics, "duration_s": summary["duration_s"]}, status=status, error=summary["error"],
-        )
+        if self._frames is None:
+            complete()
         # The runner re-raises its own error. Surface any error first seen here.
         if not already_propagating and error is not None:
             raise error

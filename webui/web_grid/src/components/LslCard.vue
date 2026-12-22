@@ -12,11 +12,8 @@ const streams = computed(() => {
   if (!current) return [];
   const enabled = current.running ? current.enabled : Boolean(fieldValue("lsl_state") ?? current.enabled);
   const name = current.running ? current.stream : String(fieldValue("lsl_state_stream") ?? current.stream);
-  const rate = current.running ? current.rate : Number(fieldValue("lsl_state_rate") ?? current.rate);
-  const cursor = current.cursor;
   return [
-    { id: "status", label: "状态流", name, cadence: `${rate} Hz`, source: current },
-    { id: "cursor", label: "光标流", name: cursor?.stream ?? "BcimiCursor", cadence: "逐帧及点击", source: cursor },
+    { id: "status", label: "行为流", name, cadence: "逐帧", source: current },
   ].map(({ id, label, name, cadence, source }) => {
     const live = Boolean(current.running && source?.live);
     let text: string;
@@ -52,10 +49,10 @@ const streams = computed(() => {
       <div v-if="stream.error" class="error" data-lsl="error">{{ stream.error }}</div>
     </div>
     <div v-if="status && !status.running" class="note hint">
-      空闲时由“LSL 状态流”组的“发布 LSL 状态流”同时控制两条流。名称和频率设置仅用于状态流。
+      “发布 LSL 状态流”控制行为流。Web Grid 每帧发送状态、光标和事件。
     </div>
     <div v-else-if="status?.live" class="note hint">
-      请在 LabRecorder 勾选两条流。客户端连接仅表示有订阅，无法确认录制是否开始。
+      请在 LabRecorder 勾选行为流。客户端连接仅表示有订阅，无法确认录制是否开始。
     </div>
   </n-card>
 </template>

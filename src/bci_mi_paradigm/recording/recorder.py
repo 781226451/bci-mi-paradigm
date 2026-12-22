@@ -14,15 +14,18 @@ import csv
 import json
 import math
 import os
+import shutil
 import tempfile
 import threading
 import time
 from collections import Counter
 from collections.abc import Callable, Iterator, Mapping, Sequence
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Self
+
+from loguru import logger
 
 from ..core.clicks import DiscardedClick, DiscardReason, UnresolvedClick
 from ..core.config import BaseConfig
@@ -94,6 +97,22 @@ def _payload_text(payload: object) -> str:
     return json.dumps(payload, ensure_ascii=False, default=str)
 
 
+def _publish_directory(stage: Path, target: Path) -> None:
+    """Rename once, including when a filesystem reports an ambiguous failure."""
+    prepared = stage.stat()
+    try:
+        os.replace(stage, target)
+    except OSError:
+        # An existing path alone does not prove that this result was published.
+        try:
+            published = prepared.st_ino != 0 and os.path.samestat(prepared, target.stat())
+        except OSError:
+            published = False
+        if not published:
+            raise
+        logger.warning("rename reported an error after publishing {}", target)
+
+
 class SessionRecorder:
     """Writes the data files of one session into an allocated directory."""
 
@@ -117,13 +136,17 @@ class SessionRecorder:
         self.dir = Path(directory)
         self.dir.mkdir(parents=True, exist_ok=True)
 
-        self.events_path = self.dir / "events.csv"
+        self.result_dir = self.dir / "result"
+        self.events_path = self.dir / "events.inprogress.csv"
         self.trials_path = self.dir / "trials.csv"
         self.rewards_path = self.dir / "rewards.csv"
         self.reward_delivery_path = self.dir / "reward_delivery.csv"
-        self.summary_path = self.dir / "summary.json"
+        self.summary_path = self.result_dir / "summary.json"
+        self.finalized = False
 
-        self._events_file = self.events_path.open("w", newline="", encoding="utf-8-sig")
+        if self.result_dir.exists():
+            raise FileExistsError(f"session result already exists: {self.result_dir}")
+        self._events_file = self.events_path.open("x", newline="", encoding="utf-8-sig")
         self._trials_file = self.trials_path.open("w", newline="", encoding="utf-8-sig")
         self._rewards_file = self.rewards_path.open(
             "w", newline="", encoding="utf-8-sig"
@@ -156,7 +179,6 @@ class SessionRecorder:
         # recorder itself or by the panel share the time base of the trial events.
         self.clock: Callable[[], float] = time.monotonic
         self.boundaries = SessionBoundaries(self.now)
-        self._session_ended = False
         self.trials_written = 0
         self._trial_keys: set[tuple[int, int]] = set()
         self.closed_utc = ""
@@ -201,22 +223,12 @@ class SessionRecorder:
 
     def behavior_event(self, event: Mapping[str, Any]) -> None:
         with self._lock:
-            if self._closed or self._session_ended:
+            if self._closed:
                 return
             self._events.writerow(event_row(
                 event, subject=self.config.subject, session_id=self.session_id, utc=_utc_now(),
             ))
             self._events_file.flush()
-            if event["event"] == "session_end":
-                self._session_ended = True
-
-    def session_end(
-        self, status: str, error: str | None = None, metrics: Mapping[str, Any] | None = None,
-    ) -> None:
-        if self.config.structured_events:
-            self.behavior_event({
-                **self.boundaries.event(final=True), "status": status, "detail": {**(metrics or {}), "error": error},
-            })
 
     def event(
         self,
@@ -238,34 +250,26 @@ class SessionRecorder:
                 "button": button, "detail": detail,
             })
             return
-        if self._closed:
-            return
-        if isinstance(detail, dict):
-            detail_text = json.dumps(detail, ensure_ascii=False)
-        else:
-            detail_text = detail or ""
         with self._lock:
             if self._closed:
                 return
-            self._events.writerow(
-                {
-                    "subject": self.config.subject,
-                    "session_id": self.session_id,
-                    "utc": _utc_now(),
-                    "monotonic_s": f"{t:.6f}",
-                    "event": name,
-                    "block": self.block,
-                    "target_index": target_index if target_index is not None else "",
-                    "cell": cell.label if cell else "",
-                    "row": cell.row + 1 if cell else "",
-                    "col": cell.col + 1 if cell else "",
-                    "x_norm": f"{x:.6f}" if x is not None else "",
-                    "y_norm": f"{y:.6f}" if y is not None else "",
-                    "button": button if button is not None else "",
-                    "detail": detail_text,
-                }
+            row = self._event_row(name, t, detail)
+            row.update(
+                target_index=target_index, button=button,
+                cell=cell.label if cell else "", row=cell.row + 1 if cell else "",
+                col=cell.col + 1 if cell else "",
+                x_norm=f"{x:.6f}" if x is not None else "",
+                y_norm=f"{y:.6f}" if y is not None else "",
             )
+            self._events.writerow(row)
             self._events_file.flush()
+
+    def _event_row(self, name: str, t: float, detail: dict[str, Any] | str | None) -> dict[str, Any]:
+        return {
+            "subject": self.config.subject, "session_id": self.session_id,
+            "utc": _utc_now(), "monotonic_s": f"{t:.6f}", "event": name, "block": self.block,
+            "detail": json.dumps(detail, ensure_ascii=False) if isinstance(detail, dict) else detail or "",
+        }
 
     def discarded_click(
         self, discarded: DiscardedClick, *, source: str, target_at_read: int | None
@@ -409,42 +413,114 @@ class SessionRecorder:
             self._reward_delivery_file.flush()
             self._pending_reward_blocks.pop(reward_id, None)
 
-    def write_summary(self, summary: dict[str, Any]) -> Path:
-        self.closed_utc = _utc_now()
+    def publish_result(
+        self, summary: Mapping[str, Any], *, now: float | None = None,
+        metrics: Mapping[str, Any] | None = None,
+    ) -> None:
+        """Seal the journals and publish events and summary in one directory rename.
+
+        Web Grid always records the final session outcome, including startup
+        failures and cancellations. Other paradigms supply their own end time.
+        """
+        with self._lock:
+            if self._closed:
+                raise RuntimeError("session recorder is already closed")
+            try:
+                self._close_files()
+                self._publish(summary, now, metrics)
+            except Exception as exc:
+                # Retry from the original journal, never from the possibly
+                # partial terminal event in the abandoned staging directory.
+                error = f"{type(exc).__name__}: {exc}"
+                if "lsl_frame" in summary:
+                    # The experiment outcome is already sealed and may have
+                    # reached LSL. Keep its status and timestamp on retry.
+                    retry = dict(summary, publication_error=error)
+                else:
+                    retry = dict(summary, status="failed", error=summary.get("error") or error)
+                try:
+                    self._publish(retry, now, metrics)
+                except Exception:
+                    logger.exception("could not publish failure result; keeping the event journal")
+                raise
+            finally:
+                self.finalized = True
+
+    def _publish(
+        self, summary: Mapping[str, Any], now: float | None, metrics: Mapping[str, Any] | None,
+    ) -> None:
+        closed_utc = _utc_now()
         payload = {
             "session_id": self.session_id,
             "created_utc": self.start_utc,
-            "closed_utc": self.closed_utc,
+            "closed_utc": closed_utc,
             "config_file": self.config_file,
             "config_sha256": self.config_sha256,
             "results": summary,
         }
-        self._write_json(self.summary_path, payload)
-        return self.summary_path
-
-    def _write_json(self, path: Path, payload: dict[str, Any]) -> None:
-        # Write alongside the destination so replacement stays on one filesystem.
-        tmp = tempfile.NamedTemporaryFile(
-            mode="w", encoding="utf-8", dir=path.parent, prefix=path.name, delete=False,
-        )
+        journal = self.events_path
+        stage = Path(tempfile.mkdtemp(dir=self.dir, prefix=".result-"))
+        events = stage / "events.csv"
+        document = stage / "summary.json"
         try:
-            with tmp:
-                json.dump(payload, tmp, ensure_ascii=False, indent=2, allow_nan=False)
-                tmp.flush()
-                os.fsync(tmp.fileno())
-            os.replace(tmp.name, path)
-        finally:
-            Path(tmp.name).unlink(missing_ok=True)
+            with document.open("x", encoding="utf-8") as handle:
+                json.dump(payload, handle, ensure_ascii=False, indent=2, allow_nan=False)
+                handle.flush()
+                os.fsync(handle.fileno())
+            original = journal.stat()
+            shutil.copyfile(journal, events)
+            if events.stat().st_size != original.st_size:
+                raise OSError("event journal changed or was incompletely copied")
+            with events.open("a", encoding="utf-8", newline="") as handle:
+                writer = csv.DictWriter(handle, fieldnames=self.event_fields)
+                if self.config.structured_events:
+                    terminal = {
+                        **self.boundaries.event(final=True), "status": summary["status"],
+                        "detail": {**(metrics or {}), "error": summary.get("error")},
+                    }
+                    writer.writerow(event_row(
+                        terminal, subject=self.config.subject, session_id=self.session_id, utc=_utc_now(),
+                    ))
+                elif now is not None:
+                    status = summary["status"]
+                    event = {"finished": "run_end", "failed": "run_failed"}.get(status, "abort")
+                    detail = {**(metrics or {}), "status": status, "error": summary.get("error")}
+                    writer.writerow(self._event_row(event, now, detail))
+                handle.flush()
+                os.fsync(handle.fileno())
+            # Both files are closed before renaming, including on Windows.
+            _publish_directory(stage, self.result_dir)
+        except BaseException:
+            try:
+                events.unlink(missing_ok=True)
+                document.unlink(missing_ok=True)
+                stage.rmdir()
+            except OSError:
+                logger.exception("could not remove unpublished result {}", stage)
+            raise
+
+        self.closed_utc = closed_utc
+        self.events_path = self.result_dir / "events.csv"
+        try:
+            current = journal.stat()
+            if (os.path.samestat(original, current) and original.st_size == current.st_size
+                    and original.st_mtime_ns == current.st_mtime_ns):
+                journal.unlink()
+            else:
+                logger.warning("keeping externally modified event journal {}", journal)
+        except OSError:
+            logger.warning("result published, but could not remove {}", journal)
+
+    def _close_files(self) -> None:
+        self._closed = True
+        with ExitStack() as stack:
+            for handle in (self._events_file, self._trials_file, self._rewards_file, self._reward_delivery_file):
+                stack.callback(handle.close)
 
     def close(self) -> None:
         with self._lock:
-            if self._closed:
-                return
-            self._closed = True
-            self._events_file.close()
-            self._trials_file.close()
-            self._rewards_file.close()
-            self._reward_delivery_file.close()
+            if not self._closed:
+                self._close_files()
 
     def __enter__(self) -> Self:
         return self

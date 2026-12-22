@@ -1,4 +1,4 @@
-"""LSL outlets for state snapshots and cursor positions.
+"""LSL outlets for frames, state snapshots and cursor positions.
 
 liblsl's log settings (``lsl_api.cfg``, only errors reach the console) must be
 in place before ``pylsl`` is first imported; the package root
@@ -22,7 +22,7 @@ from loguru import logger
 _LIB_MODULE = getattr(pylsl, "lib", None)  # pylsl.lib, which holds the CDLL as .lib
 _LIB = getattr(_LIB_MODULE, "lib", None)
 
-__all__ = ["LslCursorOutlet", "LslStateOutlet", "create_desc", "pylsl", "validate_desc"]
+__all__ = ["LslCursorOutlet", "LslFrameOutlet", "LslStateOutlet", "create_desc", "pylsl", "validate_desc"]
 
 # Element names written from parameter names and paradigm extras.
 _NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_.-]*")
@@ -138,7 +138,22 @@ def _info(stream_name: str, stream_type: str, fmt: str, source_id: str, channels
     return info
 
 
-class LslCursorOutlet:
+class _TimestampedOutlet:
+    _outlet: Any
+
+    def consumers(self) -> int:
+        try:
+            return int(self._outlet.have_consumers())
+        except Exception:  # A failed status query must not interrupt recording.
+            return 0
+
+    def close(self) -> None:
+        outlet, self._outlet = self._outlet, None
+        if outlet is not None:
+            _destroy_outlet(outlet)
+
+
+class LslCursorOutlet(_TimestampedOutlet):
     """One irregular, timestamped pair of window pixels per cursor update."""
 
     def __init__(self, metadata: Mapping[str, Any], offset_s: float, source_id: str) -> None:
@@ -157,16 +172,22 @@ class LslCursorOutlet:
     def push(self, timestamp: float, x: float, y: float) -> None:
         self._outlet.push_sample([x, y], timestamp=timestamp)
 
-    def consumers(self) -> int:
-        try:
-            return int(self._outlet.have_consumers())
-        except Exception:  # A failed status query must not interrupt cursor recording.
-            return 0
 
-    def close(self) -> None:
-        outlet, self._outlet = self._outlet, None
-        if outlet is not None:
-            _destroy_outlet(outlet)
+class LslFrameOutlet(_TimestampedOutlet):
+    """Timestamped Web Grid frame and session records on one JSON channel."""
+
+    def __init__(
+        self, metadata: Mapping[str, Any], offset_s: float, source_id: str, *, stream_name: str,
+    ) -> None:
+        info = _info(stream_name, "BciMiFrame", "string", source_id)
+        desc = info.desc()
+        create_desc(desc, metadata)
+        desc.append_child_value("psychopy_to_lsl_offset_s", str(offset_s))
+        self._outlet = pylsl.StreamOutlet(info)
+
+    def push(self, timestamp: float, payload: dict[str, Any]) -> None:
+        data = json.dumps(payload, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+        self._outlet.push_sample([data], timestamp=timestamp)
 
 
 class LslStateOutlet:

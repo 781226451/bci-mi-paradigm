@@ -176,9 +176,8 @@ test("the LSL state stream opens on 开启 LSL, before the paradigm, and an abor
   const cursor = page.locator("[data-lsl=cursor]");
   await expect(state).toContainText("E2EState");
   await expect(state).toContainText("发布中");
-  await expect(cursor).toContainText("BcimiCursor");
-  await expect(cursor).toContainText("发布中");
-  await expect(cursor).toContainText("已推送 0 条");
+  await expect(cursor).toHaveCount(0);
+  await expect(state).toContainText("逐帧");
   await expect(page.locator(".n-tag", { hasText: "LSL 已就绪" })).toBeVisible();
   const card = page.locator(".n-card", { hasText: "LSL 数据流" });
   await expect(card.getByRole("button")).toHaveCount(0);
@@ -189,7 +188,7 @@ test("the LSL state stream opens on 开启 LSL, before the paradigm, and an abor
   const history = page.locator(".n-card", { hasText: "历史运行" });
   await expect(history.locator("table tbody tr").first()).toContainText("中止");
   await expect(state).toContainText("下次运行时打开");
-  await expect(cursor).toContainText("下次运行时打开");
+  await expect(cursor).toHaveCount(0);
 });
 
 for (const gapMs of [5, 150]) {
@@ -215,7 +214,7 @@ for (const gapMs of [5, 150]) {
   await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
 
   const startup = async () => (await (await request.get("/api/state")).json()).startup;
-  const confirm = page.getByText("暂无客户端连接状态流");
+  const confirm = page.getByText("暂无客户端连接行为流");
   const enter = page.getByRole("button", { name: "进入范式" });
   await expect.poll(async () => (await startup()).await).toBe("paradigm"); // step 2 passed once
   await expect(enter).toBeVisible();
@@ -308,7 +307,7 @@ test("中止 stays in place while the startup step buttons come and go", async (
 
   // Step 3: entering removes the step button for the rest of the run.
   await enter.click();
-  await expect(page.getByText("暂无客户端连接状态流")).toBeVisible();
+  await expect(page.getByText("暂无客户端连接行为流")).toBeVisible();
   sampling = watchStop("enter gone");
   await page.getByRole("button", { name: "仍要进入" }).click();
   expect(await sampling).toEqual([left]);
@@ -336,7 +335,7 @@ test("a double click on 进入范式 with no LSL client keeps the confirmation o
   await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
   await page.waitForTimeout(150);
   await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
-  const confirm = page.getByText("暂无客户端连接状态流");
+  const confirm = page.getByText("暂无客户端连接行为流");
   await page.waitForTimeout(400);
   await expect(confirm).toBeVisible();
   const startup = async () => (await (await request.get("/api/state")).json()).startup;

@@ -7,10 +7,10 @@ import threading
 import time
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 from ..core.config_resolve import ResolvedConfig
-from ..core.monitor import CursorStreamStatus, RunStatus, StateStream
+from ..core.monitor import CursorStreamStatus, FrameStream, RunStatus, StateStream
 from ..recording.stream_meta import STATE_SCHEMA
 from .startup_gate import StartupGate
 
@@ -63,6 +63,12 @@ class RunState:
     outcome: str | None = None
     error: str | None = None
     lsl_error: str | None = None
+
+    @property
+    def frame_stream(self) -> FrameStream | None:
+        if getattr(self.cursor_status, "kind", None) == "frame":
+            return cast(FrameStream, self.cursor_status)
+        return None
 
     def dynamic(self) -> dict[str, Any]:
         return {

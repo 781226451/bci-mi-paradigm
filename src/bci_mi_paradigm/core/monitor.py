@@ -30,6 +30,12 @@ class CursorStreamStatus(StreamStatus, Protocol):
     def stream_name(self) -> str: ...
 
 
+class FrameStream(CursorStreamStatus, Protocol):
+    """Queue a session boundary without performing I/O under the controller lock."""
+
+    def session_event(self, sample: dict[str, Any]) -> None: ...
+
+
 class StateStream(StreamStatus, Protocol):
     """The run controller also requests the final state snapshot."""
 

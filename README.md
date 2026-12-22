@@ -73,7 +73,7 @@ uv run webgrid --input lsl --input-lsl-stream BcimiVelocity
 | 步骤 | 面板按钮 | 做了什么 |
 | --- | --- | --- |
 | ① 锁定配置 | “启动实验” | git 检查 → 分配 session_id 和目录 → 写 `session-config.toml` → 打开数据文件。此后本次运行的配置不再改变 |
-| ② 开启 LSL | “开启 LSL” | 准备并隐藏实验窗口，创建状态流与光标流。两条流共享本次运行标识和窗口坐标信息。面板分别显示状态流与光标流的客户端连接状态 |
+| ② 开启 LSL | “开启 LSL” | 准备并隐藏实验窗口。Web Grid 创建一条逐帧行为流，Center-Out 创建状态流和光标流。面板显示客户端连接状态 |
 | ③ 进入范式 | “进入范式” | 显示已准备好的窗口，或在未启用 LSL 时打开窗口。开始页上点击或按空格后进入倒计时。开了状态流却还没有任何客户端连接时，先弹出确认框（“暂无客户端连接状态流”），点“仍要进入”才继续 |
 
 - 没有勾选“发布 LSL 状态流”（`--lsl-state`）时，没有要开的流，步骤 ② 自动跳过，只需要点“进入范式”。
@@ -82,7 +82,7 @@ uv run webgrid --input lsl --input-lsl-stream BcimiVelocity
   - 点“启动实验”时先检查这次运行的 metadata，不合规就直接拒绝启动，不创建会话目录（见下文“流 metadata”）；
   - 步骤 ② 准备窗口或创建任一流失败时，运行结束并关闭已创建的资源。`events.csv` 的 `startup_failed` 事件会标明失败阶段（`window`、`lsl_state` 或 `lsl_cursor`）。
 - 等待期间按钮旁显示已等待的时长，不会超时；“中止”随时有效。在步骤 ②、③ 之前中止时，会话照常收尾：`summary.json` 里 `aborted_before` 记下停在哪一步，`events.csv` 记录 `aborted_before_paradigm`。
-- `events.csv` 依次记录 `session_locked`、`streams_opened`（记录开启的状态流与光标流名称）、`paradigm_entered`，用来审计每一步的时刻。
+- `events.csv` 依次记录 `session_locked`、`streams_opened`（记录本次开启的流名）、`paradigm_entered`，用来审计每一步的时刻。
 - 所有确认都在全屏窗口打开之前完成，单显示器也能操作面板。
 - `--run-now` 由命令行直接启动，以及不带面板的运行（`--no-dashboard`），三步自动连续执行。
 
@@ -256,13 +256,27 @@ while True:
 
 `input=lsl` 时如果启动阶段找不到流，会直接报“no LSL control stream matched …”，不会带着空输入开始实验。
 
-## LSL 状态流与光标流（在网页上启动）
+## LSL 行为数据录制
 
-Web Grid 与 Center-Out 在开启 LSL 时同时创建状态流和光标流。状态流定时推送阶段、目标、试次进度和计分。光标流按实验帧记录轨迹，独立于面板和状态流的刷新频率。逐个事件的实验时间保存在 `events.csv` 中。
+### Web Grid 逐帧行为流
 
-1. 在参数表的“LSL 状态流”分组里勾选“发布 LSL 状态流”，确认流名（默认 `BcimiState`）和频率（默认 10 Hz）；也可以用 `--lsl-state` 及配置文件中的 `lsl_state` / `lsl_state_stream` / `lsl_state_rate` 设置；
-2. 这三个值和其他参数一样写入本次会话的 `session-config.toml`；
-3. 状态流在步骤 ②（“开启 LSL”）按本次锁定的配置打开，运行中不能开关：要改，请中止后修改表单再启动。“LSL 数据流”卡片分别显示状态流和光标流的名称、发布状态、已推送条数及客户端连接状态。
+在“LSL 状态流”分组勾选“发布 LSL 状态流”，或运行 `uv run webgrid --lsl-state`。点击“开启 LSL”后，在 LabRecorder 勾选 **BcimiFrame** 和所需的神经数据流，开始录制后再点“进入范式”。客户端连接状态无法证明录制已经开始。
+
+- 默认流名为 `BcimiFrame`，可用 `lsl_state_stream` 修改。类型固定为 `BciMiFrame`，源标识为 `bcimi-frame-<run_id>`。流头和样本的 schema 均为 `bcimi.frame/2`。单通道 JSON 字符串，标称频率 0 Hz。请从 Web Grid 配置中删除 `lsl_state_rate`。
+- 读端先检查 `kind`。进入范式时，第一条消息为 `session_start`，随后每次翻帧发送一条 `frame`，运行结果确定后发送一条 `session_end`。会话消息的 `events` 数组以同名事件结尾，`cursor_samples` 为空，无 `frame_index` 和 `flip_s`。结束时尚未随帧发送的事件（例如最后的 `block_end`）排在 `session_end` 前面。
+- 显示帧的 `frame_index` 从 0 递增。LSL 时间戳等于 PsychoPy 的 `flip_s`（会话消息用事件的 `time_s`）加流头 `desc/psychopy_to_lsl_offset_s`。独立线程负责序列化和发送，队列上限为 4096 条。
+- 摘要的 `results.lsl_frame` 记录发送线程结束或等待超时时的统计。`frame_count` 只计显示帧，`enqueued` 和 `sent` 分别统计入队和本机推送成功的消息，均包括会话消息。正常完整运行时两者都等于 `frame_count + 2`。
+- `session_start_sent` 表示开始消息是否已成功推送。`session_end_status` 为 `sent`（本机推送成功）、`failed`（未能入队或推送失败）或 `unknown`（等待超时，仍无法确定推送结果）。传输异常写入 `results.lsl_frame.error`。推送成功后若关闭发送端出错，状态仍为 `sent`。结束消息发送失败不会改写已确定的实验状态。
+- `state` 包含阶段、目标、光标和驻留进度，`progress` 和 `metrics` 记录进度和计分。坐标单位为窗口像素，原点在窗口中心，向右、向上为正。连续轨迹使用 `cursor_samples`，每个点为 `[t_lsl, x_px, y_px]`。未采样时数组为空，同一帧可包含按下时的位置和随后的光标位置。
+- 会话、区块和试次的开始与结束事件和 `result/events.csv` 共用事件名和 `time_s`。按顺序遍历 `events`，按运行、`block` 和 `trial` 配对 `trial_start` 和 `trial_end`。用事件的 `time_s` 加流头偏移量换算到 LSL 时间。点击和驻留达标可能早于携带该事件的翻帧。试次结束事件还包含 `outcome`、`reason`、`rt`、`misclicks` 和 `end_position`。
+- 启用行为流时，Web Grid 先翻帧，等待发送线程将含 `trial_end` 的帧交给本机 LSL，再执行奖励策略。普通帧继续异步发送。本机 `push_sample()` 成功返回不保证 LabRecorder 已写入 XDF。发送失败或等待超过 2 秒时，本次运行按失败收尾，该试次不触发奖励。关闭行为流时保持原来的即时奖励时序。
+- 含 `trial_end` 的帧中的奖励计数尚未包含本次奖励。`rewards.csv` 的 `monotonic_s` 记录触发奖励的试次结束时刻，实际发放还需等待翻帧、发送和设备处理。
+- 只有 `session_end` 携带 `final=true`。该消息包含 `frame_count`、`status`、`error` 和结算后的 `metrics`（含奖励统计）。正常完成为 `finished`，实验中按 Esc、面板中止、关闭实验站为 `aborted`，键盘中断为 `stopped`，程序异常为 `failed`。已开流但进入范式前取消时仅发送 `session_end`。退出已完成的结束页不会再次发送。
+- 若进程被强杀、发送端故障或接收端断开，结束消息可能缺失。最终结果以 `result/summary.json` 为准。
+
+### Center-Out 状态流与光标流
+
+Center-Out 使用定时状态流 `BcimiState` 和独立的光标流 `BcimiCursor`。下列生命周期和定时快照说明适用于 Center-Out。
 
 **生命周期：流只在实验运行期间存在，范式一结束立即关闭。**
 
@@ -284,7 +298,7 @@ Web Grid 与 Center-Out 在开启 LSL 时同时创建状态流和光标流。状
 > - **原因**：liblsl 异步发送，`push_sample` 只是把数据放进发送队列；outlet 没有“等发送完毕”的接口，销毁 outlet 时还没发出的数据会被丢弃。在本机实测推送后立即关流，最后一条样本丢失 4/10～10/10。
 > - **现在的处理**：推送最后一条样本后，如果有客户端连接，发布线程等待 `FINAL_LINGER_S`（0.3 s，`recording/lsl_state.py`）再关流。本机实测等待 0.05 s 起即 10/10 送达，0.3 s 留了余量。这是经验值：录制软件在另一台机器上、网络较慢时仍可能丢失。
 > - **为什么不能彻底解决**：liblsl 的同步模式（`transp_sync_blocking`，推送返回时数据已写入每个客户端的连接）只支持定长格式；状态流是变长的 `string`（JSON），创建同步 outlet 会失败。
-> - **客户端应当**：把“流结束”本身也当作运行结束的信号（`pull_sample` 返回 `None` 或抛出 `LostError`），不要只等 `final=true`。运行结束的准确时刻以会话目录的 `events.csv` 为准。
+> - 客户端也应将流结束（`pull_sample` 返回 `None` 或抛出 `LostError`）作为运行结束的信号，避免一直等待 `final=true`。运行结束的准确时刻以会话目录下的 `result/events.csv` 为准。
 
 ⚠️ 如果同时用 LabRecorder 记录这个流，流消失会被视为该流结束（对应记录文件收尾）。需要跨多次运行连续记录时，请只录 EEG 的流，每次运行再单独录状态流。
 
@@ -292,10 +306,10 @@ Web Grid 与 Center-Out 在开启 LSL 时同时创建状态流和光标流。状
 
 ```powershell
 uv run webgrid --lsl-state
-uv run webgrid --no-dashboard --lsl-state --lsl-state-stream MyRig --lsl-state-rate 20
+uv run webgrid --no-dashboard --lsl-state --lsl-state-stream MyRig
 ```
 
-流属性：`name` 默认 `BcimiState`、`type="BciMiState"`、单通道 `string`、`nominal_srate=0`（不规则推送）。每个样本是一段 JSON，只含运行中会变化的状态：
+下例展示旧版 Web Grid 的 `bcimi.state/3` 定时快照，仅供识别历史数据。Center-Out 仍使用这一快照结构，目标和指标字段由范式决定。
 
 ```json
 {
@@ -325,7 +339,7 @@ uv run webgrid --no-dashboard --lsl-state --lsl-state-stream MyRig --lsl-state-r
 
 Web Grid 和 Center-Out 的 `state.target.position` 与 `state.cursor` 都是质心坐标 `[x, y]`，单位为像素，精确到 0.1 像素。原点在窗口中心，x 向右、y 向上。没有目标时，`state.target` 为 `null` 或在启动时省略。
 
-Web Grid 的字段对应关系：
+历史 Web Grid 快照的字段对应关系如下。新录制请直接读取 `events`。
 
 | 阶段 | `progress.trials_done` | `state.target` | `last_trial` |
 | --- | --- | --- | --- |
@@ -346,7 +360,7 @@ Web Grid 的 Block 按试次数结束。单个试次从目标显示时开始计�
 
 Web Grid 会话的 `summary.json` 在 `results.lsl_clock_alignment` 保存首尾的 PsychoPy 与 LSL 时钟配对。计算事件到首条快照的延迟时，先用配对将事件时间转到 LSL 时钟。如果分析使用了 XDF 流时钟校正，也给换算后的事件时间应用同一校正。墙上时钟见 `events.csv` 的 `utc` 列。
 
-### 光标轨迹流 BcimiCursor
+### Center-Out 光标轨迹流 BcimiCursor
 
 | 属性 | 约定 |
 |---|---|
@@ -360,7 +374,7 @@ Web Grid 会话的 `summary.json` 在 `results.lsl_clock_alignment` 保存首尾
 
 离线切段时，在原始 XDF 时间轴上用 `t_lsl = t_psychopy + psychopy_to_lsl_offset_s` 换算试次边界。偏移量在每次开流时测一次，适用于本机原始时间戳。若读取器已进行跨设备时钟校正，边界和样本需要应用一致的校正。该时间表示实验处理的位置或事件时刻，不代表输入设备硬件的采样时刻。
 
-光标流使用独立的发送线程，最多缓冲 4096 条。每帧先把已判定的试次和事件写到本地，再提交光标样本。队列满、发送失败或排空超时时，运行以 `failed` 结束，`events.csv` 记录 `lsl_cursor_failed`。Web Grid 的 `session_end` 标记 `status=failed`，Center-Out 记录 `run_failed`。
+光标流使用独立的发送线程，最多缓冲 4096 条。每帧先把已判定的试次和事件写到本地，再提交光标样本。队列满、发送失败或排空超时时，运行以 `failed` 结束，Center-Out 的 `events.csv` 记录 `lsl_cursor_failed` 和 `run_failed`。
 
 `summary.json` 的 `results.lsl_cursor` 包含入队数 `enqueued`、已交给本机 LSL 的样本数 `sent` 和错误 `error`。可将 `sent` 与 XDF 的光标样本数对照。接收端晚订阅或断开时仍可能少录。
 
@@ -424,7 +438,7 @@ Web Grid 会话的 `summary.json` 在 `results.lsl_clock_alignment` 保存首尾
 
 历史行通过 `run_id` 下载对应的 `session-config.toml`。文件可以继续导入或用于锁定重跑。
 
-客户端示例（Python / pylsl）：
+Center-Out 定时状态流客户端示例（Python / pylsl）
 
 ```python
 import json
@@ -456,7 +470,7 @@ while True:
 
 MATLAB（`lsl_loadlib`）、Unity、C#、C++ 等任何 LSL 客户端都能同样读取，只是把字符串解析成 JSON。
 
-配置文件中对应 `lsl_state` / `lsl_state_stream` / `lsl_state_rate`。启用后，实验进程在手动和自动启动时都发布状态流。
+Center-Out 配置文件中对应 `lsl_state` / `lsl_state_stream` / `lsl_state_rate`。
 
 状态流按固定频率采样，不适合做逐事件的 EEG 对齐。Web Grid 的 `trial_start` 和 Center-Out 的 `target_onset` 在 `win.flip()` 返回之后记录。反应时也从该次翻帧的时间戳计算。
 
@@ -726,17 +740,26 @@ data/
 └── sub-01/
     └── ses-20261107-140000/
         ├── session-config.toml # 复现用的启动快照：会话元数据 + 除面板启动参数外的全部参数值
-        ├── events.csv       # 事件日志：session/target/click/hit/reward/timeout...
+        ├── result/          # 会话收尾时一次发布整个目录
+        │   ├── events.csv   # 事件日志，含结束事件
+        │   └── summary.json # 汇总指标，引用会话根目录的 session-config.toml
         ├── trials.csv       # 每个目标一行（命中或超时）
         ├── rewards.csv      # 每次奖励尝试一行（device/payload/wire/status...）
         ├── reward_delivery.csv # 异步结果：device/status/error/latency_ms/utc
-        ├── summary.json     # 汇总指标；引用 session-config.toml（文件名 + sha256）
         ├── code_version.json # 分支、完整 commit、dirty 状态、变更列表
         ├── code.diff        # 仅 dirty 时：相对 HEAD 的已跟踪文件差异
         └── session.log      # loguru 运行日志（DEBUG 级）
 ```
 
-- CSV 为 UTF-8 with BOM，方便 Excel 直接打开中文；JSON 为 UTF-8。
+**读取实验结果**时，请从会话目录下的 `result/` 读取 `events.csv` 和 `summary.json`。分析脚本原来从会话根目录读取这两个文件的，需要更新路径。`trials.csv`、奖励记录和启动快照的位置保持不变。
+
+实验运行期间，程序将事件逐条写入 `events.inprogress.csv`。收尾时，程序将事件日志和摘要写入同一临时目录，关闭两个文件后将目录重命名为 `result/`。此时磁盘需要容纳一份额外的事件日志和摘要。正常结束、中止和失败都可以产生结果目录，请以摘要的 `results.status` 判断实验状态。
+
+Web Grid 在每次试次结束时写入 `trials.csv` 和事件日志。启用行为流时，实验结束后先结算奖励，再将最终试次统计、奖励统计和实验状态随 `session_end` 发送。程序最多等待 3 秒让发送线程退出，然后发布 `result/events.csv` 和 `result/summary.json`。本地结束事件与 LSL 使用同一个 `time_s`。Center-Out 正常结束对应 `run_end`，失败对应 `run_failed`，中止或键盘中断对应 `abort`。如果实验在启动阶段就结束，事件日志会保留对应的启动记录。
+
+如果首次发布失败，程序会从原始事件日志重试一次。Web Grid 已开通行为流并确定实验状态时，重试保留该状态，在 `results.publication_error` 中记录本地写入异常，不重发 `session_end`。其他情况下重试会生成失败结果。若仍无法发布，程序会报告失败并保留运行日志和已写入的试次。缺少 `result/` 表示没有完整发布的结果。请勿将 `.result-*` 临时目录或残留的 `events.inprogress.csv` 作为最终结果。此机制依赖文件系统支持同一父目录内的原子重命名。
+
+- CSV 为 UTF-8 with BOM，方便 Excel 直接打开中文。JSON 为 UTF-8。
 - `session-config.toml` 的 `[session]` 表带 `paradigm`（如 `web_grid`），换范式后数据仍可区分来源；分析脚本用 `bci_mi_paradigm.core.config_io.load_session_config(path)` 读取；`trials.csv` 的列由范式提供（web-grid 列为下一条），共享列只有 `subject/session_id/block`。
 - `events.csv` 记录 PsychoPy 时钟和写入时的 `utc`。Web Grid 用 `time_s` 和 `trial` 替代 `monotonic_s` 和 `target_index`。Center-Out 保留原有列名。
 - Web Grid 进入范式时记录 `session_start`，结束时记录 `session_end`，通过 `status` 区分 `finished`、`aborted`、`stopped` 和 `failed`。进入前取消时保留启动审计事件和 `session_end`，不补写 `session_start`。每个开始的区块记录 `block_start` 和 `block_end`，末行的 `status` 表示该区块完成或中止。
@@ -852,9 +875,9 @@ uv run webgrid export --from <快照> --to exported/
 | `--language` | `zh` | `zh` / `en` |
 | `--font` | 主题字体 | 覆盖当前主题的字体 |
 | `--theme` | `dark` | 视觉主题：`dark` / `classic` |
-| `--lsl-state` / `--no-lsl-state` | 关 | 同时启用或关闭状态流与光标流 |
-| `--lsl-state-stream` | `BcimiState` | 状态流名称 |
-| `--lsl-state-rate` | 10 | 状态流推送频率（Hz，0.5–100），不限制光标流 |
+| `--lsl-state` / `--no-lsl-state` | 关 | 启用或关闭范式的行为数据发布 |
+| `--lsl-state-stream` | Web Grid 为 `BcimiFrame`，Center-Out 为 `BcimiState` | 主流名称 |
+| `--lsl-state-rate` | 10 | 仅限 Center-Out。状态流频率（Hz，0.5–100） |
 | `--reward` | `serial` | 奖励设备：内置 `serial` / `test` / `off`，可注册新设备 |
 | `--reward-policy` | `per_hit` | 发放策略：`per_hit` / `ratio` / `none` |
 | `--reward-ratio` | 2 | `ratio` 策略的 N（每 N 次命中给一次） |
@@ -964,7 +987,7 @@ Vue 3 + TypeScript + Vite + Naive UI 编写，构建产物分别写入对应范�
 
 ### LSL 事件标记流已删除
 
-LSL 事件标记流（`BcimiMarkers`）连同它的参数 `lsl`、`lsl_stream`（命令行 `--lsl`、`--lsl-stream`）一起删除了，没有做兼容处理。状态流的参数 `lsl_state`、`lsl_state_stream`、`lsl_state_rate` 不受影响。
+LSL 事件标记流（`BcimiMarkers`）连同它的参数 `lsl`、`lsl_stream`（命令行 `--lsl`、`--lsl-stream`）一起删除了，没有做兼容处理。
 
 - **实验文件、设备文件、导出的文件、在面板上导入的文件**：只要还写着 `lsl` 或 `lsl_stream`，启动或导入就会直接报错，例如：
 
@@ -977,7 +1000,7 @@ LSL 事件标记流（`BcimiMarkers`）连同它的参数 `lsl`、`lsl_stream`�
 - **旧会话的快照**（`session-config.toml`）：不能用当前版本重跑，会报 `unknown field(s): …, lsl, lsl_stream`，也不会创建会话目录。不要手动删字段：旧快照可能还含其他已变化的字段，而且改过的快照已不再是原会话的记录。要重跑旧会话，请检出快照 `[session.code]` 里记录的 commit（`dirty = true` 时再应用会话目录里的 `code.diff`），用那个版本运行 `replay`。
 - **已录的数据与新数据的差别**：
   - 会话目录里各 CSV 的列不变；`events.csv` 新增启动事件 `session_locked`、`streams_opened`、`paradigm_entered`（在启动步骤中止时为 `aborted_before_paradigm`，`summary.json` 带 `aborted_before`），见“快速开始”中的三步启动。
-  - 以前录的 XDF 里可能有 `BcimiMarkers` 流，新数据里不再有；逐个事件的时刻一直以 `events.csv` 为准。
+  - 以前录的 XDF 里可能有 `BcimiMarkers` 流。新版 Web Grid 从 `BcimiFrame.events` 读取试次边界，本地事件日志仍保留在 `events.csv`。
   - 状态流样本的格式也变了，见上文“从 `bcimi.state/2` 升级”。
 
 ## 注意事项

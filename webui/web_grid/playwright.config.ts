@@ -31,7 +31,7 @@ export default defineConfig({
       "uv run --frozen python webui/web_grid/e2e/launch_demo_panel.py --debug --no-fullscreen --no-dashboard-open " +
       `--dashboard-port ${PORT} --output-dir .e2e-data --subject e2e-cli ` +
       "--device-config webui/web_grid/e2e/fixtures/device.toml " +
-      "--lsl-state-stream E2EState --lsl-state-rate 25",
+      "--lsl-state-stream E2EState",
     url: `http://127.0.0.1:${PORT}/api/state`,
     cwd: "../..",
     reuseExistingServer: true,

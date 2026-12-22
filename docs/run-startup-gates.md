@@ -5,7 +5,7 @@
 | 步骤 | 会话编排 | 面板操作 |
 | --- | --- | --- |
 | 锁定配置 | 检查代码版本、分配会话目录、写入 `session-config.toml`，打开记录器并记录 `session_locked` | 启动后等待“开启 LSL”或“进入范式” |
-| 开启 LSL | 按锁定配置创建状态流，向本轮移交关闭操作，记录 `streams_opened` | 启用了 `lsl_state` 时点击“开启 LSL”，然后检查录制端是否已连接 |
+| 开启 LSL | Web Grid 创建逐帧行为流，Center-Out 创建状态流与光标流，记录 `streams_opened` | 启用了 `lsl_state` 时点击“开启 LSL”，然后检查录制端是否已连接 |
 | 进入范式 | 再次检查停止信号，切换为 `running`，记录 `paradigm_entered`，进入 `Paradigm.run(config, recorder, monitor)` | 点击“进入范式”。启用了状态流但还没有客户端时，面板先显示确认框 |
 
 `--run-now` 和 `--no-dashboard` 自动放行两个步骤，仍按锁定配置开流。关闭 `lsl_state` 时直接等待“进入范式”。所有启动入口在受理时预检 LSL metadata，预检失败时不分配会话目录。开流失败记录 `startup_failed`，其中 `stage=lsl_state`，随后结束本轮。启动审计事件沿用刺激时钟。
@@ -18,7 +18,13 @@
 - 中止优先于确认。中止 `pending` 运行直接记录 `cancelled`。锁定后、进入范式前中止时，已创建的会话照常收尾，写入 `aborted_before_paradigm` 事件和带 `aborted_before` 的摘要。
 - 只读面板可查看状态和历史。运行快照保留到下一轮受理。配置快照用 `GET /api/runs/<run_id>/session-config` 下载，也可导入表单或交给 `bcimi replay` 锁定重跑。
 
-## 状态流收尾
+## Web Grid 行为流收尾
+
+本地 `events.csv` 和 LSL 共用 `session_start`、`block_start`、`trial_start`、`trial_end`、`block_end`、`session_end` 六种事件及其 PsychoPy 时间 `time_s`。结束消息的最后一个事件是 `session_end`，前面可能还有尚未随帧发送的 `block_end`。启动步骤和设备诊断等事件只写入本地日志。
+
+Web Grid 的 `BcimiFrame` 使用 `bcimi.frame/2`，源标识为 `bcimi-frame-<run_id>`。开始录制后再进入范式。控制器切换到 `running` 时发送 `session_start`，随后每次翻帧发送一条 `frame`。含 `trial_end` 的帧在处理奖励前推送。收尾时先排空显示帧，结算奖励，再将唯一的 `session_end` 入队。等待发送线程退出或超时后，程序将最终传输统计写入摘要，连同事件日志一起发布。正常完成、中止、键盘中断和异常退出共用这条路径。已开流但未进入范式就取消时只有 `session_end`。详见 [Web Grid 逐帧行为流](../README.md#web-grid-逐帧行为流)。
+
+## Center-Out 状态流收尾
 
 每轮有独立的发布线程和 outlet，状态流使用 `bcimi.state/3`，源标识为 `bcimi-state-<run_id>`。发布线程负责创建 outlet、推送样本、查询连接数和关闭 outlet。会话在线程启动成功后将非阻塞关闭操作移交给控制器，并在会话清理时等待发布线程结束。
 

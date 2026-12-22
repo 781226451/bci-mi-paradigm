@@ -14,6 +14,9 @@ from loguru import logger
 from .lsl import LslCursorOutlet, pylsl
 from .lsl_state import FINAL_LINGER_S, OPEN_TIMEOUT_S
 
+PUSH_TIMEOUT_S = 2.0
+CLOSE_TIMEOUT_S = 3.0
+
 
 class CursorEvent(Protocol):
     button: int | None
@@ -26,12 +29,13 @@ class LslCursorPublisher:
     """One producer (the experiment) and one outlet-owning worker per run."""
 
     stream_name = "BcimiCursor"
+    kind = "cursor"
 
     def __init__(
         self, metadata: Mapping[str, Any], clock: Callable[[], float], *,
         capacity: int = 4096, outlet_factory: Callable[..., Any] = LslCursorOutlet,
     ) -> None:
-        self.source_id = f"bcimi-cursor-{metadata['session']['run_id']}"
+        self.source_id = f"bcimi-{self.kind}-{metadata['session']['run_id']}"
         # Map event times, including sub-frame presses, before enqueueing. A
         # single offset preserves intervals and is also stored in the XDF.
         before = pylsl.local_clock()
@@ -39,14 +43,15 @@ class LslCursorPublisher:
         self.offset_s = (before + pylsl.local_clock()) / 2 - event_time
         self._factory = outlet_factory
         self._metadata = metadata
-        self._queue: deque[tuple[float, float, float]] = deque(maxlen=capacity)
+        self._queue: deque[tuple[Any, ...]] = deque(maxlen=capacity)
         self._condition = threading.Condition()
         self._opened = threading.Event()
         self._drained = threading.Event()
         self._closing = False
         self._failure: Exception | None = None
+        self._close_error: str | None = None
         self._last: tuple[float, float, float] | None = None
-        self._worker = threading.Thread(target=self._run, name="bcimi-lsl-cursor", daemon=True)
+        self._worker = threading.Thread(target=self._run, name=f"bcimi-lsl-{self.kind}", daemon=True)
         self.enqueued = 0
         self.sent = 0
         self.consumers = 0
@@ -61,17 +66,17 @@ class LslCursorPublisher:
         self._worker.start()
         try:
             if not self._opened.wait(OPEN_TIMEOUT_S):
-                raise TimeoutError("Timed out opening BcimiCursor")
+                raise TimeoutError(f"Timed out opening {self.stream_name}")
             self._check()
         except BaseException:
             self._stop()
             raise
-        logger.info("LSL cursor stream started (source_id {})", self.source_id)
+        logger.info("LSL {} started (source_id {})", self.stream_name, self.source_id)
         return self
 
     def _check(self) -> None:
         if self._failure is not None:
-            raise RuntimeError(f"BcimiCursor failed: {self._failure}") from self._failure
+            raise RuntimeError(f"{self.stream_name} failed: {self._failure}") from self._failure
 
     def sample(self, when: float, xy: tuple[float, float]) -> None:
         """Use PsychoPy event time. A flip or press may coincide with a frame."""
@@ -79,19 +84,39 @@ class LslCursorPublisher:
         if point == self._last:
             return
         if not all(map(math.isfinite, point)):
-            raise ValueError("Non-finite BcimiCursor sample")
+            raise ValueError(f"Non-finite {self.stream_name} sample")
         if self._last is not None and point[0] <= self._last[0]:
-            raise ValueError(f"Non-increasing BcimiCursor timestamp: {when}")
+            raise ValueError(f"Non-increasing {self.stream_name} timestamp: {when}")
+        self._submit_point(point)
+        self._last = point
+
+    def _submit_point(self, point: tuple[float, float, float]) -> None:
+        self._enqueue(point)
+
+    def _enqueue(self, point: tuple[Any, ...]) -> None:
         with self._condition:
             self._check()
             if self._closing:
-                raise RuntimeError("BcimiCursor is closing")
+                raise RuntimeError(f"{self.stream_name} is closing")
             if len(self._queue) == self._queue.maxlen:
-                raise BufferError("BcimiCursor queue full: experiment cannot keep up")
+                raise BufferError(f"{self.stream_name} queue full: experiment cannot keep up")
             self._queue.append(point)
             self.enqueued += 1
             self._condition.notify()
-        self._last = point
+
+    def flush(self) -> dict[str, Any]:
+        """Wait for the current queue while keeping the outlet available."""
+        with self._condition:
+            # A dequeued sample can still be inside push_sample, so an
+            # empty queue alone is insufficient.
+            sequence = self.enqueued
+            if not self._condition.wait_for(
+                lambda: self.sent >= sequence or self._failure is not None,
+                timeout=PUSH_TIMEOUT_S,
+            ):
+                raise TimeoutError(f"Timed out sending {self.stream_name} sample {sequence}")
+            self._check()
+            return self.statistics()
 
     def frame(self, now: float, x: float, y: float, clicks: Iterable[CursorEvent]) -> None:
         # Only physical presses have an independently sampled position. A dwell
@@ -114,20 +139,26 @@ class LslCursorPublisher:
         }
 
     def finish(self) -> dict[str, Any]:
-        """Flush before the final State snapshot so a send failure fails the run."""
+        """Flush before publishing the session result so a send failure fails the run."""
         self._stop()
         if not self._drained.wait(2.0):
-            raise TimeoutError("Timed out draining BcimiCursor")
+            raise TimeoutError(f"Timed out draining {self.stream_name}")
         self._check()
         return self.statistics()
 
-    def __exit__(self, exc_type, exc, tb) -> None:
+    def _close(self) -> None:
         self._stop()
-        self._worker.join(timeout=3.0)
+        self._worker.join(timeout=CLOSE_TIMEOUT_S)
         if self._worker.is_alive():
+            raise TimeoutError(f"Timed out closing {self.stream_name}")
+
+    def __exit__(self, exc_type, exc, tb) -> None:
+        try:
+            self._close()
+        except TimeoutError as error:
             if exc_type is None:
-                raise TimeoutError("Timed out closing BcimiCursor")
-            logger.error("Timed out closing BcimiCursor")
+                raise
+            logger.error("{}", error)
         if exc_type is None:
             self._check()
 
@@ -152,16 +183,24 @@ class LslCursorPublisher:
                         break
                     point = self._queue.popleft()
                 outlet.push(*point)
-                self.sent += 1
+                with self._condition:
+                    self.sent += 1
+                    self._condition.notify_all()
             self._drained.set()
             if self.sent and outlet.consumers():
                 time.sleep(FINAL_LINGER_S)
         except Exception as exc:
-            self._failure = exc
-            logger.exception("BcimiCursor failed after {} samples", self.sent)
+            with self._condition:
+                self._failure = exc
+                self._condition.notify_all()
+            logger.exception("{} failed after {} samples", self.stream_name, self.sent)
         finally:
             self.consumers = 0
             self._opened.set()
             self._drained.set()
             if outlet is not None:
-                outlet.close()
+                try:
+                    outlet.close()
+                except Exception as exc:
+                    self._close_error = f"{type(exc).__name__}: {exc}"
+                    logger.exception("could not close {}", self.stream_name)
