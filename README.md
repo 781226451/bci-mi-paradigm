@@ -336,7 +336,7 @@ Web Grid 的字段对应关系：
 
 试次结果与随后的阶段一起出现：命中或超时后，同一条快照里已是 `iti`、`rest` 或 `done`，不会出现目标已有结果但仍标记为 `run` 的快照。
 
-样本的发送时刻使用 LSL 自带的时间戳（`pull_sample()` 返回的第二个值，LabRecorder 也会写进 XDF）。LabRecorder 用流的时钟校正把样本与其他流对齐。Web Grid 的 `state.target.onset_s` 记录目标翻帧时间。两种范式的 `last_trial.offset_s` 都记录试次结束时间。这些值与 `events.csv` 的 `monotonic_s` 使用同一个 PsychoPy 时钟，流描述中的 `<event_clock>` 标明时钟来源。
+样本的发送时刻使用 LSL 自带的时间戳（`pull_sample()` 返回的第二个值，LabRecorder 也会写进 XDF）。LabRecorder 用流的时钟校正把样本与其他流对齐。Web Grid 的 `state.target.onset_s` 记录目标翻帧时间。两种范式的 `last_trial.offset_s` 都记录试次结束时间。这些值与 `events.csv` 中 Web Grid 的 `time_s`、Center-Out 的 `monotonic_s` 使用同一个 PsychoPy 时钟。
 
 两种范式的 `last_trial.end_position` 都以 `[x, y]` 保存试次结束时的光标位置，使用与 `BcimiCursor` 相同的窗口像素坐标和计算精度。点击命中取按下时的位置，驻留命中和超时取判定帧的位置。光标随后移动或回到中心时，已记录的终点保持不变，直到下一个结果替换 `last_trial`。State 定期发送快照，连续两次快照之间结束的多个试次可能只保留最后一个结果。
 
@@ -360,7 +360,7 @@ Web Grid 会话的 `summary.json` 在 `results.lsl_clock_alignment` 保存首尾
 
 离线切段时，在原始 XDF 时间轴上用 `t_lsl = t_psychopy + psychopy_to_lsl_offset_s` 换算试次边界。偏移量在每次开流时测一次，适用于本机原始时间戳。若读取器已进行跨设备时钟校正，边界和样本需要应用一致的校正。该时间表示实验处理的位置或事件时刻，不代表输入设备硬件的采样时刻。
 
-光标流使用独立的发送线程，最多缓冲 4096 条。每帧先把已判定的试次和事件写到本地，再提交光标样本。队列满、发送失败或排空超时时，运行以 `failed` 结束，`events.csv` 记录 `lsl_cursor_failed` 和 `run_failed`，本地保留已完成的试次及摘要。
+光标流使用独立的发送线程，最多缓冲 4096 条。每帧先把已判定的试次和事件写到本地，再提交光标样本。队列满、发送失败或排空超时时，运行以 `failed` 结束，`events.csv` 记录 `lsl_cursor_failed`。Web Grid 的 `session_end` 标记 `status=failed`，Center-Out 记录 `run_failed`。
 
 `summary.json` 的 `results.lsl_cursor` 包含入队数 `enqueued`、已交给本机 LSL 的样本数 `sent` 和错误 `error`。可将 `sent` 与 XDF 的光标样本数对照。接收端晚订阅或断开时仍可能少录。
 
@@ -458,7 +458,7 @@ MATLAB（`lsl_loadlib`）、Unity、C#、C++ 等任何 LSL 客户端都能同样
 
 配置文件中对应 `lsl_state` / `lsl_state_stream` / `lsl_state_rate`。启用后，实验进程在手动和自动启动时都发布状态流。
 
-状态流按固定频率采样，不适合做逐事件的 EEG 对齐。`events.csv` 中的 `target_onset` 在 `win.flip()` 返回之后记录，反应时也从该 flip 的时间戳计算；严格的 EEG 同步建议使用硬件触发或光电校验。
+状态流按固定频率采样，不适合做逐事件的 EEG 对齐。Web Grid 的 `trial_start` 和 Center-Out 的 `target_onset` 在 `win.flip()` 返回之后记录。反应时也从该次翻帧的时间戳计算。
 
 ## 奖励系统（三层）
 
@@ -738,7 +738,9 @@ data/
 
 - CSV 为 UTF-8 with BOM，方便 Excel 直接打开中文；JSON 为 UTF-8。
 - `session-config.toml` 的 `[session]` 表带 `paradigm`（如 `web_grid`），换范式后数据仍可区分来源；分析脚本用 `bci_mi_paradigm.core.config_io.load_session_config(path)` 读取；`trials.csv` 的列由范式提供（web-grid 列为下一条），共享列只有 `subject/session_id/block`。
-- `events.csv` 同时记录 `monotonic_s`（PsychoPy 时钟）与 `utc`；便于和 EEG 记录做时间对齐。
+- `events.csv` 记录 PsychoPy 时钟和写入时的 `utc`。Web Grid 用 `time_s` 和 `trial` 替代 `monotonic_s` 和 `target_index`。Center-Out 保留原有列名。
+- Web Grid 进入范式时记录 `session_start`，结束时记录 `session_end`，通过 `status` 区分 `finished`、`aborted`、`stopped` 和 `failed`。进入前取消时保留启动审计事件和 `session_end`，不补写 `session_start`。每个开始的区块记录 `block_start` 和 `block_end`，末行的 `status` 表示该区块完成或中止。
+- Web Grid 按 `session_id`、`block`、`trial` 配对 `trial_start` 和 `trial_end`。前者取目标首次翻帧时间，后者取命中或超时的实际时刻。试次结果见 `outcome`（`hit` 或 `timeout`）、`reason`、`rt`、`misclicks` 和 `end_position`（像素坐标 JSON 数组，未知时留空）。`detail` 保留其他事件信息。中止时未完成的试次只有开始事件，离线分析时跳过。
 - `trials.csv` 字段包括：目标格 `target_row/target_col`、要求按键 `required_button`、`onset_s/offset_s/rt_s`、`outcome`、`misclicks`、`path_px/straight_px/path_efficiency` 等。
 - `path_efficiency = 直线距离 / 实际轨迹长度`，没有移动时为空白。
 - 开启「光标限制在 Grid 内」后，光标在网格外沿被截断，`path_px` 只累计网格内的可见移动。

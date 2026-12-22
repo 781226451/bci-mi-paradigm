@@ -398,7 +398,6 @@ class WebGridApp:
             self.cfg.rows,
             self.cfg.cols,
         )
-        self.reporter.run_start(now, self.block)
         self.reporter.block_start(now, self.block)
 
     def _close_block(self, now: float) -> None:

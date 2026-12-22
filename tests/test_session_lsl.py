@@ -153,7 +153,7 @@ def test_close_during_outlet_creation_rejects_handoff(tmp_path, monkeypatch):
         assert snapshot["run_id"] == run_id and snapshot["runs"][0]["status"] == "aborted"
         with open(f'{snapshot["data_dir"]}/events.csv', encoding="utf-8-sig", newline="") as handle:
             assert [row["event"] for row in csv.DictReader(handle)] == [
-                "session_locked", "aborted_before_paradigm",
+                "session_locked", "aborted_before_paradigm", "session_end",
             ]
     finally:
         release.set()

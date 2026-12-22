@@ -50,6 +50,7 @@ class WebGridConfig(BaseConfig):
     )
 
     title = "BCI Web-Grid"
+    structured_events = True
 
     def validate_relations(self) -> None:
         super().validate_relations()

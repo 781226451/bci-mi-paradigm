@@ -176,6 +176,7 @@ def _abort_before(locked: LockedSession, step: str) -> ExperimentResult:
         "data_dir": str(locked.data_dir),
     }
     recorder.write_summary(summary)
+    recorder.session_end("aborted", metrics={"aborted_before": step})
     return ExperimentResult(status="aborted")
 
 
@@ -249,6 +250,8 @@ def start_session(
         })
         if not monitor.wait_step(PARADIGM) or not monitor.enter():
             return _abort_before(locked, PARADIGM)
+        if config.structured_events:
+            recorder.behavior_event({**recorder.boundaries.event(final=False), "status": "running"})
         run_options: dict[str, Any] = {"monitor": monitor}
         if presentation is not None:
             with startup_stage(recorder, "window"):
@@ -258,6 +261,7 @@ def start_session(
         with use_reward_catalog(reward_catalog or get_reward_catalog()):
             result = paradigm.run(config, recorder, **run_options)
         validate_value((dict(result.metrics), result.duration_s))
+        recorder.session_end(result.status, metrics=result.metrics)
         monitor.complete(metrics=result.metrics, status=result.status)
         return result
     except BaseException as exc:
@@ -267,6 +271,7 @@ def start_session(
         # Startup can fail before a runner owns the session. Keep any richer
         # summary written by the runner, even on an exceptional return.
         with logger.catch(message="could not write the failure summary"):
+            recorder.session_end(outcome, error)
             if not recorder.summary_path.exists():
                 recorder.write_summary({
                     "status": outcome, "error": error, "paradigm": paradigm.name,

@@ -57,6 +57,11 @@ class SessionCoordinator:
                     logger.exception("could not close reward backend after reporter setup failed")
             raise
 
+    def publish_event(self, event: dict[str, Any]) -> None:
+        """Record an already timestamped behavioral event exactly once."""
+        if self.rec is not None:
+            self.rec.behavior_event(event)
+
     def publish_trial(
         self, row: dict[str, Any], *, state: dict[str, Any],
         progress: dict[str, Any], metrics: dict[str, Any],
@@ -206,8 +211,11 @@ class SessionCoordinator:
             try:
                 if self._cursor_error:
                     self.rec.event("lsl_cursor_failed", now, detail={"error": self._cursor_error})
-                event = {"finished": "run_end", "failed": "run_failed"}.get(status, "abort")
-                self.rec.event(event, now, detail={**metrics, "status": status, "error": summary["error"]})
+                if self.config.structured_events:
+                    self.rec.session_end(status, summary["error"], metrics)
+                else:
+                    event = {"finished": "run_end", "failed": "run_failed"}.get(status, "abort")
+                    self.rec.event(event, now, detail={**metrics, "status": status, "error": summary["error"]})
             except Exception as exc:
                 logger.exception("could not record the terminal event")
                 error = error or exc

@@ -37,7 +37,7 @@ def test_recorder_writes_events_trials_and_summary(tmp_path: Path) -> None:
     ) as recorder:
         assert recorder.dir.name == "ses-test"
         assert not (recorder.dir / "config.json").exists()
-        recorder.event("target_onset", 1.0, cell=Cell(1, 2), target_index=1, x=0.1, y=-0.2)
+        recorder.event("trial_start", 1.0, cell=Cell(1, 2), target_index=1, x=0.1, y=-0.2)
         trial = TrialResult(
             index=1,
             cell=Cell(1, 2),
@@ -60,7 +60,8 @@ def test_recorder_writes_events_trials_and_summary(tmp_path: Path) -> None:
         summary_path = recorder.summary_path
 
     events = _events(recorder)
-    assert events[0]["event"] == "target_onset"
+    assert events[0]["event"] == "trial_start"
+    assert events[0]["trial"] == "1" and float(events[0]["time_s"]) == 1.0
     assert events[0]["cell"] == "r2c3"
     assert events[0]["session_id"] == "test"
     with (recorder.dir / "trials.csv").open(encoding="utf-8-sig", newline="") as handle:
@@ -122,9 +123,9 @@ def test_discarded_click_logs_original_time_and_block_counts(tmp_path: Path) -> 
 
             discarded, late, gap, summary = _events(recorder)
             assert all(row["event"] == "click_discarded" for row in (discarded, late, gap))
-            assert discarded["monotonic_s"] == "1.040000"
+            assert float(discarded["time_s"]) == 1.04
             assert discarded["button"] == "1"
-            assert discarded["target_index"] == discarded["x_norm"] == discarded["y_norm"] == ""
+            assert discarded["trial"] == discarded["x_norm"] == discarded["y_norm"] == ""
             detail = json.loads(discarded["detail"])
             assert detail["source"] == "lsl"
             assert detail["reason"] == "outside_trial_window"
@@ -140,7 +141,8 @@ def test_discarded_click_logs_original_time_and_block_counts(tmp_path: Path) -> 
                 "late_without_position": 1,
                 "integration_gap": 1,
             }
-            assert data["hits"] == data["misclicks"] == 0
+            assert data["hits"] == int(summary["misclicks"]) == 0
+            assert summary["status"] == "finished"
             assert recorder.discarded_click_counts(2) == {}
 
             invalid = UnresolvedClick(None, 1, "invalid_timestamp", 1.42, 1.41)

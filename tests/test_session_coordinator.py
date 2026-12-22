@@ -141,10 +141,16 @@ def test_scored_trial_survives_session_failures(tmp_path, name, fault, request, 
         else:
             assert summary["lsl_cursor"]["error"]
     with rec.events_path.open(encoding="utf-8-sig", newline="") as file:
-        events = [row["event"] for row in csv.DictReader(file)]
-    assert events.count("hit") == 1
-    assert events.count("run_failed") == int(status == "failed")
-    assert events[-1] == {"finished": "run_end", "aborted": "abort", "failed": "run_failed"}[status]
+        rows = list(csv.DictReader(file))
+    events = [row["event"] for row in rows]
+    if name == "web_grid":
+        assert events.count("trial_end") == 1 and rows[events.index("trial_end")]["outcome"] == "hit"
+        assert events.count("session_end") == 1 and events[-1] == "session_end"
+        assert rows[-1]["status"] == status
+    else:
+        assert events.count("hit") == 1
+        assert events.count("run_failed") == int(status == "failed")
+        assert events[-1] == {"finished": "run_end", "aborted": "abort", "failed": "run_failed"}[status]
 
 
 @pytest.mark.parametrize("name", ["web_grid", "center_out"])
@@ -177,7 +183,7 @@ def test_worker_send_error_keeps_trial_and_local_counters(tmp_path, name):
     assert "broken outlet" in stats["error"]
     with rec.events_path.open(encoding="utf-8-sig", newline="") as file:
         events = [row["event"] for row in csv.DictReader(file)]
-    assert events[-2:] == ["lsl_cursor_failed", "run_failed"]
+    assert events[-2:] == ["lsl_cursor_failed", "session_end" if name == "web_grid" else "run_failed"]
 
 
 def test_missing_local_trial_fails_the_run(tmp_path, monkeypatch):

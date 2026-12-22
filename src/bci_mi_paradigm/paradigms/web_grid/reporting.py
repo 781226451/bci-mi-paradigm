@@ -88,7 +88,7 @@ class Reporter:
         self, now: float, *, psychopy_version: str, python_version: str
     ) -> None:
         self._event(
-            "session_open",
+            "presentation_ready",
             now,
             detail={"psychopy": psychopy_version, "python": python_version},
         )
@@ -111,41 +111,24 @@ class Reporter:
     def countdown_start(self, now: float) -> None:
         self._event("countdown_start", now)
 
-    def run_start(self, now: float, block: int) -> None:
-        if block == 1:
-            self._event(
-                "run_start",
-                now,
-                detail={
-                    "rows": self.cfg.rows,
-                    "cols": self.cfg.cols,
-                    "blocks": self.cfg.blocks,
-                    "trials_per_block": self.cfg.trials,
-                    "selection": self.cfg.selection,
-                },
-            )
-
     def block_start(self, now: float, block: int) -> None:
-        self._event(
-            "block_start", now, detail={"block": block, "trials": self.cfg.trials}
-        )
+        event = {"event": "block_start", "time_s": now, "block": block, "trials": self.cfg.trials}
+        if block == 1:
+            event.update(
+                rows=self.cfg.rows, cols=self.cfg.cols, blocks=self.cfg.blocks, selection=self.cfg.selection,
+            )
+        self.session.publish_event(event)
 
     def block_end(
         self, now: float, block: int, result: dict[str, Any], *, aborted: bool
     ) -> None:
-        self._event(
-            "block_end",
-            now,
-            detail={
-                "block": block,
-                "aborted": aborted,
-                "attempts": result["attempts"],
-                "hits": result["hits"],
-                "misclicks": result["misclicks"],
-                "bps": round(result["bps"], 4),
-                "discarded_clicks": self.rec.discarded_click_counts(block) if self.rec else {},
-            },
-        )
+        self.session.publish_event({
+            "event": "block_end", "time_s": now, "block": block,
+            "status": "aborted" if aborted else "finished",
+            "attempts": result["attempts"], "hits": result["hits"],
+            "misclicks": result["misclicks"], "bps": round(result["bps"], 4),
+            "discarded_clicks": self.rec.discarded_click_counts(block) if self.rec else {},
+        })
 
     def rest_start(self, now: float) -> None:
         self._event("rest_start", now, detail={"seconds": self.cfg.block_rest})
@@ -170,19 +153,12 @@ class Reporter:
         cursor_px: tuple[float, float],
     ) -> None:
         x_norm, y_norm = self.layout.px_to_norm(*cursor_px)
-        self._event(
-            "target_onset",
-            now,
-            x=x_norm,
-            y=y_norm,
-            cell=target.cell,
-            target_index=target.index,
-            detail={
-                "onset": now,
-                "selection": self.cfg.selection,
-                "required_button": target.required_button,
-            },
-        )
+        self.session.publish_event({
+            "event": "trial_start", "time_s": now, "block": block, "trial": target.index,
+            "cell": target.cell.label, "row": target.cell.row + 1, "col": target.cell.col + 1,
+            "x_norm": x_norm, "y_norm": y_norm, "target_position": list(target.centre_px),
+            "selection": self.cfg.selection, "required_button": target.required_button,
+        })
 
     def discarded_click(self, click: DiscardedClick, *, target: Target | None) -> None:
         if self.rec is not None:
@@ -238,14 +214,18 @@ class Reporter:
         self._trial_counts["hits"] += int(trial.outcome == "hit")
         self._trial_counts["timeouts"] += int(trial.outcome == "timeout")
         self._trial_counts["misclicks"] += trial.misclicks
-        row = {
+        event = {
+            "event": "trial_end",
+            "time_s": trial.offset,
             "block": block,
             "trial": trial.index,
             "cell": trial.cell.label,
+            "row": trial.cell.row + 1,
+            "col": trial.cell.col + 1,
+            "required_button": trial.required_button,
             "outcome": trial.outcome,
             "reason": trial.reason,
             "rt": round(trial.rt, 4),
-            "offset_s": trial.offset,
             "end_position": list(trial.end_px) if trial.end_px is not None else None,
             "misclicks": trial.misclicks,
             "path_efficiency": (
@@ -272,24 +252,12 @@ class Reporter:
         )
         if self.rec is not None:
             self.rec.trial(trial_row(trial))
-        self._event(
-            "hit" if trial.correct else "timeout",
-            trial.offset,
-            cell=trial.cell,
-            target_index=trial.index,
-            detail={
-                "rt": round(trial.rt, 4),
-                "misclicks": trial.misclicks,
-                "reason": trial.reason,
-                "required_button": trial.required_button,
-                "path_efficiency": (
-                    round(trial.path_efficiency, 4)
-                    if trial.path_efficiency is not None
-                    else None
-                ),
-            },
-        )
-
+        self.session.publish_event(event)
+        # Keep the panel's trial table separate from the event wire format.
+        row = {key: event[key] for key in (
+            "block", "trial", "cell", "outcome", "reason", "rt", "end_position", "misclicks", "path_efficiency",
+        )}
+        row["offset_s"] = event["time_s"]
         self.session.publish_trial(
             row, state=state,
             progress={"block": block, "trials_done": trial.index, "block_elapsed": block_elapsed},

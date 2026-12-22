@@ -1,9 +1,7 @@
 """Session data files: event log, trial table, reward journals and summary.
 
-The recorder is paradigm-agnostic.  Events are free-form (their payload lives
-in ``detail``); the trial table is the one place where a paradigm contributes
-its own columns, passed as ``trial_fields`` when the recorder is created.  The
-paradigm therefore owns the columns and the recorder owns the files.
+Paradigms can opt into structured event columns. Their trial table columns
+are passed as ``trial_fields`` when the recorder is created.
 
 The configuration snapshot (``session-config.toml``) is written by the session
 start (:mod:`bci_mi_paradigm.app.session`) before this recorder exists; the
@@ -29,6 +27,7 @@ from typing import Any, Self
 from ..core.clicks import DiscardedClick, DiscardReason, UnresolvedClick
 from ..core.config import BaseConfig
 from ..core.protocols import LabelledCell
+from .events import EVENT_FIELDS, SessionBoundaries, event_row
 
 _EVENT_FIELDS = [
     "subject",
@@ -132,7 +131,8 @@ class SessionRecorder:
         self._reward_delivery_file = self.reward_delivery_path.open(
             "w", newline="", encoding="utf-8-sig"
         )
-        self._events = csv.DictWriter(self._events_file, fieldnames=_EVENT_FIELDS)
+        self.event_fields = EVENT_FIELDS if config.structured_events else _EVENT_FIELDS
+        self._events = csv.DictWriter(self._events_file, fieldnames=self.event_fields)
         self._trials = csv.DictWriter(
             self._trials_file,
             fieldnames=[*_BASE_TRIAL_FIELDS, *self.trial_fields],
@@ -155,6 +155,8 @@ class SessionRecorder:
         # stimulus clock before anything is written, so events written by the
         # recorder itself or by the panel share the time base of the trial events.
         self.clock: Callable[[], float] = time.monotonic
+        self.boundaries = SessionBoundaries(self.now)
+        self._session_ended = False
         self.trials_written = 0
         self._trial_keys: set[tuple[int, int]] = set()
         self.closed_utc = ""
@@ -197,6 +199,25 @@ class SessionRecorder:
             detail={"source": source, "reason": reason, "error": error},
         )
 
+    def behavior_event(self, event: Mapping[str, Any]) -> None:
+        with self._lock:
+            if self._closed or self._session_ended:
+                return
+            self._events.writerow(event_row(
+                event, subject=self.config.subject, session_id=self.session_id, utc=_utc_now(),
+            ))
+            self._events_file.flush()
+            if event["event"] == "session_end":
+                self._session_ended = True
+
+    def session_end(
+        self, status: str, error: str | None = None, metrics: Mapping[str, Any] | None = None,
+    ) -> None:
+        if self.config.structured_events:
+            self.behavior_event({
+                **self.boundaries.event(final=True), "status": status, "detail": {**(metrics or {}), "error": error},
+            })
+
     def event(
         self,
         name: str,
@@ -209,6 +230,14 @@ class SessionRecorder:
         target_index: int | None = None,
         detail: dict[str, Any] | str | None = None,
     ) -> None:
+        if self.config.structured_events:
+            self.behavior_event({
+                "event": name, "time_s": t, "block": self.block, "trial": target_index,
+                "cell": cell.label if cell else None, "row": cell.row + 1 if cell else None,
+                "col": cell.col + 1 if cell else None, "x_norm": x, "y_norm": y,
+                "button": button, "detail": detail,
+            })
+            return
         if self._closed:
             return
         if isinstance(detail, dict):

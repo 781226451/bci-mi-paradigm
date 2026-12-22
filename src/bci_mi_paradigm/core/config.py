@@ -232,6 +232,7 @@ class BaseConfig:
     )
 
     title: ClassVar[str] = "bci-mi-paradigm"
+    structured_events: ClassVar[bool] = False
 
     # ------------------------------------------------------------------
     def validate_relations(self) -> None:

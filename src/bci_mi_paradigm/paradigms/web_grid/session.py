@@ -104,7 +104,7 @@ class SessionEngine(TargetBlock[Target, SessionStats]):
 
         The runner starts the next trial just before drawing the frame; once
         the frame is on screen it calls this method so reaction times and the
-        ``target_onset`` event refer to photon onset rather than to draw setup.
+        ``trial_start`` event refer to photon onset rather than to draw setup.
         """
         if self.target is not None and self.phase is Phase.RUNNING:
             self.target.onset = now

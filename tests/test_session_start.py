@@ -190,8 +190,9 @@ def test_a_failed_start_keeps_the_snapshot_and_the_stage(tmp_path: Path) -> None
     assert (directory / "session-config.toml").exists()
     with (directory / "events.csv").open(encoding="utf-8-sig", newline="") as handle:
         events = list(csv.DictReader(handle))
-    assert events[-1]["event"] == "startup_failed"
-    assert json.loads(events[-1]["detail"])["stage"] == "reward"
+    assert events[-2]["event"] == "startup_failed"
+    assert json.loads(events[-2]["detail"])["stage"] == "reward"
+    assert events[-1]["event"] == "session_end" and events[-1]["status"] == "failed"
 
 
 def test_allocation_is_deterministic(tmp_path: Path) -> None:
@@ -211,7 +212,8 @@ def test_the_three_steps_run_in_order_and_are_recorded(tmp_path: Path) -> None:
     assert monitor.steps == ["locked", "wait:streams", "streams", "wait:paradigm", "run"]
     events = _events(paradigm.seen["dir"])
     names = [row["event"] for row in events]
-    assert names[:3] == ["session_locked", "streams_opened", "paradigm_entered"]
+    assert names[:4] == ["session_locked", "streams_opened", "session_start", "paradigm_entered"]
+    assert names.count("session_end") == 1 and events[-1]["status"] == "finished"
     detail = json.loads(events[1]["detail"])
     assert detail == {"state": None}
 
@@ -232,14 +234,15 @@ def test_an_abort_at_a_wait_closes_the_session_without_running(
     assert results["aborted_before"] == step
     names = [row["event"] for row in _events(directory)]
     assert names[0] == "session_locked"
-    assert names[-1] == "aborted_before_paradigm"
+    assert "session_start" not in names
+    assert names[-2:] == ["aborted_before_paradigm", "session_end"]
 
 
 def test_without_a_monitor_the_steps_pass_at_once(tmp_path: Path) -> None:
     paradigm = RecordingParadigm()
     assert run_session(resolved_for(paradigm, tmp_path)).metrics == {"hits": 1}
     names = [row["event"] for row in _events(paradigm.seen["dir"])]
-    assert names[:3] == ["session_locked", "streams_opened", "paradigm_entered"]
+    assert names[:4] == ["session_locked", "streams_opened", "session_start", "paradigm_entered"]
 
 
 def test_a_failed_lock_closes_the_recorder(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -294,8 +297,8 @@ def test_a_state_stream_that_cannot_be_created_fails_the_run(tmp_path: Path, mon
     assert paradigm.seen == {}  # the paradigm did not run
     directory = next((tmp_path / "sub-01").iterdir())
     events = _events(directory)
-    assert [row["event"] for row in events][-1] == "startup_failed"
-    detail = json.loads(events[-1]["detail"])
+    assert [row["event"] for row in events][-2:] == ["startup_failed", "session_end"]
+    detail = json.loads(events[-2]["detail"])
     assert detail["stage"] == "lsl_state" and "no network interface" in detail["error"]
     assert "streams_opened" not in [row["event"] for row in events]
     summary = json.loads((directory / "summary.json").read_text(encoding="utf-8"))["results"]
