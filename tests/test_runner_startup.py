@@ -240,6 +240,7 @@ def test_escape_still_works_while_waiting_for_center(monkeypatch):
 
 def test_start_page_is_always_shown_before_countdown(monkeypatch):
     app = object.__new__(runner.WebGridApp)
+    app.session = Mock()
     app.cfg = SimpleNamespace()
     app.state = "intro"
     app.monitor = SimpleNamespace(stop_requested=False)

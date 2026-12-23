@@ -47,10 +47,16 @@ class ErrorHandler:
             "critical": self._counts[Severity.CRITICAL],
             "duplicates": self._duplicates,
             "rejected": self._queue.rejected_count,
-            "stop_cause": asdict(self._stop_cause) if self._stop_cause else None,
-            "latest": asdict(self._latest) if self._latest else None,
+            "stop_cause": self._snapshot(self._stop_cause),
+            "latest": self._snapshot(self._latest),
             "failed_outputs": sorted(self._failed_outputs),
         }
+
+    @staticmethod
+    def _snapshot(event: ErrorEvent | None) -> dict[str, object] | None:
+        if event is None:
+            return None
+        return {**asdict(event), "severity": event.severity.value}
 
     @property
     def queue(self) -> ErrorQueue:

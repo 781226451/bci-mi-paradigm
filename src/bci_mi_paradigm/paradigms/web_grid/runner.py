@@ -242,6 +242,8 @@ class WebGridApp:
     def _loop(self) -> None:
         self._last_frame = core.getTime()
         while not self._exit:
+            if self.state != "done":
+                self.session.errors.check()
             now = float(core.getTime())
             dt = min(0.1, max(0.0, now - self._last_frame))
             self._last_frame = now

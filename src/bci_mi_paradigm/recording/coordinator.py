@@ -9,8 +9,10 @@ from loguru import logger
 
 from ..core.config import BaseConfig
 from ..core.monitor import RunStatus, SessionMonitor
+from ..errors import ErrorHandler, ReportedError
 from ..reward.sink import DeliveryReport, RewardBackend, build_reward_backend
 from ..reward.system import RewardRecord, RewardState, RewardSystem
+from .error_dispatcher import ErrorDispatcher
 from .recorder import SessionRecorder
 
 if TYPE_CHECKING:
@@ -32,6 +34,12 @@ class SessionCoordinator:
         self.config = config
         self.rec = recorder
         self.monitor = monitor
+        # The application provides a session-wide dispatcher before opening
+        # streams. Standalone runners also work without the application adapter.
+        shared = getattr(monitor, "error_dispatcher", None)
+        self.errors = shared if isinstance(shared, ErrorDispatcher) else ErrorDispatcher(
+            ErrorHandler(), recorder, monitor,
+        )
         self._cursor = cursor_stream
         self._frames = (
             cast("LslFramePublisher", cursor_stream) if getattr(cursor_stream, "kind", None) == "frame" else None
@@ -217,6 +225,9 @@ class SessionCoordinator:
                     logger.exception("could not record the cursor failure")
                     error = error or exc
 
+        self.errors.drain()
+        if self.errors.handler.stop_cause is not None:
+            error = error or ReportedError(self.errors.handler.stop_cause)
         if error is not None:
             status = "stopped" if isinstance(error, KeyboardInterrupt) else "failed"
         status = self.monitor.resolve_outcome(status)
@@ -236,6 +247,7 @@ class SessionCoordinator:
             stats = self._frames.finish_session()
             summary["lsl_frame"] = {**stats, "error": stats["error"] or self._cursor_error}
 
+        summary["errors"] = self.errors.handler.summary()
         self._summary = summary
         if self.rec is not None:
             try:

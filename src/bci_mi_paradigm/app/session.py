@@ -19,6 +19,8 @@ from ..core.config_resolve import ResolvedConfig
 from ..core.devices import DeviceFamilies
 from ..core.monitor import PARADIGM, STREAMS, RunStatus
 from ..core.paradigm import ExperimentResult
+from ..errors import ErrorHandler
+from ..recording.error_dispatcher import ErrorDispatcher
 from ..recording.recorder import SessionRecorder, startup_stage
 from ..reward.sink import RewardCatalog, get_reward_catalog, use_reward_catalog
 from ..velocity_inputs import input_summary
@@ -186,6 +188,7 @@ class _ParadigmMonitor:
     def __init__(self, view: SessionView, recorder: SessionRecorder) -> None:
         self._view = view
         self._recorder = recorder
+        self.error_dispatcher = ErrorDispatcher(ErrorHandler(), recorder, view)
         self.frames: LslFramePublisher | None = None
         self.pending: dict[str, Any] = {}
         self.completed = False
@@ -227,6 +230,8 @@ class _ParadigmMonitor:
                 # The controller also accepts seal at a startup gate.
                 self._view.seal(summary["status"], summary.get("error"))
             summary["lsl_frame"] = self.frames.finish_session()
+        self.error_dispatcher.drain()
+        summary["errors"] = self.error_dispatcher.handler.summary()
         self._recorder.publish_result(summary, now=now, metrics=metrics)
 
 
@@ -361,7 +366,11 @@ def start_session(
                     if not publisher.join(timeout=2.0):
                         logger.warning("timed out waiting for the LSL state outlet to close")
         finally:
-            locked.close()
+            try:
+                run_monitor.error_dispatcher.handler.queue.close()
+                run_monitor.error_dispatcher.drain()
+            finally:
+                locked.close()
 
 
 def _log_start(
