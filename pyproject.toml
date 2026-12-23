@@ -37,7 +37,7 @@ include-package-data = false
 
 [tool.setuptools.packages.find]
 where = ["src", "."]
-include = ["bci_mi_paradigm", "bci_mi_paradigm.*", "tools", "tools.xdf"]
+include = ["bci_mi_paradigm", "bci_mi_paradigm.*"]
 namespaces = false
 
 [tool.setuptools.package-data]
