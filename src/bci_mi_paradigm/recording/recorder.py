@@ -21,6 +21,7 @@ import time
 from collections import Counter
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import ExitStack, contextmanager
+from dataclasses import asdict
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Self
@@ -30,6 +31,7 @@ from loguru import logger
 from ..core.clicks import DiscardedClick, DiscardReason, UnresolvedClick
 from ..core.config import BaseConfig
 from ..core.protocols import LabelledCell
+from ..errors import ErrorEvent
 from .events import EVENT_FIELDS, SessionBoundaries, event_row
 
 _EVENT_FIELDS = [
@@ -220,6 +222,24 @@ class SessionRecorder:
             now,
             detail={"source": source, "reason": reason, "error": error},
         )
+
+    def record_error(self, event: ErrorEvent) -> None:
+        """Use the producer's context even if the experiment has since advanced."""
+        detail = {k: v for k, v in asdict(event).items()
+                  if v is not None and k not in {"block", "trial", "time_s"}}
+        if self.config.structured_events:
+            self.behavior_event({
+                "event": "error", "time_s": event.time_s, "block": event.block,
+                "trial": event.trial, "detail": detail,
+            })
+            return
+        with self._lock:
+            if self._closed:
+                return
+            row = self._event_row("error", event.time_s, detail)
+            row.update(block=event.block, target_index=event.trial)
+            self._events.writerow(row)
+            self._events_file.flush()
 
     def behavior_event(self, event: Mapping[str, Any]) -> None:
         with self._lock:

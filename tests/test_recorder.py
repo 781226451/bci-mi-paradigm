@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from bci_mi_paradigm.core.clicks import DiscardedClick, UnresolvedClick
+from bci_mi_paradigm.errors import ErrorEvent, ErrorHandler
 from bci_mi_paradigm.paradigms.web_grid.geometry import Cell, Layout
 from bci_mi_paradigm.paradigms.web_grid.reporting import Reporter, trial_row
 from bci_mi_paradigm.paradigms.web_grid.session import SessionEngine, TrialResult
@@ -30,6 +31,32 @@ def make_recorder(tmp_path: Path, **kwargs: object) -> SessionRecorder:
 def _events(recorder: SessionRecorder) -> list[dict[str, str]]:
     with recorder.events_path.open(encoding="utf-8-sig", newline="") as handle:
         return list(csv.DictReader(handle))
+
+
+@pytest.mark.parametrize("name", ["web_grid", "center_out"])
+def test_record_error_keeps_producer_context_and_summary(tmp_path, name):
+    event = ErrorEvent(source="lsl", code="send_failed", time_s=1.25, message="失联",
+                       block=2, trial=5, frame_index=42, device_id="frame")
+    handler = ErrorHandler()
+    handler.queue.report(event)
+    pending, _ = handler.next_pending()
+    handler.next_pending()
+    handler.acknowledge(pending)
+    assert handler.handle(event) is None
+    with SessionRecorder(make_config(name), directory=tmp_path, session_id="s") as recorder:
+        recorder.block = 9
+        recorder.record_error(event)
+        recorder.publish_result({"status": "failed", "errors": handler.summary()}, now=4)
+    row = _events(recorder)[0]
+    assert row["event"] == "error" and row["block"] == "2"
+    assert row.get("trial", row.get("target_index")) == "5"
+    assert float(row.get("time_s", row.get("monotonic_s"))) == 1.25
+    detail = json.loads(row["detail"])
+    assert detail["frame_index"] == 42 and detail["message"] == "失联"
+    assert detail["device_id"] == "frame" and detail["error_id"] == event.error_id
+    stats = json.loads(recorder.summary_path.read_text(encoding="utf-8"))["results"]["errors"]
+    assert stats["total"] == stats["errors"] == stats["duplicates"] == 1
+    assert stats["stop_cause"]["error_id"] == event.error_id
 
 
 def test_recorder_writes_events_trials_and_summary(tmp_path: Path) -> None:
