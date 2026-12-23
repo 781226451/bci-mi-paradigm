@@ -74,11 +74,11 @@ uv run webgrid --input lsl --input-lsl-stream BcimiVelocity
 | --- | --- | --- |
 | ① 锁定配置 | “启动实验” | git 检查 → 分配 session_id 和目录 → 写 `session-config.toml` → 打开数据文件。此后本次运行的配置不再改变 |
 | ② 开启 LSL | “开启 LSL” | 准备并隐藏实验窗口。Web Grid 创建一条逐帧行为流，Center-Out 创建状态流和光标流。面板显示客户端连接状态 |
-| ③ 进入范式 | “进入范式” | 显示已准备好的窗口，或在未启用 LSL 时打开窗口。开始页上点击或按空格后进入倒计时。开了状态流却还没有任何客户端连接时，先弹出确认框（“暂无客户端连接状态流”），点“仍要进入”才继续 |
+| ③ 进入范式 | “进入范式” | 显示已准备好的窗口，或在未启用 LSL 时打开窗口。开始页上点击或按空格后进入倒计时。Web Grid 的行为流或 Center-Out 的状态流已开启但尚无客户端连接时，面板会弹出确认框，点“仍要进入”才继续 |
 
-- 没有勾选“发布 LSL 状态流”（`--lsl-state`）时，没有要开的流，步骤 ② 自动跳过，只需要点“进入范式”。
+- Web Grid 的开关是“发布 LSL 行为流”，Center-Out 的开关是“发布 LSL 状态流”。两者均对应 `--lsl-state`。未启用时自动跳过步骤 ②，直接点“进入范式”。
 - 步骤 ③ 的确认框是为了确认录制软件已经连上：忘了看“LSL 数据流”卡片，或者双击“开启 LSL”时第二下落在随即出现的“进入范式”上（刚开流时不可能已有客户端连接），都会先停在确认框；点“取消”或按 Esc，运行仍停在步骤 ③；点框外不会关闭它，免得双击“进入范式”时第二下落在框外把提示关掉。按钮点过后保持忙碌，直到页面收到步骤已变化的推送（最多 3 秒），所以双击不会在旧按钮上报“操作失败”。
-- 勾选了状态流时，状态流的问题一律快速失败，运行不会在没有状态流的情况下继续：
+- 启用 LSL 发布后，流配置或创建失败会阻止实验继续。
   - 点“启动实验”时先检查这次运行的 metadata，不合规就直接拒绝启动，不创建会话目录（见下文“流 metadata”）；
   - 步骤 ② 准备窗口或创建任一流失败时，运行结束并关闭已创建的资源。`events.csv` 的 `startup_failed` 事件会标明失败阶段（`window`、`lsl_state` 或 `lsl_cursor`）。
 - 等待期间按钮旁显示已等待的时长，不会超时；“中止”随时有效。在步骤 ②、③ 之前中止时，会话照常收尾：`summary.json` 里 `aborted_before` 记下停在哪一步，`events.csv` 记录 `aborted_before_paradigm`。
@@ -260,7 +260,7 @@ while True:
 
 ### Web Grid 逐帧行为流
 
-在“LSL 状态流”分组勾选“发布 LSL 状态流”，或运行 `uv run webgrid --lsl-state`。点击“开启 LSL”后，在 LabRecorder 勾选 **BcimiFrame** 和所需的神经数据流，开始录制后再点“进入范式”。客户端连接状态无法证明录制已经开始。
+在“LSL 行为流”分组勾选“发布 LSL 行为流”，或运行 `uv run webgrid --lsl-state`。点击“开启 LSL”后，在 LabRecorder 勾选 **BcimiFrame** 和所需的神经数据流，开始录制后再点“进入范式”。客户端连接状态无法证明录制已经开始。
 
 - 默认流名为 `BcimiFrame`，可用 `lsl_state_stream` 修改。类型固定为 `BciMiFrame`，源标识为 `bcimi-frame-<run_id>`。流头和样本的 schema 均为 `bcimi.frame/2`。单通道 JSON 字符串，标称频率 0 Hz。请从 Web Grid 配置中删除 `lsl_state_rate`。
 - 读端先检查 `kind`。进入范式时，第一条消息为 `session_start`，随后每次翻帧发送一条 `frame`，运行结果确定后发送一条 `session_end`。会话消息的 `events` 数组以同名事件结尾，`cursor_samples` 为空，无 `frame_index` 和 `flip_s`。结束时尚未随帧发送的事件（例如最后的 `block_end`）排在 `session_end` 前面。
@@ -410,7 +410,7 @@ Web Grid 会话的 `summary.json` 在 `results.lsl_clock_alignment` 保存首尾
 - Center-Out 的 `<layout>` 保存 `ring_radius_px`、`target_radius_px` 和 `start_radius_px`。当前目标中心可直接读取 `state.target.x_px` 和 `state.target.y_px`。
 - `session`、`condition`、`screen_resolution`、`window`、`layout`、`paradigm` 各是一层“名字 → 标量”。`devices` 下每个设备族一层。
 - 值只能是字符串、数字、布尔或空：布尔值写作 `true`/`false`，空值写作空文本。
-- 勾选“发布 LSL 状态流”时，启动请求先检查由配置生成的 metadata。配置或 `stream_extras` 不合规时拒绝启动，错误会指出字段。运行时的窗口和布局在步骤 ② 测量并写入流描述。如果进入范式时窗口尺寸已有变化，本次运行会停止，重新启动即可重新测量。
+- 启用 LSL 发布时，启动请求先检查由配置生成的 metadata。配置或 `stream_extras` 不合规时拒绝启动，错误会指出字段。运行时的窗口和布局在步骤 ② 测量并写入流描述。如果进入范式时窗口尺寸已有变化，本次运行会停止，重新启动即可重新测量。
 - `<paradigm>` 是范式自己补充的派生信息（范式实现可选方法 `stream_extras(config)`，返回一层“名字 → 标量”；名字须以字母或 `_` 开头，只含字母、数字、`_`、`.`、`-`）。Web Grid 的 `state.target.row` 和 `state.target.col` 从 1 开始计数，与标签和 `events.csv` 一致。读取旧 XDF 时，按其流头的 `grid_index_base` 解释行列号。
 
 #### 从 `bcimi.state/2` 升级
@@ -603,7 +603,7 @@ uv run webgrid --reward test --reward-magnitude 50
 ```text
 configs/velocity_input.example.toml   # demo / 摇杆 / LSL 控制流
 configs/reward.example.toml           # 奖励硬件
-configs/lsl_outputs.example.toml      # LSL 状态流
+configs/lsl_outputs.example.toml      # Web Grid 逐帧行为流
 ```
 
 复制成不带 `.example` 的本地文件（已 gitignore），然后显式传给 `--device-config`（可重复）：

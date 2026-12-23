@@ -8,14 +8,21 @@ from typing import ClassVar
 from ...core.config import BaseConfig
 from ...core.params import CONDITION, DEVICE, EXPERIMENT, HOST, NON_BLANK, Form, param
 
+_LSL = "LSL 行为流"
+
 
 @dataclass(frozen=True)
 class WebGridConfig(BaseConfig):
     """Grid geometry, trial count and selection rule of the web-grid task."""
 
+    lsl_state: bool = param(
+        False, scope=DEVICE, replay=HOST,
+        form=Form(f"发布 {_LSL}", _LSL, hint="每帧发送状态、光标和事件"),
+        help="publish the Web Grid LSL behavior stream on each display flip",
+    )
     lsl_state_stream: str = param(
         "BcimiFrame", scope=DEVICE, replay=HOST, pattern=NON_BLANK,
-        form=Form("逐帧行为流名称", "LSL 状态流"), help="LSL frame stream name",
+        form=Form("逐帧行为流名称", _LSL), help="LSL frame stream name",
     )
     # Flip-driven streams have no configurable polling interval.
     lsl_state_rate: ClassVar[float] = 0.0

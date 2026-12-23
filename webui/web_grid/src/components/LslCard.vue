@@ -49,7 +49,7 @@ const streams = computed(() => {
       <div v-if="stream.error" class="error" data-lsl="error">{{ stream.error }}</div>
     </div>
     <div v-if="status && !status.running" class="note hint">
-      “发布 LSL 状态流”控制行为流。Web Grid 每帧发送状态、光标和事件。
+      勾选“发布 LSL 行为流”后，Web Grid 每帧通过同一条流发送状态、光标和事件。
     </div>
     <div v-else-if="status?.live" class="note hint">
       请在 LabRecorder 勾选行为流。客户端连接仅表示有订阅，无法确认录制是否开始。

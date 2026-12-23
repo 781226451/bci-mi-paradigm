@@ -5,7 +5,7 @@ export const PARADIGM = {
   subject: "e2e-cli",
   /** Inline form fields rendered from the schema (device parameters live in dialogs). */
   fieldCount: 28,
-  groups: ["会话", "实验设计", "任务", "奖励设备", "奖励策略", "输入", "显示", "LSL 状态流"],
+  groups: ["会话", "实验设计", "任务", "奖励设备", "奖励策略", "输入", "显示", "LSL 行为流"],
   canvasCard: "实时网格",
   /** An experiment-scope int field and its default. */
   intField: { name: "rows", value: 12 },

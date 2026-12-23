@@ -67,8 +67,10 @@ test.describe("control panel shell", () => {
       String(PARADIGM.intField.value),
     );
     for (const name of ["lsl_state", "lsl_state_stream"]) {
-      await expect(page.locator(`[data-group="LSL 状态流"] [data-field=${name}]`)).toBeVisible();
+      await expect(page.locator(`[data-group="LSL 行为流"] [data-field=${name}]`)).toBeVisible();
     }
+    await expect(page.locator("[data-field=lsl_state] .label")).toHaveText("发布 LSL 行为流");
+    await expect(page.getByText("LSL 状态流", { exact: false })).toHaveCount(0);
 
     // Device selections are labelled from the device-family schema.
     await page.locator("[data-field=input] .n-base-selection").click();
@@ -495,7 +497,7 @@ test.describe("control panel shell", () => {
     const cursor = page.locator("[data-lsl=cursor]");
     await expect(status).toContainText("未启用");
     await expect(cursor).toHaveCount(0);
-    await expect(page.getByText("Web Grid 每帧发送", { exact: false })).toBeVisible();
+    await expect(page.getByText("Web Grid 每帧通过同一条流发送", { exact: false })).toBeVisible();
 
     await toggle(page, "lsl_state", true);
     await expect(status).toContainText("下次运行时打开");

@@ -37,6 +37,7 @@ from ..core.params import (
     CONDITION,
     ConfigError,
     Param,
+    config_param_map,
     config_params,
     device_families_of,
     plain,
@@ -157,8 +158,10 @@ def check_state_metadata(
     try:
         validate_desc(state_metadata(paradigm, config, families, session_id="check", run_id="check"))
     except Exception as exc:  # noqa: BLE001 - any failure here blocks the run
+        form = config_param_map(type(config))["lsl_state"].form
+        label = form.label if form else "lsl_state"
         raise ConfigError(
-            f"LSL 状态流 metadata 无效（{type(exc).__name__}: {exc}）；"
-            "请修正范式或参数，或关闭“发布 LSL 状态流”",
+            f"LSL 流元数据无效（{type(exc).__name__}: {exc}）。"
+            f"请修正范式或参数，或关闭“{label}”",
             path="lsl_state",
         ) from exc

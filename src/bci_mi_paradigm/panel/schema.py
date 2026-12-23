@@ -6,7 +6,7 @@ names a field; the declarations on the configuration class and the device
 registrations are the single source.
 
 Group order: 会话 → the paradigm's own groups (its ``form_layout``) → 奖励设备 →
-奖励策略 → 输入 → 显示 → LSL 状态流 (``BASE_GROUPS``).
+奖励策略 → 输入 → 显示 → LSL 状态流 or LSL 行为流 (``BASE_GROUPS``).
 """
 
 from __future__ import annotations
@@ -20,7 +20,7 @@ from ..core.params import BOOTSTRAP, config_param_map, config_params, section_fi
 from ..reward.sink import serial_ports
 
 SESSION_GROUP = "会话"
-BASE_GROUPS: tuple[str, ...] = ("奖励设备", "奖励策略", "输入", "显示", "LSL 状态流")
+BASE_GROUPS: tuple[str, ...] = ("奖励设备", "奖励策略", "输入", "显示", "LSL 状态流", "LSL 行为流")
 
 
 def form_groups(paradigm: Paradigm) -> list[tuple[str, list[str]]]:

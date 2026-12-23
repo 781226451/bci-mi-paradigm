@@ -272,6 +272,21 @@ def test_form_schema_matches_config_fields() -> None:
     assert set(schema["devices"]) >= {"input", "reward"}
 
 
+@pytest.mark.parametrize(
+    ("paradigm", "title", "names"),
+    [
+        ("web_grid", "LSL 行为流", ["lsl_state", "lsl_state_stream"]),
+        ("center_out", "LSL 状态流", ["lsl_state", "lsl_state_stream", "lsl_state_rate"]),
+    ],
+)
+def test_lsl_group_matches_paradigm(paradigm: str, title: str, names: list[str]) -> None:
+    schema = form_schema(get_paradigm(paradigm), FAMILIES)
+    group, = [group for group in schema["groups"] if group["title"].startswith("LSL")]
+    assert group["title"] == title
+    assert [field["name"] for field in group["fields"]] == names
+    assert group["fields"][0]["label"] == f"发布 {title}"
+
+
 def test_resolve_edits_validates_and_keeps_the_draft(station) -> None:
     resolved = station.resolve_edits(
         {
@@ -1393,7 +1408,7 @@ def test_a_bad_stream_description_refuses_the_start(station, monkeypatch, tmp_pa
     )
     assert status == 400
     assert payload["field"] == "lsl_state"
-    assert "paradigm.order" in payload["error"] and "关闭“发布 LSL 状态流”" in payload["error"]
+    assert "paradigm.order" in payload["error"] and "关闭“发布 LSL 行为流”" in payload["error"]
     # Nothing was queued and no session directory exists.
     assert station.snapshot()["status"] == "idle"
     assert list(tmp_path.iterdir()) == []
