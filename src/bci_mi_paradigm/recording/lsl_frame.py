@@ -9,6 +9,7 @@ from typing import Any
 
 from loguru import logger
 
+from ..errors import ErrorSink, ReportedError
 from .events import SessionBoundaries
 from .lsl import LslFrameOutlet
 from .lsl_cursor import LslCursorPublisher
@@ -24,6 +25,7 @@ class LslFramePublisher(LslCursorPublisher):
         snapshot: Callable[[], dict[str, Any] | None], stream_name: str = "BcimiFrame",
         boundaries: SessionBoundaries | None = None,
         capacity: int = 4096, outlet_factory: Callable[..., Any] = LslFrameOutlet,
+        error_sink: ErrorSink | None = None,
     ) -> None:
         self.stream_name = stream_name
         self._boundaries = boundaries or SessionBoundaries(clock)
@@ -40,6 +42,7 @@ class LslFramePublisher(LslCursorPublisher):
         super().__init__(
             {**metadata, "schema": FRAME_SCHEMA, "state_rate": 0}, clock,
             capacity=capacity, outlet_factory=partial(outlet_factory, stream_name=stream_name),
+            error_sink=error_sink,
         )
 
     @property
@@ -54,6 +57,9 @@ class LslFramePublisher(LslCursorPublisher):
             self._queue_boundary(sample)
         except Exception as exc:
             self._boundary_error = f"{type(exc).__name__}: {exc}"
+            if not isinstance(exc, ReportedError):
+                code = "session_end_failed" if sample["final"] else "session_start_failed"
+                self._report(code, exc, sample=sample)
             raise
         if sample["final"]:
             self._end_sequence = self.enqueued
@@ -87,7 +93,10 @@ class LslFramePublisher(LslCursorPublisher):
             self._close()
         except TimeoutError as exc:
             error = f"TimeoutError: {exc}"
-            logger.error("{}", error)
+            if self._error_sink is None:
+                logger.error("{}", error)
+            else:
+                self._report("close_timeout", exc)
         # The worker increments sent only after push returns. A timeout can
         # leave a push in flight, or occur during linger after a successful push.
         with self._condition:

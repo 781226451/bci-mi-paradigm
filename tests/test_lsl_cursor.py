@@ -5,7 +5,9 @@ from unittest.mock import Mock
 
 import pytest
 
+from bci_mi_paradigm.errors import ErrorHandler, ReportedError, Severity
 from bci_mi_paradigm.paradigms.web_grid.session import ClickEvent
+from bci_mi_paradigm.recording.lsl_state import LslStatePublisher
 from bci_mi_paradigm.recording.lsl import LslCursorOutlet, pylsl
 from bci_mi_paradigm.recording.lsl_cursor import LslCursorPublisher
 
@@ -118,6 +120,37 @@ def test_cursor_full_queue_is_reported_without_overwriting_pending_data():
             release.set()
     assert [c.args[1:] for c in outlet.push.call_args_list] == [(1, 1), (2, 2)]
     outlet.close.assert_called_once()
+
+
+def test_worker_and_flush_share_one_error_identity():
+    handler = ErrorHandler()
+    outlet = Mock()
+    outlet.consumers.return_value = 0
+    outlet.push.side_effect = OSError("broken")
+    with pytest.raises(ReportedError) as caught:
+        with LslCursorPublisher(META, lambda: 1.25, outlet_factory=lambda *_: outlet,
+                                error_sink=handler.queue) as stream:
+            stream.sample(1, (1, 1))
+            stream.flush()
+    pending, decision = handler.next_pending()
+    assert pending.event is caught.value.event
+    assert pending.event.time_s == 1.25 and pending.event.code == "send_failed"
+    assert decision.stop_session and handler.handle(caught.value.event) is None
+    handler.acknowledge(pending)
+    assert handler.summary()["total"] == 1
+
+
+def test_state_stream_recovers_from_a_transient_warning(monkeypatch):
+    handler = ErrorHandler()
+    stream = LslStatePublisher(lambda: {}, "test", 10, error_sink=handler.queue)
+    monkeypatch.setattr(stream._closing, "wait", lambda *_: None)
+    outlet = Mock(sent=1)
+    outlet.push.side_effect = [OSError("temporary"), None]
+    stream._tick(outlet)
+    pending, decision = handler.next_pending()
+    assert pending.event.severity is Severity.WARNING and not decision.stop_session
+    stream._tick(outlet)
+    assert stream.error is None and stream.sent == 1
 
 
 def test_cursor_start_failure_reaches_session():

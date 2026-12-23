@@ -11,6 +11,7 @@ from typing import Any, Protocol, Self
 
 from loguru import logger
 
+from ..errors import ErrorEvent, ErrorSink, ReportedError, Severity
 from .lsl import LslCursorOutlet, pylsl
 from .lsl_state import FINAL_LINGER_S, OPEN_TIMEOUT_S
 
@@ -34,7 +35,11 @@ class LslCursorPublisher:
     def __init__(
         self, metadata: Mapping[str, Any], clock: Callable[[], float], *,
         capacity: int = 4096, outlet_factory: Callable[..., Any] = LslCursorOutlet,
+        error_sink: ErrorSink | None = None,
     ) -> None:
+        self._clock = clock
+        self._error_sink = error_sink
+        self._failure_event: ErrorEvent | None = None
         self.source_id = f"bcimi-{self.kind}-{metadata['session']['run_id']}"
         # Map event times, including sub-frame presses, before enqueueing. A
         # single offset preserves intervals and is also stored in the XDF.
@@ -76,7 +81,26 @@ class LslCursorPublisher:
 
     def _check(self) -> None:
         if self._failure is not None:
+            if self._failure_event is not None:
+                raise ReportedError(self._failure_event) from self._failure
             raise RuntimeError(f"{self.stream_name} failed: {self._failure}") from self._failure
+
+    def _report(
+        self, code: str, exc: Exception, *, severity: Severity = Severity.ERROR,
+        sample: Mapping[str, Any] | None = None,
+    ) -> ErrorEvent | None:
+        if self._error_sink is None:
+            return None
+        sample = sample or {}
+        progress = sample.get("progress") or {}
+        event = ErrorEvent(
+            source="lsl", code=code, message=f"{self.stream_name} failed: {exc}",
+            time_s=self._clock(), device_id=self.stream_name, severity=severity,
+            frame_index=sample.get("frame_index"), block=progress.get("block"),
+            trial=progress.get("trials_done"), stage=sample.get("kind", self.kind),
+        )
+        self._error_sink.report(event)
+        return event
 
     def sample(self, when: float, xy: tuple[float, float]) -> None:
         """Use PsychoPy event time. A flip or press may coincide with a frame."""
@@ -164,6 +188,7 @@ class LslCursorPublisher:
 
     def _run(self) -> None:
         outlet = None
+        point = None
         try:
             outlet = self._factory(self._metadata, self.offset_s, self.source_id)
             self._opened.set()
@@ -183,6 +208,7 @@ class LslCursorPublisher:
                         break
                     point = self._queue.popleft()
                 outlet.push(*point)
+                point = None
                 with self._condition:
                     self.sent += 1
                     self._condition.notify_all()
@@ -190,10 +216,16 @@ class LslCursorPublisher:
             if self.sent and outlet.consumers():
                 time.sleep(FINAL_LINGER_S)
         except Exception as exc:
+            sample = point[1] if point and self.kind == "frame" else None
+            code = "open_failed" if outlet is None else "send_failed"
+            if sample and sample.get("final"):
+                code = "session_end_failed"
+            self._failure_event = self._report(code, exc, sample=sample)
             with self._condition:
                 self._failure = exc
                 self._condition.notify_all()
-            logger.exception("{} failed after {} samples", self.stream_name, self.sent)
+            if self._error_sink is None:
+                logger.exception("{} failed after {} samples", self.stream_name, self.sent)
         finally:
             self.consumers = 0
             self._opened.set()
@@ -203,4 +235,7 @@ class LslCursorPublisher:
                     outlet.close()
                 except Exception as exc:
                     self._close_error = f"{type(exc).__name__}: {exc}"
-                    logger.exception("could not close {}", self.stream_name)
+                    if self._error_sink is None:
+                        logger.exception("could not close {}", self.stream_name)
+                    else:
+                        self._report("close_failed", exc, severity=Severity.WARNING)

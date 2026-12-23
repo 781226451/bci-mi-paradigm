@@ -297,8 +297,9 @@ def test_a_state_stream_that_cannot_be_created_fails_the_run(tmp_path: Path, mon
     assert paradigm.seen == {}  # the paradigm did not run
     directory = next((tmp_path / "sub-01").iterdir())
     events = _events(directory)
-    assert [row["event"] for row in events][-2:] == ["startup_failed", "session_end"]
-    detail = json.loads(events[-2]["detail"])
+    assert [row["event"] for row in events][-3:] == ["startup_failed", "error", "session_end"]
+    assert json.loads(events[-2]["detail"])["code"] == "open_failed"
+    detail = json.loads(events[-3]["detail"])
     assert detail["stage"] == "lsl_state" and "no network interface" in detail["error"]
     assert "streams_opened" not in [row["event"] for row in events]
     summary = json.loads((directory / "result" / "summary.json").read_text(encoding="utf-8"))["results"]
@@ -326,7 +327,8 @@ def test_stream_has_measured_geometry_before_entering_paradigm(tmp_path, monkeyp
         return win
 
     class Publisher:
-        def __init__(self, snapshot, stream_name, rate, *, metadata, source_id):
+        def __init__(self, snapshot, stream_name, rate, *, metadata, source_id, error_sink, clock):
+            assert callable(error_sink.report) and callable(clock)
             self.stream_name = stream_name
             self.metadata = metadata
 
@@ -343,7 +345,8 @@ def test_stream_has_measured_geometry_before_entering_paradigm(tmp_path, monkeyp
         stream_name = "BcimiCursor"
         kind = "cursor"
 
-        def __init__(self, metadata, clock):
+        def __init__(self, metadata, clock, *, error_sink):
+            assert callable(error_sink.report)
             self.metadata = metadata
             assert metadata["session"]["run_id"] == monitor.run_id
             assert callable(clock)
@@ -363,8 +366,8 @@ def test_stream_has_measured_geometry_before_entering_paradigm(tmp_path, monkeyp
         def finish_session(self):
             return {"session_end_status": "sent", "error": None}
 
-        def __init__(self, metadata, clock, *, snapshot, stream_name, boundaries):
-            super().__init__(metadata, clock)
+        def __init__(self, metadata, clock, *, snapshot, stream_name, boundaries, error_sink):
+            super().__init__(metadata, clock, error_sink=error_sink)
             assert callable(snapshot) and stream_name == "BcimiFrame"
             self.stream_name = stream_name
 

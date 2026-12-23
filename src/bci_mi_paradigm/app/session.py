@@ -19,7 +19,7 @@ from ..core.config_resolve import ResolvedConfig
 from ..core.devices import DeviceFamilies
 from ..core.monitor import PARADIGM, STREAMS, RunStatus
 from ..core.paradigm import ExperimentResult
-from ..errors import ErrorHandler
+from ..errors import ErrorEvent, ErrorHandler, ReportedError
 from ..recording.error_dispatcher import ErrorDispatcher
 from ..recording.recorder import SessionRecorder, startup_stage
 from ..reward.sink import RewardCatalog, get_reward_catalog, use_reward_catalog
@@ -251,6 +251,7 @@ def start_session(
     locked = lock_session(resolved)
     recorder = locked.recorder
     run_monitor = _ParadigmMonitor(monitor, recorder)
+    error_sink = run_monitor.error_dispatcher.handler.queue
     resources = ExitStack()
     presentation = None
     publisher = None
@@ -288,20 +289,29 @@ def start_session(
                         cursor = resources.enter_context(LslFramePublisher(
                             metadata, recorder.clock, snapshot=monitor.lsl_snapshot,
                             stream_name=config.lsl_state_stream, boundaries=recorder.boundaries,
+                            error_sink=error_sink,
                         ))
                         run_monitor.frames = cursor
                     else:
                         publisher = LslStatePublisher(
                             monitor.lsl_snapshot, config.lsl_state_stream, config.lsl_state_rate or BaseConfig.lsl_state_rate,
                             metadata=metadata, source_id=state_source_id(monitor.run_id),
+                            error_sink=error_sink, clock=recorder.clock,
                         )
                         publisher.start()
                 if presentation is not None and publisher is not None:
                     with startup_stage(recorder, "lsl_cursor"):
                         cursor = resources.enter_context(
-                            LslCursorPublisher(metadata, recorder.clock)
+                            LslCursorPublisher(metadata, recorder.clock, error_sink=error_sink)
                         )
             except Exception as exc:
+                if isinstance(exc, ReportedError):
+                    run_monitor.error_dispatcher.handle(exc.event)
+                else:
+                    run_monitor.error_dispatcher.handle(ErrorEvent(
+                        source="lsl", code="open_failed", message=str(exc),
+                        time_s=recorder.now(), stage="startup",
+                    ))
                 monitor.stream_failed(f"{type(exc).__name__}: {exc}")
                 raise
         with startup_stage(recorder, "lsl_state"):

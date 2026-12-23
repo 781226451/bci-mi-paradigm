@@ -27,6 +27,7 @@ from typing import Any
 
 from loguru import logger
 
+from ..errors import ErrorEvent, ErrorSink, Severity
 from ..recording.lsl import LslStateOutlet
 
 Snapshot = Callable[[], dict[str, Any] | None]
@@ -55,7 +56,11 @@ class LslStatePublisher:
         outlet_factory: Callable[..., Any] = LslStateOutlet,
         open_timeout: float = OPEN_TIMEOUT_S,
         final_linger: float = FINAL_LINGER_S,
+        error_sink: ErrorSink | None = None,
+        clock: Callable[[], float] = time.monotonic,
     ) -> None:
+        self._error_sink = error_sink
+        self._clock = clock
         self.stream_name = stream_name
         self.rate = float(rate)
         self.source_id = source_id
@@ -117,6 +122,17 @@ class LslStatePublisher:
         return self._closed.wait(timeout)
 
     # --- the publisher thread --------------------------------------------
+    def _report(self, code: str, exc: Exception, severity: Severity) -> None:
+        if self._error_sink is None:
+            logger.log(severity.name, "LSL state {}: {}", code, exc)
+            return
+        accepted = self._error_sink.report(ErrorEvent(
+            source="lsl", code=code, message=f"{type(exc).__name__}: {exc}",
+            time_s=self._clock(), severity=severity, stage="state", device_id=self.stream_name,
+        ))
+        if not accepted:
+            self._closing.set()
+
     def _run(self) -> None:
         try:
             outlet = self._outlet_factory(
@@ -141,12 +157,12 @@ class LslStatePublisher:
                         time.sleep(self._final_linger)
                 except Exception as exc:  # noqa: BLE001 - closing anyway
                     self.error = f"{type(exc).__name__}: {exc}"
-                    logger.error("final LSL state push failed: {}", exc)
+                    self._report("session_end_failed", exc, Severity.ERROR)
         finally:
             try:
                 outlet.close()
             except Exception as exc:  # noqa: BLE001 - teardown must not fail
-                logger.debug("could not close the LSL state outlet: {}", exc)
+                self._report("close_failed", exc, Severity.WARNING)
             self.consumers = 0
             self._closed.set()
 
@@ -168,5 +184,5 @@ class LslStatePublisher:
             self.error = None
         except Exception as exc:  # noqa: BLE001 - keep publishing
             self.error = f"{type(exc).__name__}: {exc}"
-            logger.warning("LSL state push failed: {}", exc)
+            self._report("state_push_failed", exc, Severity.WARNING)
             self._closing.wait(1.0)

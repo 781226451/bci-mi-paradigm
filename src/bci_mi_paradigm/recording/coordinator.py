@@ -9,7 +9,7 @@ from loguru import logger
 
 from ..core.config import BaseConfig
 from ..core.monitor import RunStatus, SessionMonitor
-from ..errors import ErrorHandler, ReportedError
+from ..errors import ErrorEvent, ErrorHandler, ReportedError, Severity
 from ..reward.sink import DeliveryReport, RewardBackend, build_reward_backend
 from ..reward.system import RewardRecord, RewardState, RewardSystem
 from .error_dispatcher import ErrorDispatcher
@@ -90,12 +90,27 @@ class SessionCoordinator:
         else:
             self.monitor.add_trial(row, state=state, progress=progress, metrics=metrics)
 
+    def _stream_failure(self, exc: Exception, when: float) -> None:
+        self._cursor_error = self._cursor_error or _describe(exc)
+        if isinstance(exc, ReportedError):
+            self.errors.handle(exc.event)
+            return
+        full = isinstance(exc, BufferError)
+        self.errors.handle(ErrorEvent(
+            source="lsl", code="queue_full" if full else (
+                "flush_timeout" if isinstance(exc, TimeoutError) else "send_failed"
+            ),
+            message=_describe(exc), time_s=when, stage=self._stream_key,
+            severity=Severity.CRITICAL if full else Severity.ERROR,
+            block=self.rec.block if self.rec is not None else None,
+        ))
+
     def cursor(self, when: float, xy: tuple[float, float]) -> None:
         if self._cursor is not None:
             try:
                 self._cursor.sample(when, xy)
             except Exception as exc:
-                self._cursor_error = _describe(exc)
+                self._stream_failure(exc, when)
                 raise
 
     def frame(self, now: float, x: float, y: float, clicks: Iterable[CursorEvent]) -> None:
@@ -103,7 +118,7 @@ class SessionCoordinator:
             try:
                 self._cursor.frame(now, x, y, clicks)
             except Exception as exc:
-                self._cursor_error = _describe(exc)
+                self._stream_failure(exc, now)
                 raise
 
     def flipped(self, when: float, **fields: Any) -> None:
@@ -111,7 +126,7 @@ class SessionCoordinator:
             try:
                 self._frames.flipped(when, **fields)
             except Exception as exc:
-                self._cursor_error = _describe(exc)
+                self._stream_failure(exc, when)
                 raise
 
     def reward_trial(
@@ -197,7 +212,7 @@ class SessionCoordinator:
                 # Keep the outlet open for session_end until rewards settle.
                 stats = self._frames.flush() if self._frames is not None else self._cursor.finish()
             except Exception as exc:
-                self._cursor_error = self._cursor_error or _describe(exc)
+                self._stream_failure(exc, now)
                 error = error or exc
                 stats = self._cursor.statistics()
             if self._frames is None:
