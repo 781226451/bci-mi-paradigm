@@ -221,6 +221,14 @@ def test_replay_finds_the_snapshot_after_options_with_values(
     assert document is not None and document.path == str(path.resolve())
 
 
+def test_reward_failure_policy_is_replayable_and_defaults_for_older_snapshots(tmp_path):
+    path = _snapshot(tmp_path, stop_on_reward_error=True)
+    assert _replay(path).config.stop_on_reward_error is True
+    previous = path.read_text(encoding="utf-8").replace("stop_on_reward_error = true\n", "")
+    path.write_text(previous, encoding="utf-8")
+    assert _replay(path).config.stop_on_reward_error is False
+
+
 def test_replay_rejects_incomplete_snapshots(tmp_path: Path) -> None:
     path = _snapshot(tmp_path)
     text = path.read_text(encoding="utf-8").replace("rows = 12\n", "")

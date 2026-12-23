@@ -38,6 +38,7 @@ reward = "serial"            # serial | test | off
 reward_policy = "per_hit"    # per_hit | ratio | none
 reward_ratio = 2             # used by the "ratio" policy (FR-n)
 reward_magnitude = 50.0      # physical reward magnitude per payout
+stop_on_reward_error = false # stop on reward delivery failure if enabled
 
 # --- display ----------------------------------------------------------
 fullscreen = true

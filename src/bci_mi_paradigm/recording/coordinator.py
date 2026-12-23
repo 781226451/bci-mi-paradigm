@@ -10,7 +10,7 @@ from loguru import logger
 
 from ..core.config import BaseConfig
 from ..core.monitor import RunStatus, SessionMonitor
-from ..errors import ErrorEvent, ErrorHandler, ReportedError, Severity
+from ..errors import ErrorEvent, ErrorHandler, ErrorPolicy, ReportedError, Severity
 from ..reward.sink import DeliveryReport, DeliveryStatus, RewardBackend, build_reward_backend
 from ..reward.system import RewardRecord, RewardState, RewardSystem
 from .error_dispatcher import ErrorDispatcher
@@ -40,7 +40,7 @@ class SessionCoordinator:
         shared = getattr(monitor, "error_dispatcher", None)
         self._owns_errors = not isinstance(shared, ErrorDispatcher)
         self.errors = shared if not self._owns_errors else ErrorDispatcher(
-            ErrorHandler(), recorder, monitor,
+            ErrorHandler(ErrorPolicy(stop_on_reward_error=config.stop_on_reward_error)), recorder, monitor,
         )
         self._cursor = cursor_stream
         self._frames = (
@@ -54,6 +54,7 @@ class SessionCoordinator:
         self._clock = recorder.now if recorder is not None else time.monotonic
         self._reward_context: dict[int, tuple[int | None, int | None]] = {}
         self._reward_block: int | None = None
+        self._aborting_rewards = False
         backend = reward_backend or build_reward_backend(
             config, recorder.dir if recorder is not None else None
         )
@@ -221,7 +222,10 @@ class SessionCoordinator:
 
     def _reward_delivery(self, report: DeliveryReport) -> None:
         block, trial = self._reward_context.pop(report.reward_id, (None, None))
-        if report.status in (DeliveryStatus.ERROR, DeliveryStatus.DROPPED):
+        # An intentional cancellation during operator abort is not a device fault.
+        if report.status == DeliveryStatus.ERROR or (
+            report.status == DeliveryStatus.DROPPED and not self._aborting_rewards
+        ):
             when = self._clock()
             if report.monotonic_s is not None:
                 when -= time.monotonic() - report.monotonic_s
@@ -237,7 +241,8 @@ class SessionCoordinator:
             )
 
     def _reward_state(self, state: RewardState) -> None:
-        self.errors.notify(self.errors.monitor.update,
+        self.errors.notify(
+            self.errors.monitor.update,
             metrics={
                 "reward_mode": self.reward_system.device_id,
                 "reward_policy": self.config.reward_policy,
@@ -295,6 +300,7 @@ class SessionCoordinator:
                 error is not None or status != "finished" or self.monitor.stop_requested
                 or self.errors.handler.stop_cause is not None
             )
+            self._aborting_rewards = abort_rewards
             self.reward_system.close(aborted=abort_rewards)
         except Exception as exc:
             logger.exception("reward shutdown failed")
@@ -372,6 +378,7 @@ class SessionCoordinator:
     def close(self) -> None:
         try:
             if self._summary is None:
+                self._aborting_rewards = True
                 self.reward_system.close(aborted=True)
         except Exception:  # noqa: BLE001 - teardown must not fail
             logger.exception("error closing the reward system")

@@ -30,6 +30,8 @@ import { connect, disconnect, station } from "@/stores/station";
 const ABORTED = ["aborted", "cancelled", "stopped"];
 
 const cfg = computed(() => station.config ?? {});
+const diagnostics = computed(() => station.metrics.errors);
+const latest = computed(() => diagnostics.value?.latest);
 const phase = computed(() => {
   // "finishing": the outcome is sealed and the paradigm is cleaning up or holding
   // its end screen.  The sealed outcome tells the experimenter which one it is.
@@ -155,7 +157,7 @@ onBeforeUnmount(disconnect);
         {{ station.error }}
       </n-alert>
       <n-alert v-if="station.runError" type="error" class="run-error">
-        实验失败：{{ station.runError }}
+        {{ station.outcome === "finished" ? "实验已完成，收尾出错" : "实验失败" }} · {{ station.runError }}
       </n-alert>
 
       <main class="layout">
@@ -176,6 +178,28 @@ onBeforeUnmount(disconnect);
         <section class="col right">
           <MonitorCard />
           <LslCard />
+          <n-card v-if="diagnostics?.total" title="会话异常" size="small" data-testid="session-errors">
+            <div class="error-counts">
+              <n-tag size="small" :type="diagnostics.warnings ? 'warning' : 'default'">警告 {{ diagnostics.warnings }}</n-tag>
+              <n-tag size="small" :type="diagnostics.errors ? 'error' : 'default'">错误 {{ diagnostics.errors }}</n-tag>
+              <n-tag size="small" :type="diagnostics.critical ? 'error' : 'default'">严重 {{ diagnostics.critical }}</n-tag>
+              <n-tag v-if="diagnostics.rejected" size="small" type="error">队列拒收 {{ diagnostics.rejected }}</n-tag>
+            </div>
+            <div v-if="latest" class="diagnostic">
+              <strong>{{ latest.source }} · {{ latest.code }}</strong>
+              <span v-if="latest.device_id"> · {{ latest.device_id }}</span>
+              <span v-if="latest.block != null"> · 区块 {{ latest.block }}</span>
+              <span v-if="latest.trial != null"> · 试次 {{ latest.trial }}</span>
+              <span> · {{ latest.time_s.toFixed(3) }} s</span>
+              <div>{{ latest.message }}</div>
+            </div>
+            <div v-if="diagnostics.stop_cause" class="diagnostic">
+              停止原因 · {{ diagnostics.stop_cause.source }} · {{ diagnostics.stop_cause.message }}
+            </div>
+            <div v-if="diagnostics.failed_outputs.length" class="diagnostic">
+              已停用的输出通道 · {{ diagnostics.failed_outputs.join("、") }}
+            </div>
+          </n-card>
           <n-card title="进度" size="small">
             <ProgressCard />
           </n-card>
@@ -233,6 +257,18 @@ onBeforeUnmount(disconnect);
 
 .spacer {
   flex: 1;
+}
+
+.error-counts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.diagnostic {
+  margin-top: 8px;
+  overflow-wrap: anywhere;
+  font-size: 13px;
 }
 
 .layout {

@@ -18,7 +18,7 @@ def failure(source="lsl"):
 def test_failures_are_routed_once_even_if_outputs_fail(monkeypatch):
     rec = Mock(finalized=False)
     rec.record_error.side_effect = OSError("disk full")
-    monitor = Mock()
+    monitor = Mock(spec=NullMonitor)
     monitor.update.side_effect = OSError("offline")
     log = Mock(side_effect=RuntimeError("log full"))
     monkeypatch.setattr("bci_mi_paradigm.recording.error_dispatcher.logger.log", log)
@@ -39,7 +39,7 @@ def test_failures_are_routed_once_even_if_outputs_fail(monkeypatch):
 
 
 def test_preexisting_session_queue_is_shared_and_work_per_frame_is_bounded():
-    monitor = _ParadigmMonitor(NullMonitor(), Mock(finalized=False))
+    monitor = _ParadigmMonitor(NullMonitor(), Mock(finalized=False, config=make_config(reward="off")))
     handler = monitor.error_dispatcher.handler
     for _ in range(12):
         handler.queue.report(failure("reward"))

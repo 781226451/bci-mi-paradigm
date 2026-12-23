@@ -202,6 +202,22 @@ def test_closing_during_finishing_releases_the_end_screen_and_waits_for_finish()
         station.close()
 
 
+def test_diagnostics_reach_panel_and_history_without_changing_outcome():
+    station = make_station()
+    try:
+        run_id, view, stream = enter_with_stream(station)
+        view.complete(status="finished")
+        view.report_errors({"total": 1, "latest": {"code": "session_end_failed"}})
+        finish_run(station, run_id, "finished")
+        view.report_errors({"total": 2})
+        snapshot = station.snapshot()
+        assert snapshot["metrics"]["errors"]["total"] == 1
+        assert snapshot["runs"][-1]["metrics"]["errors"] == snapshot["metrics"]["errors"]
+        assert snapshot["outcome"] == "finished" and len(stream.finals) == 1
+    finally:
+        station.close()
+
+
 def test_manual_gate_checks_worker_errors_without_operator_confirmation():
     station = make_station()
     try:

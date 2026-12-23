@@ -9,6 +9,7 @@ import pytest
 
 from conftest import begin_run, current_view, finish_run, make_resolved, make_station
 from bci_mi_paradigm.core.monitor import NullMonitor
+from bci_mi_paradigm.errors import ReportedError
 from bci_mi_paradigm.paradigms.center_out import runner as center
 from bci_mi_paradigm.paradigms.web_grid import runner as grid
 from bci_mi_paradigm.recording.lsl_cursor import LslCursorPublisher
@@ -273,6 +274,33 @@ def test_worker_send_error_keeps_trial_and_local_counters(tmp_path, name):
     with rec.events_path.open(encoding="utf-8-sig", newline="") as file:
         events = [row["event"] for row in csv.DictReader(file)]
     assert events[-2:] == ["lsl_cursor_failed", "session_end" if name == "web_grid" else "run_failed"]
+
+
+@pytest.mark.parametrize("name", ["web_grid", "center_out"])
+@pytest.mark.parametrize("strict", [False, True])
+def test_last_reward_failure_is_settled_before_seal(tmp_path, name, strict):
+    class ShutdownFailure(DelayedReward):
+        def poll(self):
+            if super().poll():
+                return [DeliveryReport(DeliveryStatus.ERROR, "test", "lost reward", reward_id=1)]
+            return []
+
+    resolved = make_resolved(name, trials=1, blocks=1, selection="click", reward="test",
+                             stop_on_reward_error=strict)
+    with SessionRecorder(resolved.config, directory=tmp_path, session_id="test",
+                         trial_fields=resolved.paradigm.trial_fields) as rec:
+        app = scoring_frame(name, resolved, NullMonitor(), rec, None, ShutdownFailure())
+        if strict:
+            with pytest.raises(ReportedError, match="lost reward"):
+                app.run()
+        else:
+            app.run()
+    results = json.loads(rec.summary_path.read_text(encoding="utf-8"))["results"]
+    assert results["status"] == ("failed" if strict else "finished")
+    assert results["errors"]["total"] == results["reward"]["errors"] == 1
+    assert results["errors"]["latest"]["trial"] == 1
+    assert bool(results["errors"]["stop_cause"]) == strict
+    assert results["recording"]["trials_written"] == 1
 
 
 def test_missing_local_trial_fails_the_run(tmp_path, monkeypatch):

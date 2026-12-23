@@ -44,6 +44,7 @@ export interface ExperimentConfigView {
   max_seconds?: number;
   reward?: string;
   reward_policy?: string;
+  stop_on_reward_error?: boolean;
   reward_ratio?: number;
   reward_magnitude?: number;
   /** device kind -> parameters (only configured devices). */
@@ -80,7 +81,27 @@ export interface Progress {
   block_elapsed?: number | null;
 }
 
+interface SessionError {
+  source: string;
+  code: string;
+  message: string;
+  time_s: number;
+  device_id: string | null;
+  block: number | null;
+  trial: number | null;
+}
+
 export interface Metrics {
+  errors?: {
+    total: number;
+    warnings: number;
+    errors: number;
+    critical: number;
+    rejected: number;
+    failed_outputs: string[];
+    latest: SessionError | null;
+    stop_cause: SessionError | null;
+  };
   attempts?: number;
   hits?: number;
   timeouts?: number;

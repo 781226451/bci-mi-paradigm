@@ -1,8 +1,24 @@
 # 实验异常处理
 
-`bci_mi_paradigm.errors` 仅依赖 Python 标准库。每个实验会话创建一个 `ErrorHandler`，由它创建并持有同一个会话的 `ErrorQueue`。工作线程只接收 `ErrorSink` 接口。所有实际 I/O 由实验协调器在实验线程执行。
+`bci_mi_paradigm.errors` 仅依赖 Python 标准库。每个实验会话创建一个 `ErrorHandler`，由它持有会话专属的 `ErrorQueue`。LSL 工作线程通过 `ErrorSink` 上报异常。实验线程中的 `recording.error_dispatcher.ErrorDispatcher` 执行记录、面板通知和运行日志写入。
 
-当前已提供独立模块和 `SessionRecorder.record_error()`。LSL、奖励系统及实验协调器尚未切换到新流程。
+`start_session()` 在配置锁定后、打开 LSL 前创建会话监控适配器及其分发器。Web Grid 和 Center Out 通过 `SessionCoordinator` 共用该分发器。独立运行范式时协调器自行创建并关闭分发器。会话目录创建前的错误由应用层处理。
+
+## 配置和结果
+
+两个范式都在面板的奖励策略组中提供“奖励失败时停止实验”。也可用命令行 `--stop-on-reward-error` 或在实验配置文件顶层设置以下参数。
+
+```toml
+stop_on_reward_error = true
+```
+
+默认关闭。旧快照没有该字段时按 `false` 回放。开启后，奖励投递失败、丢弃和后端操作错误会请求停止。启动阶段无法打开配置的设备始终导致启动失败。
+
+- 在 `result/events.csv` 中筛选 `event=error`。异常身份、级别、来源、错误代码、设备和帧号保存在 `detail` JSON 中。时间和区块来自事件，试次写入 `trial` 或 `target_index`。原有的启动、输入和 LSL 标记继续保留。
+- `result/summary.json` 中的 `results.errors` 汇总决策次数、重复和拒收次数、首次停止原因、最近处理的事件和失效通道。严重程度升级单独计数。已发布的结果文件保持不变。
+- 控制台通过 SSE 的 `metrics.errors` 展示异常。发布完成后才到达的诊断仅更新可用的面板和日志。已封存结果不会被重新打开。
+- 奖励线程沿用 `DeliveryReport`。实验线程根据 `reward_id` 找回原区块和试次，串口后端提供完成时间。自定义后端未提供时间时使用收到报告的时间。
+- LSL 状态快照短暂发送失败按警告处理。计分帧必须在奖励发放前成功提交至本地 LSL outlet，普通渲染帧无需等待发送。
 
 ## 数据流
 
@@ -10,7 +26,7 @@
 flowchart LR
   W[工作线程] -->|report| Q[ErrorQueue]
   Q -->|读取未确认事件| H[ErrorHandler]
-  C[实验协调器] -->|同步异常| H
+  C[异常分发器] -->|同步异常| H
   H -->|ErrorDecision| C
   C -->|确认完成| Q
   C --> R[Recorder]
@@ -46,7 +62,7 @@ while (delivery := handler.next_pending()) is not None:
     handler.acknowledge(pending)
 ```
 
-`apply_decision` 代表协调器的输出与停止操作。实验循环可以限制每帧处理的数量，退出前应处理全部待确认事件。不要把协调器的处理接口与底层队列的直接确认接口混用。
+`apply_decision` 代表分发器的输出操作。两个范式在帧开始时和奖励发放前后检查异常，每次检查最多处理 8 条。需要停止时通过 `ReportedError` 进入原有失败结算路径。等待操作员确认启动时也会定期检查，输出在控制器锁外执行。退出前要处理全部待确认事件。
 
 - 重试未确认的事件时保留原停止决策，跳过上次处理时已失效的通道。确认后该事件移出队列。外部 I/O 成功后、确认前若发生中断，重试可能再次输出，接入方应以事件身份和级别识别重复写入。
 - 处理器默认保存最近 8,192 个 `(source, error_id)`。相同或较低级别的重复上报返回 `None`，仍需确认队列项。级别升高时重新决策。超出历史窗口后旧 ID 可能再次处理。首次停止原因和停用通道独立于历史窗口。
@@ -69,7 +85,7 @@ while (delivery := handler.next_pending()) is not None:
 
 1. 只有 `report()` 可由多个线程调用。普通上报和需停止的上报各自按接收顺序交付。唯一的消费线程读取和确认时不获取生产者锁。正在处理的事件确认后优先交付需停止的上报。`queue.stop_pending` 在需要尽快处理停止请求时为真。
 2. 队列默认容量为 4,096 条。首次满载拒收时，预留位置会生成一条严重的 `queue_full` 诊断。通过 `queue.pending_count` 查看积压，`queue.rejected_count` 查看满载拒收次数。
-3. 准备确定结果时，让影响结果的生产者完成上报，处理并确认已有事件，再调用 `handler.seal()`。尚有待确认事件时该调用抛出 `RuntimeError`。封存检查和入队共用一把锁。
+3. 协调器先等待已提交的 LSL 数据并结算奖励，再调用 `ErrorDispatcher.seal()`。它通过 `queue.try_seal()` 检测与封存并发到达的事件，处理后重试。直接调用 `handler.seal()` 且有未确认事件时会抛出 `RuntimeError`。封存检查和入队共用一把锁。
 4. `stop_cause` 保存首次请求停止的原因。封存后，`session_end` 发送故障等仍可上报和记录，但不能改变实验结果。
 5. 全部生产者退出后调用 `handler.queue.close()`，再确认所有剩余诊断。每个会话使用独立的处理器和队列。
 
@@ -77,5 +93,8 @@ while (delivery := handler.next_pending()) is not None:
 
 ```powershell
 .\.venv\Scripts\python.exe -m pytest --noconftest tests/errors
-.\.venv\Scripts\python.exe -m pytest tests/test_recorder.py tests/test_architecture.py
+.\.venv\Scripts\python.exe -m pytest
+cd webui/web_grid  # 另一个面板在 webui/center_out
+npm run build
+npm run test:e2e -- shell.spec.ts
 ```

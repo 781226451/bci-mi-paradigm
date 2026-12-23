@@ -19,7 +19,7 @@ from ..core.config_resolve import ResolvedConfig
 from ..core.devices import DeviceFamilies
 from ..core.monitor import PARADIGM, STREAMS, RunStatus
 from ..core.paradigm import ExperimentResult
-from ..errors import ErrorEvent, ErrorHandler, ReportedError
+from ..errors import ErrorEvent, ErrorHandler, ErrorPolicy, ReportedError
 from ..recording.error_dispatcher import ErrorDispatcher
 from ..recording.recorder import SessionRecorder, startup_stage
 from ..reward.sink import RewardCatalog, get_reward_catalog, use_reward_catalog
@@ -179,7 +179,7 @@ def _abort_before(locked: LockedSession, step: str, monitor: "_ParadigmMonitor")
         "data_dir": str(locked.data_dir),
     }
     monitor.publish_result(summary, metrics={"aborted_before": step})
-    return ExperimentResult(status="aborted")
+    return ExperimentResult(status=summary["status"])
 
 
 class _ParadigmMonitor:
@@ -188,7 +188,8 @@ class _ParadigmMonitor:
     def __init__(self, view: SessionView, recorder: SessionRecorder) -> None:
         self._view = view
         self._recorder = recorder
-        self.error_dispatcher = ErrorDispatcher(ErrorHandler(), recorder, view)
+        policy = ErrorPolicy(stop_on_reward_error=recorder.config.stop_on_reward_error)
+        self.error_dispatcher = ErrorDispatcher(ErrorHandler(policy), recorder, view)
         self.frames: LslFramePublisher | None = None
         self.pending: dict[str, Any] = {}
         self.completed = False

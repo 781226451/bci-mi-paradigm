@@ -48,6 +48,32 @@ async function withRewardDevice(page: Page, kind: string, spec: Json, extra: (co
 }
 
 test.describe("control panel shell", () => {
+  test("shows session diagnostics from the event stream", async ({ page, request }) => {
+    const state = await (await request.get("/api/state")).json();
+    state.logs = [];
+    state.metrics.errors = {
+      total: 2, warnings: 1, errors: 1, critical: 0, rejected: 0, failed_outputs: [],
+      latest: { source: "reward", code: "delivery_failed", message: "wire lost", time_s: 2.5,
+                device_id: "serial", block: 2, trial: 7 },
+      stop_cause: null,
+    };
+    await page.route("**/events", (route) => route.fulfill({
+      contentType: "text/event-stream", body: "data: " + JSON.stringify(state) + "\n\n",
+    }));
+    await page.goto("/");
+    const card = page.getByTestId("session-errors");
+    await expect(card).toContainText("错误 1");
+    await expect(card).toContainText("wire lost");
+    await expect(card).toContainText("试次 7");
+  });
+
+  test("submits the strict reward policy over a live connection", async ({ page }) => {
+    const bodies = await captureStarts(page);
+    await page.goto("/");
+    await toggle(page, "stop_on_reward_error", true);
+    expect(await start(page, bodies)).toMatchObject({ values: { stop_on_reward_error: true } });
+  });
+
   test("renders the parameter form from the server schema", async ({ page }) => {
     await page.goto("/");
 

@@ -11,6 +11,7 @@ from conftest import make_config, make_resolved
 from loguru import logger
 
 from bci_mi_paradigm.core.params import ConfigError
+from bci_mi_paradigm.errors import ReportedError
 from bci_mi_paradigm.paradigms.web_grid.geometry import Layout
 from bci_mi_paradigm.paradigms.web_grid.reporting import Reporter
 from bci_mi_paradigm.paradigms.web_grid.settings import TRIAL_FIELDS
@@ -366,7 +367,8 @@ def test_async_delivery_outcome_is_logged_under_reward_block(
     assert "monotonic_s" not in rows[0]
 
 
-def test_pending_reward_failure_keeps_original_context(tmp_path):
+@pytest.mark.parametrize("strict", [False, True])
+def test_pending_reward_failure_keeps_original_context(tmp_path, strict):
     class DelayedFailure(DryRunRewardBackend):
         def deliver(self, transport):
             return DeliveryStatus.QUEUED
@@ -374,17 +376,21 @@ def test_pending_reward_failure_keeps_original_context(tmp_path):
         def poll(self):
             return [DeliveryReport(DeliveryStatus.ERROR, "test", "disconnected", reward_id=1)]
 
-    cfg = make_config(reward="test")
+    cfg = make_config(reward="test", stop_on_reward_error=strict)
     with open_recorder(cfg, tmp_path) as rec:
         reporter = Reporter(cfg, Layout.create(800, 600, 4, 4), rec, reward_backend=DelayedFailure())
         session = reporter.session
         session.reward_system.deliver(1.0, RewardDecision(reason="hit"), trial_index=7)
         rec.block = 2
-        session.check_errors()
+        if strict:
+            with pytest.raises(ReportedError, match="disconnected"):
+                session.check_errors()
+        else:
+            session.check_errors()
         session.reward_system.poll()  # stale duplicate backend report
         reporter.close()
         stats = session.errors.handler.summary()
-        assert stats["total"] == 1 and stats["stop_cause"] is None
+        assert stats["total"] == 1 and bool(stats["stop_cause"]) == strict
         event = stats["latest"]
         assert (event["block"], event["trial"], event["reward_id"]) == (1, 7, 1)
         assert event["message"] == "disconnected"

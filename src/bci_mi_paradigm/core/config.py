@@ -212,6 +212,11 @@ class BaseConfig:
         form=Form("奖励强度", _REWARD_POLICY, hint="物理量；单位与范围由奖励设备决定", step=1),
         help="physical reward magnitude per payout (default depends on the device)",
     )
+    stop_on_reward_error: bool = param(
+        False, scope=EXPERIMENT, replay=CONDITION,
+        form=Form("奖励失败时停止实验", _REWARD_POLICY, hint="默认记录故障并继续"),
+        help="stop the experiment if a reward fails or is dropped",
+    )
     reward_devices: Mapping[str, Mapping[str, Any]] = device_sections("reward")
 
     # --- live web dashboard (process settings) ----------------------------

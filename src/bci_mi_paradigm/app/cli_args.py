@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import argparse
 from collections.abc import Sequence
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -358,6 +359,10 @@ def resolve_snapshot(
         if isinstance(kind, str) and kind in family.devices:
             names = tuple(item.name for item in family.devices[kind].params)
             selected[f"{family_name}_devices"] = (kind, *names)
+    # Earlier snapshots used the same schema and always continued on a
+    # failed reward. Keep the original document hash for provenance.
+    if "stop_on_reward_error" not in document.config:
+        document = replace(document, config={**document.config, "stop_on_reward_error": False})
     check_complete(config_class, document.config, selected, document.path)
     ref = ReplayRef(
         path=document.path,

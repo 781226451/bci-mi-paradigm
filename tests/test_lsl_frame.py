@@ -78,11 +78,15 @@ def test_failed_trial_end_push_prevents_reward():
     outlet = Mock()
     outlet.push.side_effect = OSError("outlet failed")
     app, publisher, backend = scoring_app(outlet)
+    publisher._error_sink = app.session.errors.handler.queue
     with pytest.raises(RuntimeError, match="outlet failed"), publisher:
         app.run()
     assert backend.requests == 0
     assert app.summary["hits"] == 1 and app.summary["status"] == "failed"
     assert "outlet failed" in app.summary["lsl_frame"]["error"]
+    assert app.summary["errors"]["total"] == 1
+    fault = app.summary["errors"]["stop_cause"]
+    assert (fault["frame_index"], fault["block"], fault["trial"]) == (0, 1, 1)
 
 
 def test_ordinary_frame_does_not_wait_for_outlet(monkeypatch):

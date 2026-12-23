@@ -237,6 +237,15 @@ class RunController:
             self._status = "closed" if self._closing else "idle"
             self._bump()
 
+    def report_errors(self, run_id: str, summary: dict[str, Any]) -> None:
+        """Publish diagnostics during startup and cleanup without reopening the outcome."""
+        validate_value(summary)
+        with self._cond:
+            run = self._active(run_id)
+            if run is not None:
+                run.metrics["errors"] = summary
+                self._bump()
+
     def resolve_outcome(self, run_id: str, requested: RunStatus) -> RunStatus:
         """Freeze the stop decision before writing files, without holding the lock for I/O."""
         with self._cond:
@@ -340,7 +349,9 @@ class RunController:
             "paradigm": run.request.resolved.paradigm.name, "session_id": run.session_id,
             "data_dir": run.data_dir, "started": run.started, "finished": time.time(),
             "error": run.error, "duration_s": outcome.duration_s,
-            "plan": run.request.plan, "metrics": dict(outcome.metrics),
+            "plan": run.request.plan, "metrics": {
+                **outcome.metrics, **({"errors": run.metrics["errors"]} if "errors" in run.metrics else {}),
+            },
         })
         self._status = "closed" if self._closing else "idle"
         self._bump()

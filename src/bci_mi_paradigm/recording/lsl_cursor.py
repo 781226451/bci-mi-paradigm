@@ -93,11 +93,16 @@ class LslCursorPublisher:
             return None
         sample = sample or {}
         progress = sample.get("progress") or {}
+        # trials_done counts *completed* trials. Use the event on a scoring
+        # frame, or the currently visible target on a movement frame.
+        target = (sample.get("state") or {}).get("target") or {}
+        trial = next((e["trial"] for e in reversed(sample.get("events", ()))
+                      if e.get("trial") is not None), target.get("index"))
         event = ErrorEvent(
             source="lsl", code=code, message=f"{self.stream_name} failed: {exc}",
             time_s=self._clock(), device_id=self.stream_name, severity=severity,
             frame_index=sample.get("frame_index"), block=progress.get("block"),
-            trial=progress.get("trials_done"), stage=sample.get("kind", self.kind),
+            trial=trial, stage=sample.get("kind", self.kind),
         )
         self._error_sink.report(event)
         return event

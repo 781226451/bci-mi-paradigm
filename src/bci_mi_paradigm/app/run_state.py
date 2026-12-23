@@ -139,6 +139,9 @@ class SessionView:
     def set_blocks(self, blocks: list[dict[str, Any]]) -> None:
         self._controller.report(self.run_id, blocks=blocks)
 
+    def report_errors(self, summary: dict[str, Any]) -> None:
+        self._controller.report_errors(self.run_id, summary)
+
     def resolve_outcome(self, requested: RunStatus) -> RunStatus:
         return self._controller.resolve_outcome(self.run_id, requested)
 
