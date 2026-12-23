@@ -144,6 +144,8 @@ class DeliveryReport:
     latency_ms: float | None = None
     utc: str = ""
     reward_id: int = 0
+    # Capture worker completion independently of the next experiment poll.
+    monotonic_s: float | None = None
 
 
 class RewardBackend(Protocol):
@@ -417,6 +419,7 @@ class SerialRewardBackend:
                 ),
                 utc=_utc_now(),
                 reward_id=command.reward_id,
+                monotonic_s=time.monotonic(),
             )
         )
 

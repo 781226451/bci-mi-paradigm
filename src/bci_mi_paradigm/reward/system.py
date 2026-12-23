@@ -135,6 +135,7 @@ class RewardSystem:
         journal: RewardJournal | None = None,
         delivery_journal: DeliveryJournal | None = None,
         on_state: StateCallback | None = None,
+        on_fault: Callable[[str, Exception], None] | None = None,
         validate_configured_magnitude: bool = True,
     ) -> None:
         self.config = config
@@ -143,6 +144,8 @@ class RewardSystem:
         self.journal = journal
         self.delivery_journal = delivery_journal
         self.on_state = on_state
+        self.on_fault = on_fault
+        self._poll_failed = False
         self.device_id = backend.device_id
         self.capabilities = backend.capabilities
         self.unit = backend.capabilities.unit
@@ -225,7 +228,8 @@ class RewardSystem:
         except Exception as exc:  # noqa: BLE001 - reward failure must not end a trial
             status = DeliveryStatus.ERROR
             error = f"{type(exc).__name__}: {exc}"
-            logger.error("reward delivery failed: {}", error)
+            if self.on_fault is None:
+                logger.error("reward delivery failed: {}", error)
 
         audit = command.audit if command is not None else None
         record = RewardRecord(
@@ -269,6 +273,10 @@ class RewardSystem:
         self._notify()
         return record
 
+    @property
+    def pending(self) -> bool:
+        return bool(self._pending)
+
     def poll(self) -> list[DeliveryReport]:
         """Drain asynchronous backend results and update the counters."""
         if self._closed:
@@ -276,7 +284,16 @@ class RewardSystem:
         return self._drain()
 
     def _drain(self) -> list[DeliveryReport]:
-        reports = self.backend.poll()
+        try:
+            reports = self.backend.poll()
+        except Exception as exc:
+            if self.on_fault is None:
+                raise
+            if not self._poll_failed:
+                self.on_fault("poll_failed", exc)
+                self._poll_failed = True
+            return []
+        self._poll_failed = False
         self._apply_reports(reports)
         return reports
 
@@ -298,11 +315,9 @@ class RewardSystem:
                 self.dispatched_total += magnitude
             elif report.status == DeliveryStatus.ERROR:
                 self.errors += 1
-                logger.error(
-                    "reward {} failed asynchronously: {}",
-                    report.reward_id,
-                    report.error or "unknown error",
-                )
+                if self.on_fault is None:
+                    logger.error("reward {} failed asynchronously: {}",
+                                 report.reward_id, report.error or "unknown error")
             elif report.status == DeliveryStatus.DROPPED:
                 self.dropped += 1
             elif report.status == DeliveryStatus.SIMULATED:
@@ -321,12 +336,18 @@ class RewardSystem:
                 abort()
             else:
                 self.backend.close()
-        except Exception:  # noqa: BLE001 - teardown must not fail
-            logger.exception("could not close the reward backend")
+        except Exception as exc:
+            if self.on_fault is None:
+                logger.exception("could not close the reward backend")
+            else:
+                self.on_fault("close_failed", exc)
         try:
             reports = self.backend.poll()
-        except Exception:
-            logger.exception("could not read final reward reports")
+        except Exception as exc:
+            if self.on_fault is None:
+                logger.exception("could not read final reward reports")
+            elif not self._poll_failed:
+                self.on_fault("poll_failed", exc)
             reports = []
         self._apply_reports(reports)
         if self._pending:

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from collections.abc import Iterable
 from typing import TYPE_CHECKING, Any, cast
 
@@ -10,7 +11,7 @@ from loguru import logger
 from ..core.config import BaseConfig
 from ..core.monitor import RunStatus, SessionMonitor
 from ..errors import ErrorEvent, ErrorHandler, ReportedError, Severity
-from ..reward.sink import DeliveryReport, RewardBackend, build_reward_backend
+from ..reward.sink import DeliveryReport, DeliveryStatus, RewardBackend, build_reward_backend
 from ..reward.system import RewardRecord, RewardState, RewardSystem
 from .error_dispatcher import ErrorDispatcher
 from .recorder import SessionRecorder
@@ -49,6 +50,9 @@ class SessionCoordinator:
         self._held_trial: dict[str, Any] | None = None
         self._final_state: dict[str, Any] = {"phase": "done", "target": None, "dwell_progress": 0.0}
         self._summary: dict[str, Any] | None = None
+        self._clock = recorder.now if recorder is not None else time.monotonic
+        self._reward_context: dict[int, tuple[int | None, int | None]] = {}
+        self._reward_block: int | None = None
         backend = reward_backend or build_reward_backend(
             config, recorder.dir if recorder is not None else None
         )
@@ -59,6 +63,7 @@ class SessionCoordinator:
                 journal=self._reward_record,
                 delivery_journal=self._reward_delivery,
                 on_state=self._reward_state,
+                on_fault=self._reward_fault,
                 validate_configured_magnitude=reward_backend is not None,
             )
             self._reward_state(self.reward_system.state())
@@ -129,13 +134,45 @@ class SessionCoordinator:
                 self._stream_failure(exc, when)
                 raise
 
+    def check_errors(self) -> None:
+        if self.reward_system.pending:
+            self.reward_system.poll()
+        self.errors.check()
+
+    def input_failed(
+        self, now: float, *, source: str, reason: str, error: str, block: int, trial: int | None,
+    ) -> None:
+        code = {"stale": "sample_timeout", "read_error": "read_failed",
+                "invalid_sample": "invalid_sample"}.get(reason, "source_lost")
+        event = ErrorEvent(source="input", code=code, time_s=now, message=error,
+                           device_id=source, block=block, trial=trial, reason=reason)
+        self.errors.handle(event)
+        # Keep the legacy input_failed marker for existing analysis tools.
+        recorder = self.rec
+        if recorder is not None:
+            self.errors.record(event, lambda: recorder.input_failed(
+                now, source=source, reason=reason, error=error,
+            ))
+
+    def _reward_fault(self, code: str, exc: Exception) -> None:
+        self.errors.handle(ErrorEvent(
+            source="reward", code=code, message=_describe(exc), time_s=self._clock(),
+            device_id=self.reward_system.device_id,
+        ))
+
     def reward_trial(
         self, now: float, trial: Any, *, block: int
     ) -> RewardRecord | None:
         """Poll pending deliveries, then ask the policy about one trial."""
         self.reward_system.poll()
-        record = self.reward_system.on_trial(now, trial, block=block)
+        self.errors.check()
+        self._reward_block = block
+        try:
+            record = self.reward_system.on_trial(now, trial, block=block)
+        finally:
+            self._reward_block = None
         self.reward_system.poll()
+        self.errors.check()
         return record
 
     def _reward_record(
@@ -145,6 +182,11 @@ class SessionCoordinator:
         now: float,
         trial_index: int | None,
     ) -> None:
+        block = self._reward_block or (self.rec.block if self.rec is not None else None)
+        if record.status == DeliveryStatus.QUEUED:
+            self._reward_context[record.reward_id] = (block, trial_index)
+        elif record.status in (DeliveryStatus.ERROR, DeliveryStatus.DROPPED):
+            self._delivery_error(record, now, block, trial_index)
         if self.rec is not None:
             self.rec.reward(
                 now,
@@ -163,7 +205,26 @@ class SessionCoordinator:
             )
             self.rec.event("reward", now, target_index=trial_index, detail=record.as_detail())
 
+    def _delivery_error(
+        self, result: RewardRecord | DeliveryReport, when: float,
+        block: int | None, trial: int | None,
+    ) -> None:
+        dropped = result.status == DeliveryStatus.DROPPED
+        self.errors.handle(ErrorEvent(
+            source="reward", code="delivery_dropped" if dropped else "delivery_failed",
+            time_s=when, block=block, trial=trial, reward_id=result.reward_id,
+            device_id=result.device_id, message=result.error or (
+                "reward dropped" if dropped else "reward delivery failed"
+            ),
+        ))
+
     def _reward_delivery(self, report: DeliveryReport) -> None:
+        block, trial = self._reward_context.pop(report.reward_id, (None, None))
+        if report.status in (DeliveryStatus.ERROR, DeliveryStatus.DROPPED):
+            when = self._clock()
+            if report.monotonic_s is not None:
+                when -= time.monotonic() - report.monotonic_s
+            self._delivery_error(report, when, block, trial)
         if self.rec is not None:
             self.rec.reward_delivery(
                 device_id=report.device_id,

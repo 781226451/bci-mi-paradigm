@@ -56,10 +56,13 @@ class ErrorDispatcher:
                 time_s=event.time_s, block=event.block, trial=event.trial, reason=event.error_id,
             ))
 
+    def record(self, event: ErrorEvent, write: Callable[[], Any]) -> None:
+        self._output("recorder", event, write)
+
     def _apply(self, event: ErrorEvent, decision: ErrorDecision) -> None:
         recorder = self.recorder
         if decision.record_event and recorder is not None and not recorder.finalized:
-            self._output("recorder", event, lambda: recorder.record_error(event))
+            self.record(event, lambda: recorder.record_error(event))
         if decision.notify_monitor:
             self._output("monitor", event, lambda: self.monitor.update(
                 metrics={"errors": self.handler.summary()},

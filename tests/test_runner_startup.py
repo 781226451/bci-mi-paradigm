@@ -8,6 +8,9 @@ from unittest.mock import Mock
 import pytest
 
 from bci_mi_paradigm.paradigms.center_out.runner import CenterOutApp
+from bci_mi_paradigm.core.monitor import NullMonitor
+from bci_mi_paradigm.recording.coordinator import SessionCoordinator
+from conftest import make_config
 from bci_mi_paradigm.paradigms.web_grid import runner
 from bci_mi_paradigm.paradigms.web_grid.config import WebGridConfig
 from bci_mi_paradigm.paradigms.web_grid.geometry import Layout
@@ -45,7 +48,10 @@ def test_input_loss_is_recorded_and_aborts_the_session(app_class) -> None:
     app = object.__new__(app_class)
     error = VelocitySourceLost("lsl", 1.5, "stale", "no fresh samples")
     app._loop = Mock(side_effect=error)
-    app.rec = Mock()
+    app.rec = Mock(finalized=False)
+    app.session = SessionCoordinator(make_config(reward="off"), app.rec, NullMonitor())
+    app.block = 2
+    app.engine = SimpleNamespace(target=SimpleNamespace(index=4))
     app._finalize = Mock()
     app._cleanup = Mock()
 
@@ -53,6 +59,10 @@ def test_input_loss_is_recorded_and_aborts_the_session(app_class) -> None:
         app.run()
 
     assert raised.value is error
+    fault = app.session.errors.handler.stop_cause
+    assert (fault.source, fault.code, fault.block, fault.trial) == ("input", "sample_timeout", 2, 4)
+    app.rec.record_error.assert_called_once_with(fault)
+    app.session.close()
     app.rec.input_failed.assert_called_once_with(
         1.5, source="lsl", reason="stale", error="no fresh samples"
     )

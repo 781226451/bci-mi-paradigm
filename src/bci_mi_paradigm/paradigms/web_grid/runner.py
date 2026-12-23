@@ -189,9 +189,10 @@ class WebGridApp:
         except BaseException as exc:
             now = exc.when if isinstance(exc, VelocitySourceLost) else float(core.getTime())
             try:
-                if isinstance(exc, VelocitySourceLost) and self.rec is not None:
-                    self.rec.input_failed(
-                        now, source=exc.source, reason=exc.reason, error=exc.detail
+                if isinstance(exc, VelocitySourceLost):
+                    self.session.input_failed(
+                        now, source=exc.source, reason=exc.reason, error=exc.detail,
+                        block=self.block, trial=self.engine.target.index if self.engine.target else None,
                     )
                 self._finalize(
                     now, status="stopped" if isinstance(exc, KeyboardInterrupt) else "failed", failure=exc,
@@ -243,7 +244,7 @@ class WebGridApp:
         self._last_frame = core.getTime()
         while not self._exit:
             if self.state != "done":
-                self.session.errors.check()
+                self.session.check_errors()
             now = float(core.getTime())
             dt = min(0.1, max(0.0, now - self._last_frame))
             self._last_frame = now

@@ -183,6 +183,9 @@ def test_failed_delivery_is_recorded_as_error(tmp_path: Path) -> None:
     assert rows[0]["status"] == "error"
     assert "wire disconnected" in rows[0]["error"]
     assert reporter.session.reward_system.errors == 1
+    stats = reporter.session.errors.handler.summary()
+    assert stats["total"] == 1 and stats["latest"]["trial"] == 7
+    assert stats["latest"]["code"] == "delivery_failed" and stats["stop_cause"] is None
     reporter.close()
     recorder.close()
 
@@ -361,6 +364,30 @@ def test_async_delivery_outcome_is_logged_under_reward_block(
     assert rows[0]["latency_ms"] == "2.500"
     assert rows[0]["utc"] == "2026-11-23T15:14:54.764+00:00"
     assert "monotonic_s" not in rows[0]
+
+
+def test_pending_reward_failure_keeps_original_context(tmp_path):
+    class DelayedFailure(DryRunRewardBackend):
+        def deliver(self, transport):
+            return DeliveryStatus.QUEUED
+
+        def poll(self):
+            return [DeliveryReport(DeliveryStatus.ERROR, "test", "disconnected", reward_id=1)]
+
+    cfg = make_config(reward="test")
+    with open_recorder(cfg, tmp_path) as rec:
+        reporter = Reporter(cfg, Layout.create(800, 600, 4, 4), rec, reward_backend=DelayedFailure())
+        session = reporter.session
+        session.reward_system.deliver(1.0, RewardDecision(reason="hit"), trial_index=7)
+        rec.block = 2
+        session.check_errors()
+        session.reward_system.poll()  # stale duplicate backend report
+        reporter.close()
+        stats = session.errors.handler.summary()
+        assert stats["total"] == 1 and stats["stop_cause"] is None
+        event = stats["latest"]
+        assert (event["block"], event["trial"], event["reward_id"]) == (1, 7, 1)
+        assert event["message"] == "disconnected"
 
 
 def test_delivery_without_reward_attempt_leaves_block_empty(tmp_path: Path) -> None:
