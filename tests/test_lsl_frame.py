@@ -238,6 +238,7 @@ def test_final_delivery_precedes_local_result(fault, tmp_path, request, monkeypa
 
             monkeypatch.setattr(publisher, "_enqueue", fail_end)
         app = scoring_frame("web_grid", resolved, view, rec, publisher, DelayedReward())
+        publisher._error_sink = app.session.errors.handler.queue
         app._publish_frames = True
         app.state = "run"
         app.win.flip.return_value = 1.22
@@ -255,6 +256,10 @@ def test_final_delivery_precedes_local_result(fault, tmp_path, request, monkeypa
     result = json.loads(rec.summary_path.read_text(encoding="utf-8"))["results"]
     assert result["status"] == station.snapshot()["outcome"] == "finished"
     assert result["error"] is None and result["attempts"] == result["hits"] == 1
+    assert result["errors"]["stop_cause"] is None
+    if fault in ("enqueue", "push", "close"):
+        assert result["errors"]["total"] == 1
+        assert result["errors"]["latest"]["source"] == "lsl"
     stats = result["lsl_frame"]
     assert stats["session_start_sent"] and stats["frame_count"] == 1
     assert stats["enqueued"] == len(expected)

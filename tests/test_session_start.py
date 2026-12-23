@@ -190,8 +190,10 @@ def test_a_failed_start_keeps_the_snapshot_and_the_stage(tmp_path: Path) -> None
     directory = paradigm.seen["dir"]
     assert (directory / "session-config.toml").exists()
     events = _events(directory)
-    assert events[-2]["event"] == "startup_failed"
-    assert json.loads(events[-2]["detail"])["stage"] == "reward"
+    assert events[-3]["event"] == "startup_failed"
+    assert json.loads(events[-3]["detail"])["stage"] == "reward"
+    assert events[-2]["event"] == "error"
+    assert json.loads(events[-2]["detail"])["source"] == "reward"
     assert events[-1]["event"] == "session_end" and events[-1]["status"] == "failed"
 
 

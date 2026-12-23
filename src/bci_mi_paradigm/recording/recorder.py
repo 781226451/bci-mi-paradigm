@@ -31,7 +31,7 @@ from loguru import logger
 from ..core.clicks import DiscardedClick, DiscardReason, UnresolvedClick
 from ..core.config import BaseConfig
 from ..core.protocols import LabelledCell
-from ..errors import ErrorEvent
+from ..errors import ErrorEvent, ReportedError, Severity
 from .events import EVENT_FIELDS, SessionBoundaries, event_row
 
 _EVENT_FIELDS = [
@@ -145,6 +145,7 @@ class SessionRecorder:
         self.reward_delivery_path = self.dir / "reward_delivery.csv"
         self.summary_path = self.result_dir / "summary.json"
         self.finalized = False
+        self.startup_error: ErrorEvent | None = None
 
         if self.result_dir.exists():
             raise FileExistsError(f"session result already exists: {self.result_dir}")
@@ -208,9 +209,16 @@ class SessionRecorder:
 
     def startup_failed(self, stage: str, error: BaseException) -> None:
         """Record which component could not be opened."""
+        when = self.now()
+        source = "lsl" if stage.startswith("lsl") else stage
+        self.startup_error = error.event if isinstance(error, ReportedError) else ErrorEvent(
+            source=source, code="connection_failed" if source == "input" else "open_failed",
+            severity=Severity.CRITICAL, time_s=when, stage=stage,
+            message=f"{type(error).__name__}: {error}",
+        )
         self.event(
             "startup_failed",
-            self.now(),
+            when,
             detail={"stage": stage, "error": f"{type(error).__name__}: {error}"},
         )
 
@@ -561,5 +569,8 @@ def startup_stage(recorder: SessionRecorder | None, stage: str) -> Iterator[None
         yield
     except Exception as exc:
         if recorder is not None:
-            recorder.startup_failed(stage, exc)
+            try:
+                recorder.startup_failed(stage, exc)
+            except Exception:
+                logger.exception("could not record {} startup failure", stage)
         raise

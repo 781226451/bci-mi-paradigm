@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from collections.abc import Callable
 from typing import Any
 
@@ -43,6 +44,28 @@ class ErrorDispatcher:
             self.drain(limit=8)
         if self.handler.stop_cause is not None:
             raise ReportedError(self.handler.stop_cause)
+
+    def seal(self) -> ErrorEvent | None:
+        """Drain exactly up to a successful atomic outcome boundary."""
+        while not self.handler.queue.try_seal():
+            self.drain()
+        return self.handler.stop_cause
+
+    def close(self) -> None:
+        self.handler.queue.close()
+        self.drain()
+
+    def notify(self, send: Callable[..., None], *args: Any, **kwargs: Any) -> None:
+        """Isolate optional telemetry from the mandatory run-control protocol."""
+        if "monitor" in self.handler.failed_outputs:
+            return
+        try:
+            send(*args, **kwargs)
+        except Exception as exc:
+            self.handle(ErrorEvent(
+                source="monitor", code="update_failed", message=f"{type(exc).__name__}: {exc}",
+                time_s=self.recorder.now() if self.recorder else time.monotonic(),
+            ))
 
     def _output(self, channel: str, event: ErrorEvent, write: Callable[[], Any]) -> None:
         if channel in self.handler.failed_outputs:

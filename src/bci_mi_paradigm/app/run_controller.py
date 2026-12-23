@@ -5,7 +5,7 @@ from __future__ import annotations
 import threading
 import time
 from collections import deque
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -140,7 +140,9 @@ class RunController:
                     run.gate.phase = "locked"
                 self._bump()
 
-    def wait_step(self, run_id: str, step: str) -> bool:
+    def wait_step(
+        self, run_id: str, step: str, *, checkpoint: Callable[[], None] | None = None,
+    ) -> bool:
         if step not in STEPS:
             raise ValueError(f"unknown startup step {step!r}")
         with self._cond:
@@ -159,11 +161,17 @@ class RunController:
             run.gate.wait_for(step)
             self._bump()
         logger.info("run {} waiting for the experimenter: {}", run_id, step)
-        with self._cond:
-            self._cond.wait_for(
-                lambda: not self._can_start(self._active(run_id)) or run.gate.allowed == step
-            )
-            return self._can_start(self._active(run_id))
+        while True:
+            with self._cond:
+                if self._cond.wait_for(
+                    lambda: not self._can_start(self._active(run_id)) or run.gate.allowed == step,
+                    timeout=0.1 if checkpoint else None,
+                ):
+                    return self._can_start(self._active(run_id))
+            # A worker may fail while the operator is at the startup gate.
+            # Never perform error reporting while holding the controller lock.
+            if checkpoint:
+                checkpoint()
 
     def advance(self, run_id: str, step: str) -> None:
         with self._cond:

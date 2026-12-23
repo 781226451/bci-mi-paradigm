@@ -197,6 +197,15 @@ class _ParadigmMonitor:
     def __getattr__(self, name: str) -> Any:
         return getattr(self._view, name)
 
+    def update(self, **fields: Any) -> None:
+        self.error_dispatcher.notify(self._view.update, **fields)
+
+    def set_blocks(self, blocks: list[dict[str, Any]]) -> None:
+        self.error_dispatcher.notify(self._view.set_blocks, blocks)
+
+    def add_trial(self, row: dict[str, Any], **fields: Any) -> None:
+        self.error_dispatcher.notify(self._view.add_trial, row, **fields)
+
     def resolve_outcome(self, requested: RunStatus) -> RunStatus:
         outcome = self._view.resolve_outcome(requested)
         self._resolved = True
@@ -223,6 +232,9 @@ class _ParadigmMonitor:
         metrics: Mapping[str, Any] | None = None,
     ) -> None:
         """Finish runs that exit before or without a SessionCoordinator."""
+        cause = self.error_dispatcher.seal()
+        if cause is not None and summary["status"] not in ("failed", "stopped"):
+            summary.update(status="failed", error=cause.message)
         if self.frames is not None:
             if self._resolved or self.pending:
                 self.release(status=summary["status"], error=summary.get("error"), metrics=metrics)
@@ -305,13 +317,6 @@ def start_session(
                             LslCursorPublisher(metadata, recorder.clock, error_sink=error_sink)
                         )
             except Exception as exc:
-                if isinstance(exc, ReportedError):
-                    run_monitor.error_dispatcher.handle(exc.event)
-                else:
-                    run_monitor.error_dispatcher.handle(ErrorEvent(
-                        source="lsl", code="open_failed", message=str(exc),
-                        time_s=recorder.now(), stage="startup",
-                    ))
                 monitor.stream_failed(f"{type(exc).__name__}: {exc}")
                 raise
         with startup_stage(recorder, "lsl_state"):
@@ -322,7 +327,12 @@ def start_session(
             "state": publisher.stream_name if publisher is not None else None,
             **({cursor.kind: cursor.stream_name} if cursor else {}),
         })
-        if not monitor.wait_step(PARADIGM) or not monitor.enter():
+        if isinstance(monitor, SessionView) and config.lsl_state:
+            allowed = monitor.wait_step(PARADIGM, checkpoint=run_monitor.error_dispatcher.check)
+        else:
+            allowed = monitor.wait_step(PARADIGM)
+        run_monitor.error_dispatcher.check()
+        if not allowed or not monitor.enter():
             return _abort_before(locked, PARADIGM, run_monitor)
         if config.structured_events:
             recorder.behavior_event({**recorder.boundaries.event(final=False), "status": "running"})
@@ -337,6 +347,9 @@ def start_session(
         validate_value((dict(result.metrics), result.duration_s))
         if not recorder.finalized:
             # A paradigm without a SessionCoordinator can just return its result.
+            cause = run_monitor.error_dispatcher.seal()
+            if cause is not None:
+                raise ReportedError(cause)
             result = replace(result, status=run_monitor.resolve_outcome(result.status))
             run_monitor.publish_result({
                 "status": result.status, "duration_s": result.duration_s,
@@ -351,6 +364,14 @@ def start_session(
         # Never replace the runner's result or retry its failed publication.
         with logger.catch(message="could not write the failure summary"):
             if not recorder.finalized:
+                errors = run_monitor.error_dispatcher
+                errors.drain()
+                if isinstance(exc, Exception) and errors.handler.stop_cause is None:
+                    errors.handle(recorder.startup_error or (
+                        exc.event if isinstance(exc, ReportedError) else ErrorEvent(
+                            source="experiment", code="run_failed", message=error, time_s=recorder.now(),
+                        )
+                    ))
                 run_monitor.publish_result({
                     "status": outcome, "error": error, "paradigm": paradigm.name,
                     "subject": config.subject, "session_id": locked.session_id,
@@ -377,8 +398,7 @@ def start_session(
                         logger.warning("timed out waiting for the LSL state outlet to close")
         finally:
             try:
-                run_monitor.error_dispatcher.handler.queue.close()
-                run_monitor.error_dispatcher.drain()
+                run_monitor.error_dispatcher.close()
             finally:
                 locked.close()
 

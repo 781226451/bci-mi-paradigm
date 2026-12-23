@@ -202,6 +202,23 @@ def test_closing_during_finishing_releases_the_end_screen_and_waits_for_finish()
         station.close()
 
 
+def test_manual_gate_checks_worker_errors_without_operator_confirmation():
+    station = make_station()
+    try:
+        run_id = begin_run(station, source="panel")
+        view = current_view(station)
+        assert view.streams_opened(None)
+
+        def failed():
+            raise RuntimeError("worker stopped")
+
+        with pytest.raises(RuntimeError, match="worker stopped"):
+            view.wait_step(PARADIGM, checkpoint=failed)
+        finish_run(station, run_id, "failed")
+    finally:
+        station.close()
+
+
 def test_finishing_counts_as_busy():
     station = make_station()
     try:

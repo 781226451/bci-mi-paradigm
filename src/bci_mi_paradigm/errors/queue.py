@@ -95,12 +95,16 @@ class ErrorQueue:
 
     def seal(self) -> None:
         """Atomically separate accepted pre-outcome reports from late diagnostics."""
+        if not self.try_seal():
+            raise RuntimeError("cannot seal with pending errors")
+
+    def try_seal(self) -> bool:
+        """Allow the consumer to drain a report racing with the outcome."""
         with self._admission_lock:
-            if self._sealed:
-                return
-            if self._urgent or self._ordinary:
-                raise RuntimeError("cannot seal with pending errors")
+            if not self._sealed and (self._urgent or self._ordinary):
+                return False
             self._sealed = True
+            return True
 
     @property
     def sealed(self) -> bool:

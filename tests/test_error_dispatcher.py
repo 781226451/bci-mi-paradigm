@@ -55,3 +55,41 @@ def test_preexisting_session_queue_is_shared_and_work_per_frame_is_bounded():
         assert handler.summary()["total"] == 13
     finally:
         session.close()
+
+
+def test_late_error_does_not_change_sealed_result_and_close_rejects_reports():
+    dispatcher = ErrorDispatcher(ErrorHandler(), None, NullMonitor())
+    handler = dispatcher.handler
+    handler.queue.report(failure("reward"))
+    assert dispatcher.seal() is None
+    assert handler.queue.report(failure("lsl"))
+    dispatcher.close()
+    assert handler.summary()["total"] == 2
+    assert handler.stop_cause is None and not handler.queue.report(failure())
+
+
+def test_report_racing_with_seal_is_not_lost(monkeypatch):
+    handler = ErrorHandler()
+    dispatcher = ErrorDispatcher(handler, None, NullMonitor())
+    event = failure()
+    attempt = handler.queue.try_seal
+
+    def interleave():
+        monkeypatch.setattr(handler.queue, "try_seal", attempt)
+        handler.queue.report(event)
+        return attempt()
+
+    monkeypatch.setattr(handler.queue, "try_seal", interleave)
+    assert dispatcher.seal() is event
+    assert handler.queue.pending_count == 0
+
+
+def test_telemetry_failure_disables_only_monitor():
+    monitor = Mock()
+    monitor.update.side_effect = OSError("monitor unavailable")
+    dispatcher = ErrorDispatcher(ErrorHandler(), None, monitor)
+    dispatcher.notify(monitor.update, metrics={"a": 1})
+    dispatcher.notify(monitor.update, metrics={"a": 2})
+    monitor.update.assert_called_once()
+    assert dispatcher.handler.failed_outputs == {"monitor"}
+    assert dispatcher.seal() is None

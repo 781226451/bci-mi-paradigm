@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 import threading
 import time
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, cast
 
@@ -107,8 +107,8 @@ class SessionView:
     def session_locked(self, session_id: str, data_dir: str) -> None:
         self._controller.session_locked(self.run_id, session_id, data_dir)
 
-    def wait_step(self, step: str) -> bool:
-        return self._controller.wait_step(self.run_id, step)
+    def wait_step(self, step: str, *, checkpoint: Callable[[], None] | None = None) -> bool:
+        return self._controller.wait_step(self.run_id, step, checkpoint=checkpoint)
 
     def enter(self) -> bool:
         return self._controller.enter(self.run_id)

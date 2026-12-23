@@ -81,10 +81,10 @@ def test_web_grid_exits_before_first_flip(tmp_path, monkeypatch, action):
     monkeypatch.setattr("pylsl.StreamOutlet", open_outlet)
     wait_step = station.controller.wait_step
 
-    def wait(run_id, step):
+    def wait(run_id, step, **kwargs):
         if step == "paradigm" and action == "cancel":
             station.stop(run_id)
-        return wait_step(run_id, step)
+        return wait_step(run_id, step, **kwargs)
 
     monkeypatch.setattr(station.controller, "wait_step", wait)
 

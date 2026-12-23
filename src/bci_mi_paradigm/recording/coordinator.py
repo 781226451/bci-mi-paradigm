@@ -38,7 +38,8 @@ class SessionCoordinator:
         # The application provides a session-wide dispatcher before opening
         # streams. Standalone runners also work without the application adapter.
         shared = getattr(monitor, "error_dispatcher", None)
-        self.errors = shared if isinstance(shared, ErrorDispatcher) else ErrorDispatcher(
+        self._owns_errors = not isinstance(shared, ErrorDispatcher)
+        self.errors = shared if not self._owns_errors else ErrorDispatcher(
             ErrorHandler(), recorder, monitor,
         )
         self._cursor = cursor_stream
@@ -93,7 +94,7 @@ class SessionCoordinator:
             # Include the last trial atomically with the final snapshot, even on failure.
             self._held_trial, self._final_state = row, state
         else:
-            self.monitor.add_trial(row, state=state, progress=progress, metrics=metrics)
+            self.errors.notify(self.errors.monitor.add_trial, row, state=state, progress=progress, metrics=metrics)
 
     def _stream_failure(self, exc: Exception, when: float) -> None:
         self._cursor_error = self._cursor_error or _describe(exc)
@@ -236,7 +237,7 @@ class SessionCoordinator:
             )
 
     def _reward_state(self, state: RewardState) -> None:
-        self.monitor.update(
+        self.errors.notify(self.errors.monitor.update,
             metrics={
                 "reward_mode": self.reward_system.device_id,
                 "reward_policy": self.config.reward_policy,
@@ -267,6 +268,14 @@ class SessionCoordinator:
         )
         already_propagating = status in ("failed", "stopped") and failure is not None
         error = failure
+        self.errors.drain()
+        if isinstance(failure, ReportedError):
+            if self.errors.handler.stop_cause is not failure.event:
+                self.errors.handle(failure.event)
+        elif isinstance(failure, Exception) and self.errors.handler.stop_cause is None:
+            self.errors.handle(ErrorEvent(
+                source="experiment", code="run_failed", time_s=now, message=_describe(failure),
+            ))
         if self._cursor is not None:
             try:
                 # Earlier frame failures still affect the experiment outcome.
@@ -281,7 +290,11 @@ class SessionCoordinator:
 
         # Close before taking the final metrics so pending deliveries are included.
         try:
-            abort_rewards = error is not None or status != "finished" or self.monitor.stop_requested
+            self.errors.drain()
+            abort_rewards = (
+                error is not None or status != "finished" or self.monitor.stop_requested
+                or self.errors.handler.stop_cause is not None
+            )
             self.reward_system.close(aborted=abort_rewards)
         except Exception as exc:
             logger.exception("reward shutdown failed")
@@ -293,17 +306,21 @@ class SessionCoordinator:
             complete = written == summary["attempts"]
             summary["recording"] = {"trials_written": written, "trials_complete": complete}
             if not complete:
-                error = error or RuntimeError(f"recorded {written} of {summary['attempts']} trials")
-            if self._cursor_error:
+                message = f"recorded {written} of {summary['attempts']} trials"
+                self.errors.handle(ErrorEvent(
+                    source="recorder", code="missing_trial", message=message, time_s=now,
+                ))
+                error = error or RuntimeError(message)
+            if self._cursor_error and "recorder" not in self.errors.handler.failed_outputs:
                 try:
                     self.rec.event(f"{self._stream_key}_failed", now, detail={"error": self._cursor_error})
                 except Exception as exc:
                     logger.exception("could not record the cursor failure")
                     error = error or exc
 
-        self.errors.drain()
-        if self.errors.handler.stop_cause is not None:
-            error = error or ReportedError(self.errors.handler.stop_cause)
+        stop_cause = self.errors.seal()
+        if stop_cause is not None:
+            error = error or ReportedError(stop_cause)
         if error is not None:
             status = "stopped" if isinstance(error, KeyboardInterrupt) else "failed"
         status = self.monitor.resolve_outcome(status)
@@ -323,13 +340,17 @@ class SessionCoordinator:
             stats = self._frames.finish_session()
             summary["lsl_frame"] = {**stats, "error": stats["error"] or self._cursor_error}
 
+        self.errors.drain()
         summary["errors"] = self.errors.handler.summary()
         self._summary = summary
         if self.rec is not None:
             try:
                 self.rec.publish_result(summary, now=now, metrics=metrics)
             except Exception as exc:
-                logger.exception("could not publish the requested session result")
+                self.errors.handle(ErrorEvent(
+                    source="recorder", code="publication_failed", message=_describe(exc), time_s=now,
+                ))
+                summary["errors"] = self.errors.handler.summary()
                 error = error or exc
                 if self._frames is not None:
                     summary["publication_error"] = _describe(exc)
@@ -349,9 +370,11 @@ class SessionCoordinator:
         return dict(self._summary or {})
 
     def close(self) -> None:
-        if self._summary is not None:
-            return
         try:
-            self.reward_system.close(aborted=True)
+            if self._summary is None:
+                self.reward_system.close(aborted=True)
         except Exception:  # noqa: BLE001 - teardown must not fail
             logger.exception("error closing the reward system")
+        finally:
+            if self._owns_errors:
+                self.errors.close()
